@@ -1,0 +1,273 @@
+#ifndef GAME_SERVER_GAMEMODES_DOUDIZHU_H
+#define GAME_SERVER_GAMEMODES_DOUDIZHU_H
+
+#include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/cards.h>
+#include <game/server/doudizhu/presentation.h>
+#include <game/server/doudizhu/regions.h>
+#include <game/server/doudizhu/resources.h>
+#include <game/server/doudizhu/session.h>
+#include <game/server/gamecontroller.h>
+
+class CGameContext;
+class CPlayer;
+class CCharacter;
+
+// What one connected client is looking at. The flow decides the region, the
+// projection and which input path the client gets; the session's seat is a
+// separate fact, because a client keeps its flow while the table runs.
+enum class EClientFlow : unsigned char
+{
+	// In the resource room, either waiting for LOAD or watching the list fill.
+	RESOURCE = 0,
+	// In the lobby, next to the thumbnail table.
+	LOBBY,
+	// Watching the running table without holding a seat.
+	SPECTATOR,
+	// Holding a seat of the table.
+	SEATED,
+};
+
+class CGameControllerDouDizhu : public IGameController
+{
+public:
+	CGameControllerDouDizhu(class CGameContext *pGameServer);
+	~CGameControllerDouDizhu() override;
+
+	void Tick() override;
+	void Snap(int SnappingClient) override;
+	int SnapPlayerScore(int SnappingClient, CPlayer *pPlayer) override;
+
+	bool CanSpawn(int Team, vec2 *pOutPos, int ClientId) override;
+	int GetAutoTeam(int NotThisId) override;
+	bool CanJoinTeam(int Team, int NotThisId, char *pErrorReason, int ErrorReasonSize) override;
+	void OnPlayerConnect(CPlayer *pPlayer) override;
+	void OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason) override;
+	void OnCharacterSpawn(CCharacter *pChr) override;
+	void OnReset() override;
+	// The kill key means "leave the seat" while the lobby flow is active.
+	// Returning true consumes the kill, so the character is not destroyed and
+	// respawned: the controller moves it to the lobby itself.
+	bool OnPlayerKill(CPlayer *pPlayer, int Weapon) override;
+
+	// Snapshot suppression hooks. Returning false means this controller takes
+	// over the projection of that object for this viewer.
+	bool SnapPlayer(int SnappingClient, CPlayer *pPlayer) const override;
+	bool SnapCharacter(int SnappingClient, CCharacter *pCharacter) const override;
+
+	// Snapshot value hooks.
+	void ModifyCharacterSnapshot(int SnappingClient, CCharacter *pCharacter, CNetObj_Character *pStock, CNetObj_DDNetCharacter *pDDNet) override;
+	int GameInfoFlags2() const override;
+	// Real names are part of the composition now: avatars and the chat stand-ins
+	// carry them, so the cached client info must stay in sync like in any other
+	// game type.
+	bool HidesClientNames() const override { return false; }
+
+	// Raw input interception. Returns true when the controller consumed the
+	// input, in which case the caller must not forward it to the character.
+	bool HandleDirectInput(int ClientId, CNetObj_PlayerInput *pInput) override;
+
+	// Routes chat of a real client through a per receiver stand-in, because the
+	// real player objects of the table are suppressed in every foreign snapshot
+	// and a message with a suppressed author would be dropped by the client.
+	// Returns true when the message was queued and must not be broadcast by the
+	// stock path.
+	bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) override;
+	// Snapshot of the session for tests and for the acceptance scaffolding.
+	const doudizhu::CTableSession &Session() const { return m_Session; }
+
+private:
+	doudizhu::CTableSession m_Session;
+	doudizhu::CProjectionInput m_ProjectionInput;
+	// Per connection loading state. Survives respawn, settlement and a map
+	// reset; cleared on disconnect.
+	doudizhu::CResourceRoom m_ResourceRoom;
+	// Flow and region per client. SetFlow writes both, so the two can never
+	// disagree, and RefreshFlow is the single place that reconciles them with the
+	// facts that decide a flow: a seat, the loading state and the spectator flag.
+	EClientFlow m_aFlow[MAX_CLIENTS] = {};
+	doudizhu::ERegion m_aRegion[MAX_CLIENTS] = {};
+	// Where the client stood before it started spectating. Restored on leave.
+	doudizhu::ERegion m_aSpectateReturn[MAX_CLIENTS] = {};
+	// Display identity per seat, refreshed from the real client while it holds
+	// the seat and kept afterwards so a handoff still shows who played there.
+	doudizhu::CVisualIdentity m_aSeatIdentity[doudizhu::MAX_SEATS];
+	// Set for a seat whose client left mid hand. The server finishes the hand on
+	// that seat even when `sv_ddz_bots` is off.
+	bool m_aSeatHandoff[doudizhu::MAX_SEATS] = {false, false, false, false};
+
+	// Client the current projection input is being built for.
+	int m_ProjectionClientId = -1;
+	doudizhu::ERegion m_ProjectionRegion = doudizhu::ERegion::LOBBY;
+	// Per seat aim target seat, or -1 when looking at own cards.
+	int m_aLookTargetSeat[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
+	// Selected hand cards per seat.
+	bool m_aSelected[doudizhu::MAX_SEATS][doudizhu::MAX_HAND_CARDS] = {};
+	int m_aSelectedCount[doudizhu::MAX_SEATS] = {};
+	int m_LastInputTick[MAX_CLIENTS] = {};
+	CNetObj_PlayerInput m_aLastInput[MAX_CLIENTS] = {};
+	// Network id per logical projection slot for the viewer being built.
+	int m_aVisualId[doudizhu::CVisualId::COUNT] = {};
+	// True for every id that must stay free for this viewer: the viewer itself
+	// and any object still sent through the stock player path.
+	bool m_aClientOccupied[MAX_CLIENTS] = {};
+	// Chat stand-in id per viewer and slot, refreshed on every snapshot. The
+	// chat queue reads it when a message is due, so the id always belongs to a
+	// snapshot the receiver has just been sent.
+	int m_aChatHeadId[MAX_CLIENTS][doudizhu::CVisualId::CHAT_HEADS] = {};
+	// Server tick a viewer was last sent the stand-in identity of a slot, or -1
+	// while it has not been sent since the slot was assigned. A line waits for
+	// this to be set, so the identity snapshot always precedes the message.
+	int m_aChatHeadTick[MAX_CLIENTS][doudizhu::CVisualId::CHAT_HEADS] = {};
+	// Sequence of the line the slot currently shows. A slot is reused by later
+	// lines, so the tick above is only valid for this sequence: a newer line has
+	// to be snapped again before its message may use the slot.
+	int m_aChatHeadSequence[MAX_CLIENTS][doudizhu::CVisualId::CHAT_HEADS] = {};
+	// Freeze countdown window per seat, in server ticks.
+	int m_aFreezeStart[doudizhu::MAX_SEATS] = {};
+	int m_aFreezeEnd[doudizhu::MAX_SEATS] = {};
+	// Client ids whose fire button is currently held.
+	bool m_aFireHeld[MAX_CLIENTS] = {};
+	bool m_aDragVisited[MAX_CLIENTS][doudizhu::MAX_HAND_CARDS] = {};
+	bool m_aDragging[MAX_CLIENTS] = {};
+	doudizhu::ESessionState m_LastDragState = doudizhu::ESessionState::LOBBY;
+	int m_LastDragActingSeat = -1;
+
+	// One queued chat line with its per receiver stand-in. The line is sent a few
+	// ticks after the stand-in identity was snapped, so every receiver has
+	// processed a snapshot that names the stand-in before the message uses it.
+	struct CQueuedChat
+	{
+		bool m_Active = false;
+		// FIFO position. Only the oldest unfinished line of a slot may project or
+		// use that slot, so a newer line never replaces an identity a receiver is
+		// about to be shown.
+		int m_Sequence = 0;
+		int m_SpeakerClientId = -1;
+		int m_Team = 0;
+		int m_VersionFlags = 0;
+		int m_QueuedTick = 0;
+		int m_Slot = 0;
+		char m_aText[256] = "";
+		doudizhu::CVisualIdentity m_Identity;
+		// Per receiver: still to send, or already served.
+		bool m_aPending[MAX_CLIENTS] = {};
+		bool m_aSent[MAX_CLIENTS] = {};
+	};
+	static constexpr int MAX_QUEUED_CHATS = 32;
+	CQueuedChat m_aQueuedChat[MAX_QUEUED_CHATS];
+	int m_QueuedChatSequence = 0;
+	int m_QueuedChatNext = 0;
+	// pProxy marks the receiver whose snapshot hides the real speaker and that
+	// therefore needs the stand-in identity. Returns false when no free queue
+	// entry exists, in which case the caller must fall back to the stock path.
+	bool QueueChat(int ChatterClientId, int Team, const char *pText, int VersionFlags, const bool *pProxy);
+	// Stock receive condition of one client, so the routed path delivers to
+	// exactly the receivers the broadcast would have reached.
+	bool ReceivesChat(int ReceiverClientId, int Team, int VersionFlags) const;
+	void FlushQueuedChat(int ServerTick);
+	// Snaps the stand-in of every line that still has a pending receiver for this
+	// viewer, and records the tick it did so at.
+	void SnapChatHeads(int ViewerClientId, int ServerTick);
+	// Client info and player info only: the chat avatar needs a name and a skin,
+	// and a tee in the world would be drawn over the table.
+	void SnapChatIdentity(int Id, const doudizhu::CVisualIdentity &Identity);
+	// Captures the display identity of the speaker at queue time, so a line is
+	// delivered under the name and skin it was written with even if the speaker
+	// changes them or disconnects before the message is due.
+	void CaptureMessageIdentity(CQueuedChat &Message);
+
+	// Local acceptance scaffolding.
+	int m_TestAutoCooldown = 0;
+	int m_TestLookPhase = 0;
+	static constexpr int MAX_TEST_INPUT_CARDS = doudizhu::MAX_HAND_CARDS;
+	int m_TestInputCooldown = 0;
+	int m_TestInputStep = 0;
+	// Separate pacing for the lobby entry driver: it runs while no seat is held,
+	// so it must not consume the cooldown of the in-table driver. The pacing is
+	// per client: a shared pair let the first client in the loop starve every
+	// later one, which kept a second probe client stuck in the resource room.
+	int m_aTestLobbyCooldown[MAX_CLIENTS] = {};
+	int m_aTestLobbyStep[MAX_CLIENTS] = {};
+	int m_aTestInputCards[MAX_TEST_INPUT_CARDS] = {};
+	int m_TestInputCardCount = 0;
+	static constexpr int MAX_TEST_PROJECTION_HISTORY = 800;
+	int m_TestProjectionHistoryCount = 0;
+	void AutoPlayForTest();
+	void SweepLookTargetForTest();
+	void DriveInputForTest();
+	void FillBots();
+	void StartHandWhenLobbyReady();
+	bool DriveBotSeat(char *pError, int ErrorSize);
+	// Builds the read only view of the table a bot may reason from: its own hand
+	// plus public facts. Never copies another seat's hand.
+	doudizhu::CBotObservation BuildBotObservation(int Seat) const;
+	// Pins the level of a seat when it becomes a bot. Reads the per seat override
+	// first and falls back to the global level, so a hand can compare both.
+	doudizhu::EBotLevel BotLevelForSeat(int Seat) const;
+	// Reads Config(), which is not const in the base controller, so this helper
+	// cannot be const either. It only reads.
+	doudizhu::EBotLevel ResolveBotLevel(int Seat);
+	bool m_aSeatIsBot[doudizhu::MAX_SEATS] = {false, false, false, false};
+	int m_aBotChoice[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
+	// Level that was in force when the seat became a bot. Kept per seat so a
+	// config change mid hand cannot switch the search under a running hand.
+	doudizhu::EBotLevel m_aBotLevel[doudizhu::MAX_SEATS] = {doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC};
+	doudizhu::CBotThinkGate m_BotThink;
+	int m_BotRetryTick = -1;
+	void DriveButtonForTest(int ClientId);
+
+	int m_aTestProjectionLastTick[MAX_CLIENTS + 1];
+	void DumpProjectionForTest(int SnappingClient, const doudizhu::CProjection &Projection);
+	void WriteProjectionFile(const char *pBaseName, int Tick, const doudizhu::CProjection &Projection);
+
+	// Region and flow helpers. Every one of them is the only place that decides
+	// where a client is, so spawn, pin, projection and hit testing agree.
+	doudizhu::ERegion RegionForClient(int ClientId) const;
+	vec2 ClientOrigin(int ClientId) const;
+	EClientFlow FlowForClient(int ClientId) const;
+	void SetFlow(int ClientId, EClientFlow Flow);
+	// Reconciles the stored flow with the session and the loading state. Returns
+	// true when the flow changed, in which case the character was moved too.
+	bool RefreshFlow(int ClientId);
+	void PlaceCharacter(int ClientId);
+	void UpdateSeatIdentities();
+	void RefreshSeatIdentity(int Seat);
+	void ReleaseSeatToLobby(int ClientId, int Seat);
+	void HandOffSeat(int ClientId, int Seat);
+	void MoveClientToLobby(int ClientId);
+	void EnterSpectator(int ClientId);
+	void StartResourceLoading(int ClientId);
+
+	void UpdateProjectionInput(int ViewerSeat);
+	void UpdateLobbyProjectionInput(int ViewerSeat, int ClientId);
+	void UpdateSpectatorProjectionInput(int ClientId);
+	bool TryJoinTable(int ClientId);
+	bool CanJoinTable() const;
+	// Raw input of a client that holds no seat.
+	bool HandleLobbyInput(int ClientId, CNetObj_PlayerInput *pInput);
+	// The resource room, the lobby and the spectator view share the lobby path.
+	bool HandleSpectatorInput(int ClientId, CNetObj_PlayerInput *pInput);
+	// Presses the first button the room or lobby currently offers, for the
+	// acceptance driver. Goes through the same raw input path a client uses.
+	void DriveLobbyEntryForTest(int ClientId);
+	// Presses a button of the current non table view.
+	bool TryPressRoomButton(int ClientId, const vec2 &ViewerRelativeTarget);
+	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection);
+	void UpdateVisualIds(int ViewerClientId);
+	void UpdateFreezeWindows(int ServerTick);
+	void EndDrag(int ClientId);
+	void ToggleSeatBot(int ViewerSeat, int TargetSeat);
+	void ApplyInputAction(int Seat, bool Confirm);
+	void ClearSelection(int Seat);
+	bool TrySelectCard(int Seat, const vec2 &ViewerRelativeTarget);
+	bool TryToggleCard(int Seat, int Index);
+	bool TryPressButton(int Seat, const vec2 &ViewerRelativeTarget);
+	void UpdateLookTarget(int Seat, const vec2 &ViewerRelativeTarget);
+	void ReportError(int Seat, const char *pError);
+	vec2 ViewerRelativeTarget(int ClientId) const;
+	void SendStatus(int ClientId);
+	bool IsSeatedClient(int ClientId) const;
+};
+
+#endif // GAME_SERVER_GAMEMODES_DOUDIZHU_H

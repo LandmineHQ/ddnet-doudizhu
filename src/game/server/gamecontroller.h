@@ -147,6 +147,75 @@ public:
 	virtual void Snap(int SnappingClient);
 
 	/**
+	 * Snapshot suppression hook. Returning false means the controller takes over
+	 * the projection of this object for the given viewer, so the default player
+	 * or character snapshot must be skipped. The default keeps the stock
+	 * behaviour, so game types that do not override this are unaffected.
+	 */
+	virtual bool SnapPlayer(int SnappingClient, class CPlayer *pPlayer) const { return true; }
+	virtual bool SnapCharacter(int SnappingClient, class CCharacter *pCharacter) const { return true; }
+
+	/**
+	 * Raw input interception hook, called before the character sees the input.
+	 * Returning true means the controller consumed the input and the default
+	 * handling must be skipped. The input may be modified in place to neutralise
+	 * movement, hook and weapon fields.
+	 */
+	virtual bool HandleDirectInput(int ClientId, struct CNetObj_PlayerInput *pInput) { return false; }
+
+	/**
+	 * Kill hook, called at the start of CPlayer::KillCharacter. Returning true
+	 * means the controller handled the request itself and the character must not
+	 * be destroyed by the caller. The default keeps the stock behaviour, so a
+	 * game type that does not override this is unaffected. Weapon tells a player
+	 * kill (WEAPON_SELF) apart from an internal one, such as a team change.
+	 */
+	virtual bool OnPlayerKill(class CPlayer *pPlayer, int Weapon) { return false; }
+
+	/**
+	 * Chat routing hook. Called after the message was trimmed, rate limited and
+	 * censored, and before the stock broadcast. Returning true means the
+	 * controller delivered the message itself, for example through per receiver
+	 * stand-in identities, and the stock broadcast must be skipped. The real
+	 * chatter id is always passed: it is the only id Server()->ClientName knows.
+	 */
+	virtual bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) { return false; }
+
+	/**
+	 * Snapshot value override, called right before a character object is turned
+	 * into a network item. Only the pointer that is non-null is being built: the
+	 * caller passes the stock character object and the DDNet character object in
+	 * two separate calls, so a controller can change one without touching the
+	 * other. The default does nothing, so game types that do not override this
+	 * keep the stock snapshot byte for byte.
+	 */
+	virtual void ModifyCharacterSnapshot(int SnappingClient, class CCharacter *pCharacter, struct CNetObj_Character *pStock, struct CNetObj_DDNetCharacter *pDDNet) {}
+
+	/**
+	 * Snapshot value override for the player information object. Called with a
+	 * copy of the cached client information, so a game type can hide the display
+	 * name without changing what the server stores or what other game types
+	 * send. The default does nothing.
+	 */
+	virtual void ModifyClientInfoSnapshot(int SnappingClient, class CPlayer *pPlayer, struct CNetObj_ClientInfo *pInfo) {}
+
+	/**
+	 * Additional `CNetObj_GameInfoEx.m_Flags2` bits for this game type. The stock
+	 * flags are always sent; the return value is ORed on top. The default adds
+	 * nothing.
+	 */
+	virtual int GameInfoFlags2() const { return 0; }
+
+	/**
+	 * True when this game type replaces or hides the client information of its
+	 * players in the snapshot. The client compares its own sent name with the name
+	 * it receives and resends the information when they differ, so a game type
+	 * that hides the name has to tell the server not to rebuild the cached copy on
+	 * every such resend. The default is false, which keeps the stock behaviour.
+	 */
+	virtual bool HidesClientNames() const { return false; }
+
+	/**
 	 * Sets the score value that will be shown in the scoreboard.
 	 *
 	 * @param SnappingClient Client ID of the player that will receive the snapshot.

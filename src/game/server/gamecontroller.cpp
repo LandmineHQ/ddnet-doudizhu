@@ -637,6 +637,10 @@ void IGameController::Snap(int SnappingClient)
 	GameInfoEx.m_Flags2 = GAMEINFOFLAG2_HUD_DDRACE |
 			      GAMEINFOFLAG2_DDRACE_TEAM |
 			      GAMEINFOFLAG2_PREDICT_EVENTS;
+	// A game type may need a client side behaviour that is only reachable
+	// through these flags, for example keeping the skin of a tee that reports a
+	// freeze timer as a countdown display.
+	GameInfoEx.m_Flags2 |= GameInfoFlags2();
 	if(g_Config.m_SvNoWeakHook)
 		GameInfoEx.m_Flags2 |= GAMEINFOFLAG2_NO_WEAK_HOOK;
 	if(g_Config.m_SvOldLaser)

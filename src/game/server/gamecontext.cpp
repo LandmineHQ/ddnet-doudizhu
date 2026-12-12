@@ -4,6 +4,7 @@
 
 #include "entities/character.h"
 #include "gamemodes/ddnet.h"
+#include "gamemodes/doudizhu.h"
 #include "gamemodes/mod.h"
 #include "player.h"
 #include "score.h"
@@ -722,6 +723,20 @@ void CGameContext::SendChat(int ChatterClientId, int Team, const char *pText, in
 	else
 	{
 		log_info(pTeamString, "%d:%d:%s: %s", ChatterClientId, Team, Server()->ClientName(ChatterClientId), aText);
+	}
+
+	// A controller that routes the line itself takes over the broadcast. The
+	// real sender logs above stay the same, so the server log never names a
+	// stand-in, and the stock path is untouched when the controller declines.
+	if(m_pController != nullptr && m_pController->RouteChat(ChatterClientId, Team, aText, VersionFlags))
+	{
+		if(Team == TEAM_ALL)
+		{
+			char aBuf[sizeof(aText) + 8];
+			str_format(aBuf, sizeof(aBuf), "Chat: %s", aText);
+			LogEvent(aBuf, ChatterClientId);
+		}
+		return;
 	}
 
 	if(Team == TEAM_ALL)
@@ -1594,8 +1609,16 @@ void CGameContext::OnClientDirectInput(int ClientId, const void *pInput)
 {
 	const CNetObj_PlayerInput *pPlayerInput = static_cast<const CNetObj_PlayerInput *>(pInput);
 
-	if(!m_pController->IsGamePaused())
-		m_apPlayers[ClientId]->OnDirectInput(pPlayerInput);
+	if(m_pController->IsGamePaused())
+		return;
+
+	// A game type may take over raw input entirely, for example to drive a
+	// mouse based interface instead of the normal tee movement.
+	CNetObj_PlayerInput Modified = *pPlayerInput;
+	if(m_pController->HandleDirectInput(ClientId, &Modified))
+		return;
+
+	m_apPlayers[ClientId]->OnDirectInput(&Modified);
 
 	int Flags = pPlayerInput->m_PlayerFlags;
 	if((Flags & 256) || (Flags & 512))
@@ -1877,8 +1900,22 @@ void CGameContext::OnClientConnected(int ClientId, void *pData)
 
 void CGameContext::OnClientInfoChange(int ClientId)
 {
-	if(m_apPlayers[ClientId])
-		m_apPlayers[ClientId]->InvalidateClientInfo();
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(!m_apPlayers[ClientId])
+		return;
+
+	// Dou Dizhu hides every display name in the snapshot, so the client never sees
+	// the name it sent and resends the information once per second
+	// (src/game/client/gameclient.cpp, the m_aCheckInfo compare against
+	// Client()->PlayerName(), rate limited by GameTickSpeed). The resend cannot be
+	// stopped from the server, but rebuilding the cached snapshot copy on every
+	// one of them can be skipped: the stored name, clan and skin are unchanged, so
+	// the only thing the rebuild would do is produce the same hidden name again.
+	if(m_pController != nullptr && m_pController->HidesClientNames())
+		return;
+
+	m_apPlayers[ClientId]->InvalidateClientInfo();
 }
 
 void CGameContext::OnClientDrop(int ClientId, const char *pReason)
@@ -4264,7 +4301,9 @@ void CGameContext::OnInit(const void *pPersistentData)
 		}
 	}
 
-	if(!str_comp(Config()->m_SvGametype, "mod"))
+	if(!str_comp(Config()->m_SvGametype, "doudizhu"))
+		m_pController = new CGameControllerDouDizhu(this);
+	else if(!str_comp(Config()->m_SvGametype, "mod"))
 		m_pController = new CGameControllerMod(this);
 	else
 		m_pController = new CGameControllerDDNet(this);

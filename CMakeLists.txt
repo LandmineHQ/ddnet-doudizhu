@@ -3143,6 +3143,18 @@ if(SERVER)
     # tidy-alphabetical-start
     ddracechat.cpp
     ddracecommands.cpp
+    doudizhu/bot.cpp
+    doudizhu/bot.h
+    doudizhu/cards.cpp
+    doudizhu/cards.h
+    doudizhu/presentation.cpp
+    doudizhu/presentation.h
+    doudizhu/resources.cpp
+    doudizhu/resources.h
+    doudizhu/rules.cpp
+    doudizhu/rules.h
+    doudizhu/session.cpp
+    doudizhu/session.h
     entities/character.cpp
     entities/character.h
     entities/door.cpp
@@ -3173,6 +3185,8 @@ if(SERVER)
     gamecontroller.h
     gamemodes/ddnet.cpp
     gamemodes/ddnet.h
+    gamemodes/doudizhu.cpp
+    gamemodes/doudizhu.h
     gamemodes/mod.cpp
     gamemodes/mod.h
     gameworld.cpp
@@ -3466,6 +3480,10 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     csv_test.cpp
     datafile_test.cpp
     dbg_test.cpp
+    doudizhu_bot_test.cpp
+    doudizhu_presentation_test.cpp
+    doudizhu_rules_test.cpp
+    doudizhu_session_test.cpp
     editor_test.cpp
     fs_test.cpp
     gameworld_test.cpp

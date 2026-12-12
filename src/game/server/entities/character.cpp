@@ -1181,6 +1181,10 @@ void CCharacter::SnapCharacter(int SnappingClient, int MapId)
 		Character.m_Armor = Armor;
 		Character.m_PlayerFlags = GetPlayer()->m_PlayerFlags;
 
+		// A game type may override the values of the stock character object, for
+		// example to hide the weapon of a tee that is used as a card face.
+		GameServer()->m_pController->ModifyCharacterSnapshot(SnappingClient, this, &Character, nullptr);
+
 		Server()->SnapNewItem(MapId, Character);
 	}
 	else
@@ -1271,6 +1275,13 @@ bool CCharacter::IsSnappingCharacterInView(int SnappingClientId)
 void CCharacter::Snap(int SnappingClient)
 {
 	if(!CanSnapCharacter(SnappingClient))
+	{
+		return;
+	}
+
+	// A game type may take over the projection of characters, for example to
+	// draw seat relative avatars instead of the raw entities.
+	if(!GameServer()->m_pController->SnapCharacter(SnappingClient, this))
 	{
 		return;
 	}
@@ -1387,6 +1398,10 @@ void CCharacter::Snap(int SnappingClient)
 
 	// OVERRIDE_NONE is the default value, the object is zeroed, so it would incorrectly become 0
 	DDNetCharacter.m_TuneZoneOverride = TuneZone::OVERRIDE_NONE;
+
+	// A game type may override the extended character values, for example to
+	// present a deadline as a freeze countdown.
+	GameServer()->m_pController->ModifyCharacterSnapshot(SnappingClient, this, nullptr, &DDNetCharacter);
 
 	Server()->SnapNewItem(TranslatedId, DDNetCharacter);
 }

@@ -334,6 +334,11 @@ void CPlayer::Snap(int SnappingClient)
 	if(!Server()->ClientIngame(m_ClientId))
 		return;
 
+	// A game type may take over the projection of players entirely, for example
+	// to present seat relative avatars instead of the raw player list.
+	if(!GameServer()->m_pController->SnapPlayer(SnappingClient, this))
+		return;
+
 	int TranslatedId = m_ClientId;
 	if(!Server()->Translate(TranslatedId, SnappingClient))
 		return;
@@ -349,7 +354,12 @@ void CPlayer::Snap(int SnappingClient)
 		m_ClientInfo.m_ColorBody = m_TeeInfos.m_ColorBody;
 		m_ClientInfo.m_ColorFeet = m_TeeInfos.m_ColorFeet;
 	}
-	Server()->SnapNewItem(TranslatedId, m_ClientInfo);
+	// A game type may hide the display name without changing the cached client
+	// information, which is shared with every other game type. The override gets
+	// a copy so the cache stays untouched.
+	CNetObj_ClientInfo ClientInfo = m_ClientInfo;
+	GameServer()->m_pController->ModifyClientInfoSnapshot(SnappingClient, this, &ClientInfo);
+	Server()->SnapNewItem(TranslatedId, ClientInfo);
 
 	int SnappingClientVersion = GameServer()->GetClientVersion(SnappingClient);
 	int Latency = SnappingClient == SERVER_DEMO_CLIENT ? m_Latency.m_Min : GameServer()->m_apPlayers[SnappingClient]->m_aCurLatency[m_ClientId];
@@ -711,6 +721,13 @@ const CCharacter *CPlayer::GetCharacter() const
 
 void CPlayer::KillCharacter(int Weapon, bool SendKillMsg)
 {
+	// A game type may own the kill key, for example to leave a seat instead of
+	// destroying the tee. The controller is asked before anything is removed, so
+	// it can move the character itself without racing the pending spawn. An
+	// internal kill, such as the one a team change performs, is never taken over.
+	if(Weapon == WEAPON_SELF && GameServer()->m_pController->OnPlayerKill(this, Weapon))
+		return;
+
 	if(m_pCharacter)
 	{
 		m_pCharacter->Die(m_ClientId, Weapon, SendKillMsg);

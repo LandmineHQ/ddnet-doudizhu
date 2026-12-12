@@ -471,6 +471,53 @@ MACRO_CONFIG_STR(SvHostname, sv_hostname, 128, "", CFGFLAG_SERVER, "Server hostn
 MACRO_CONFIG_STR(SvMap, sv_map, 128, "Sunny Side Up", CFGFLAG_SERVER, "Map to use on the server")
 MACRO_CONFIG_INT(SvMaxClients, sv_max_clients, SERVER_MAX_CLIENTS, 1, SERVER_MAX_CLIENTS, CFGFLAG_SERVER, "Maximum number of clients that are allowed on a server")
 MACRO_CONFIG_INT(SvMaxClientsPerIp, sv_max_clients_per_ip, 4, 1, SERVER_MAX_CLIENTS, CFGFLAG_SERVER, "Maximum number of clients with the same IP that can connect to the server")
+// Dou Dizhu local acceptance scaffolding. When `sv_ddz_test_auto` is non-zero,
+// the Dou Dizhu controller drives ready, bidding, robbing, reveal and play on
+// its own, so a table can reach a rendered mid-hand state without any client
+// input. It exists because the interactive acceptance desktop cannot receive
+// synthetic input; it defaults to 0 and only affects the doudizhu game type.
+MACRO_CONFIG_INT(SvDdzTestAuto, sv_ddz_test_auto, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: let the server play every seat automatically, for headless acceptance")
+MACRO_CONFIG_INT(SvDdzTestAutoTicks, sv_ddz_test_auto_ticks, 50, 1, 5000, CFGFLAG_SERVER, "Dou Dizhu only: ticks between two automatic actions")
+MACRO_CONFIG_INT(SvDdzTestLook, sv_ddz_test_look, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: sweep seat A's look target so screenshots can verify the eye mapping")
+MACRO_CONFIG_INT(SvDdzTestGameOver, sv_ddz_test_gameover, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: set the game over flag so clients record their automatic screenshot")
+// The acceptance desktop cannot deliver synthetic input to the clients, so the
+// server feeds the same input path the clients would use: it calls
+// HandleDirectInput with synthesised aim and button edges. This exercises the
+// real hit testing, selection and confirm code instead of calling the session
+// API directly. Defaults to 0 and only affects the doudizhu game type.
+MACRO_CONFIG_INT(SvDdzTestInput, sv_ddz_test_input, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: drive seat 0 through the raw input path, for headless acceptance")
+// Writes the snapshot values the server actually sends for each viewer, which
+// is the only remaining way to check the projection when client pixels cannot
+// be read. Empty disables it.
+MACRO_CONFIG_STR(SvDdzTestProjectionDir, sv_ddz_test_projection_dir, IO_MAX_PATH_LENGTH, "", CFGFLAG_SERVER, "Dou Dizhu only: directory to dump per viewer projection tables into, for headless acceptance")
+// Fills seats that no client occupies with server driven players, so a single
+// human can start a hand instead of waiting for two more clients. This is a
+// product feature, unlike the sv_ddz_test_* switches above, but it defaults to 0
+// and only affects the doudizhu game type. A joining client always takes a bot
+// seat over, and bots only appear while the table is still in the lobby.
+MACRO_CONFIG_INT(SvDdzBots, sv_ddz_bots, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: fill empty seats with server driven players so one human can play")
+// Skill of the server driven seats. Level 0 is a one turn heuristic, level 1 adds
+// a determinized multi world search over the unseen cards (see
+// docs/doudizhu/BOT_AI.zh-CN.md). The per seat overrides default to -1, which
+// inherits the global level; 0 and 1 pin one seat, so a human can compare the two
+// levels in a single hand.
+MACRO_CONFIG_INT(SvDdzBotLevel, sv_ddz_bot_level, 1, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill, 0 basic heuristic, 1 determinized search")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat0, sv_ddz_bot_level_seat0, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 0, -1 inherits sv_ddz_bot_level")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat1, sv_ddz_bot_level_seat1, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 1, -1 inherits sv_ddz_bot_level")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat2, sv_ddz_bot_level_seat2, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 2, -1 inherits sv_ddz_bot_level")
+// Search cost of the advanced level. Raising any of these makes the bot stronger
+// and slower; every decision runs inside one server tick, so the defaults stay
+// inside a few milliseconds per call.
+MACRO_CONFIG_INT(SvDdzBotWorlds, sv_ddz_bot_worlds, 8, 1, 64, CFGFLAG_SERVER, "Dou Dizhu only: sampled distributions of the unseen cards per advanced decision")
+MACRO_CONFIG_INT(SvDdzBotPlayouts, sv_ddz_bot_playouts, 2, 1, 8, CFGFLAG_SERVER, "Dou Dizhu only: playouts per world and candidate at the advanced level")
+MACRO_CONFIG_INT(SvDdzBotDepth, sv_ddz_bot_depth, 24, 1, 128, CFGFLAG_SERVER, "Dou Dizhu only: plies simulated per playout at the advanced level")
+MACRO_CONFIG_INT(SvDdzBotNodes, sv_ddz_bot_nodes, 12000, 100, 400000, CFGFLAG_SERVER, "Dou Dizhu only: node budget per advanced decision")
+// A joining client starts in a lobby instead of taking a seat at once. The
+// lobby offers a resource room (`SKINS`) that lists every skin the table uses,
+// so the client can load them before it sits down, and a `JOIN` button that
+// takes a free seat. It defaults to 0 so the direct seating path stays the
+// default, and it only affects the doudizhu game type.
+MACRO_CONFIG_INT(SvDdzResourceRoom, sv_ddz_resource_room, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: show a lobby and a skin resource room before a client takes a table seat")
 MACRO_CONFIG_INT(SvHighBandwidth, sv_high_bandwidth, 0, 0, 1, CFGFLAG_SERVER, "Use high bandwidth mode. Doubles the bandwidth required for the server. LAN use only")
 MACRO_CONFIG_INT(SvPreInput, sv_preinput, 1, 0, 1, CFGFLAG_SERVER, "Sends client inputs to other clients before their correct tick. Increases the bandwidth required for the server")
 MACRO_CONFIG_INT(SvMaxPreInputsPerTick, sv_max_preinputs_per_tick, 8, 0, 1000, CFGFLAG_SERVER, "Maximum number of inputs per tick and client that are sent on to the other clients as preinput (0 for no limit)")
