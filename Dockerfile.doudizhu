@@ -1,0 +1,39 @@
+# Container image for the Dou Dizhu server.
+#
+# This image does not compile anything: it installs the Linux package the CI
+# build already produced and verified, so the image and the released binaries
+# are the same code. The build context is prepared by the release workflow and
+# contains:
+#
+#   doudizhu-linux-x64.tar.xz   the portable package (one top level directory)
+#   doudizhu-server.cfg         the server configuration
+#   Dockerfile                  this file
+#
+# The package directory carries the version in its name, which changes with
+# every release, so its name is passed in instead of being guessed here.
+FROM debian:12-slim
+
+ARG DDNET_PACKAGE_DIR=DDNet-20.3-linux_x86_64
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libcurl4 \
+        libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# `ADD` unpacks a local tarball, including xz compressed ones, so the image
+# needs no archive tool of its own.
+ADD doudizhu-linux-x64.tar.xz /opt/ddnet/
+
+COPY doudizhu-server.cfg /opt/ddnet/doudizhu-server.cfg
+
+RUN useradd --create-home --uid 1000 ddnet \
+    && chown -R ddnet:ddnet /opt/ddnet
+
+USER ddnet
+WORKDIR /opt/ddnet/${DDNET_PACKAGE_DIR}
+
+EXPOSE 8303/udp
+
+ENTRYPOINT ["./DDNet-Server", "-f", "/opt/ddnet/doudizhu-server.cfg"]

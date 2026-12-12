@@ -1,11 +1,9 @@
 name: Spelling
 
+# Manual only: build.yml is this fork's automatic CI. The spelling check is
+# kept for deliberate manual runs.
 on:
-  push:
-    branches-ignore:
-      - gh-readonly-queue/**
-  pull_request:
-  merge_group:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -1,0 +1,128 @@
+#ifndef GAME_SERVER_DOUDIZHU_INPUT_H
+#define GAME_SERVER_DOUDIZHU_INPUT_H
+
+#include <game/gamecore.h>
+
+// Fire is a wrapping counter, not a boolean. Clearing the remembered counter
+// while a view changes therefore turns whatever the client is still holding into
+// a fresh press edge, which is how a settlement could join a table the player
+// never asked to join. The gate drops that edge until one released input has
+// been seen; after that, normal counter edge detection applies again.
+//
+// Reopening has to re-base the comparison, not just unlock it: the counter keeps
+// advancing while the gate is closed, and comparing the first packet after the
+// change against the value from before it would replay every press the client
+// made in between as one burst.
+class CInputClickGate
+{
+	bool m_RequireRelease = false;
+	// Counter value of the packet that reopened the gate, or -1 while the gate
+	// is open and already re-based. Comparing the next packet against this value
+	// makes the reopening itself a non press and the following edge a real one.
+	int m_ReopenFire = -1;
+
+public:
+	void RequireRelease()
+	{
+		m_RequireRelease = true;
+		m_ReopenFire = -1;
+	}
+	void Reset()
+	{
+		m_RequireRelease = false;
+		m_ReopenFire = -1;
+	}
+
+	// Records a packet without acting on it. Only a released button reopens the
+	// gate; while it stays held the packet is dropped, whatever the counter did.
+	void Observe(const CNetObj_PlayerInput &Input)
+	{
+		if(m_RequireRelease && (Input.m_Fire & 1) == 0)
+		{
+			m_RequireRelease = false;
+			m_ReopenFire = Input.m_Fire;
+		}
+	}
+
+	bool Pressed(const CNetObj_PlayerInput &Previous, const CNetObj_PlayerInput &Current)
+	{
+		if(m_RequireRelease)
+		{
+			// This packet is still part of the interrupted gesture: it may end
+			// the gesture, but it never applies an action.
+			Observe(Current);
+			return false;
+		}
+		int PrevFire = Previous.m_Fire;
+		if(m_ReopenFire >= 0)
+		{
+			PrevFire = m_ReopenFire;
+			m_ReopenFire = -1;
+		}
+		return CountInput(PrevFire, Current.m_Fire).m_Presses > 0;
+	}
+};
+
+// Same idea for keys that are booleans instead of counters: a key that is still
+// held across a view change does not count as a new press.
+class CInputHoldGate
+{
+	bool m_RequireRelease = false;
+
+public:
+	void RequireRelease() { m_RequireRelease = true; }
+	void Reset() { m_RequireRelease = false; }
+
+	void Observe(const CNetObj_PlayerInput &Input)
+	{
+		if((Input.m_Jump & 1) == 0)
+			m_RequireRelease = false;
+	}
+
+	bool Pressed(const CNetObj_PlayerInput &Previous, const CNetObj_PlayerInput &Current)
+	{
+		if(m_RequireRelease)
+		{
+			if((Current.m_Jump & 1) == 0)
+				m_RequireRelease = false;
+			return false;
+		}
+		// m_Jump is a boolean, so this is a rising edge and not a counter press.
+		// Counting it as a wrapping counter would read a release (1 -> 0) as one
+		// press, because the counter runs from 1 round to 0 and back to 1.
+		return (Previous.m_Jump & 1) == 0 && (Current.m_Jump & 1) != 0;
+	}
+};
+
+// Input of the two walkable rooms: the resource room and the lobby. Movement
+// and jump stay in the packet, because DDNet's own physics is what makes the
+// rooms behave like a place a player stands in. Everything that would act on
+// the table or on the interface is removed instead: a click is a cursor action
+// there, and a hook or a weapon switch would either fight the fixed table view
+// or pull the player out of the room.
+//
+// The cursor (m_TargetX, m_TargetY) and the player flags are kept: the buttons
+// are hit tested in viewer relative space, and the flags still carry chat, menu
+// and scoreboard focus.
+inline void NeutralizeRoomInput(CNetObj_PlayerInput *pInput)
+{
+	pInput->m_Fire = 0;
+	pInput->m_Hook = 0;
+	pInput->m_WantedWeapon = 0;
+	pInput->m_NextWeapon = 0;
+	pInput->m_PrevWeapon = 0;
+}
+
+// Input of the table and of the spectator view. Both are fixed compositions:
+// the local tee is the anchor every projected offset is measured from, so it
+// must not move, jump or act at all. Only the cursor and the player flags
+// survive: the flags carry chat, menu and scoreboard focus, and clearing them
+// would change how the client is allowed to type while it sits at the table.
+inline void NeutralizeFixedViewInput(CNetObj_PlayerInput *pInput)
+{
+	pInput->m_Direction = 0;
+	pInput->m_Jump = 0;
+	NeutralizeRoomInput(pInput);
+}
+
+#endif // GAME_SERVER_DOUDIZHU_INPUT_H

@@ -1,11 +1,9 @@
 name: Check Rust
 
+# Manual only: this fork ships the Dou Dizhu server and build.yml is its
+# automatic CI. The upstream Rust checks are kept for deliberate manual use.
 on:
-  push:
-    branches-ignore:
-      - gh-readonly-queue/**
-  pull_request:
-  merge_group:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

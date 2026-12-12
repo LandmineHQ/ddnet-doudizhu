@@ -17,12 +17,13 @@ namespace
 const char *const s_apRankKeys[] = {"3", "4", "5", "6", "7", "8", "9", "10", "j", "q", "k", "a", "2"};
 const char *const s_apSuitKeys[] = {"s", "h", "c", "d"};
 // One labelled button per action the table and the lobby offer. The tail of the
-// list is the room flow: LOAD fills the wall, JOIN takes a seat, SPECTATE
-// watches, LEAVE returns to the lobby.
+// list is the room flow: LOAD fills the wall, VERIFY opens the card code room,
+// CONFIRM submits the code, JOIN takes a seat, SPECTATE watches, LEAVE returns
+// to the lobby.
 const char *const s_apButtonLabels[] = {
 	"ready", "bid1", "bid2", "bid3", "nobid", "rob", "norob", "show", "noshow",
 	"double", "play", "pass", "ai", "human", "skins", "join", "exit",
-	"load", "spectate", "leave"};
+	"load", "spectate", "leave", "verify", "confirm"};
 static_assert(std::size(s_apButtonLabels) == RESOURCE_LABELLED_BUTTONS, "one label per labelled button");
 
 struct CResourceTable
@@ -42,6 +43,7 @@ struct CResourceTable
 		str_copy(m_aNames[Next++], "ddz1_jb", MAX_SKIN_LENGTH);
 		str_copy(m_aNames[Next++], "ddz1_jr", MAX_SKIN_LENGTH);
 		str_copy(m_aNames[Next++], "ddz1_back", MAX_SKIN_LENGTH);
+		str_copy(m_aNames[Next++], "ddz1_transparent", MAX_SKIN_LENGTH);
 		str_copy(m_aNames[Next++], "ddz1_button", MAX_SKIN_LENGTH);
 		for(const char *pLabel : s_apButtonLabels)
 		{
@@ -93,20 +95,37 @@ bool CResourceRoom::InRoom(int ClientId) const
 {
 	if(!InRange(ClientId))
 		return false;
-	return m_aPhase[ClientId] != EResourcePhase::READY;
+	return m_aPhase[ClientId] != EResourcePhase::ENTERED;
 }
 
 bool CResourceRoom::IsReady(int ClientId) const
 {
 	if(!InRange(ClientId))
 		return false;
-	return m_aPhase[ClientId] == EResourcePhase::READY;
+	// A verifying client has finished loading: the code room is a later phase of
+	// the same room, not a second load.
+	return m_aPhase[ClientId] == EResourcePhase::READY || m_aPhase[ClientId] == EResourcePhase::VERIFYING ||
+		m_aPhase[ClientId] == EResourcePhase::ENTERED;
+}
+
+bool CResourceRoom::IsVerifying(int ClientId) const
+{
+	if(!InRange(ClientId))
+		return false;
+	return m_aPhase[ClientId] == EResourcePhase::VERIFYING;
+}
+
+bool CResourceRoom::HasEnteredLobby(int ClientId) const
+{
+	if(!InRange(ClientId))
+		return false;
+	return m_aPhase[ClientId] == EResourcePhase::ENTERED;
 }
 
 EResourcePhase CResourceRoom::Phase(int ClientId) const
 {
 	if(!InRange(ClientId))
-		return EResourcePhase::READY;
+		return EResourcePhase::ENTERED;
 	return m_aPhase[ClientId];
 }
 
@@ -135,12 +154,36 @@ bool CResourceRoom::Tick(int ClientId, int Tick)
 	return true;
 }
 
+bool CResourceRoom::ConfirmLobbyEntry(int ClientId)
+{
+	if(!InRange(ClientId))
+		return false;
+	// Only a client that already answered the card code may enter the lobby.
+	// READY offers the code room, not the lobby.
+	if(m_aPhase[ClientId] != EResourcePhase::VERIFYING)
+		return false;
+	m_aPhase[ClientId] = EResourcePhase::ENTERED;
+	return true;
+}
+
+bool CResourceRoom::StartVerification(int ClientId)
+{
+	if(!InRange(ClientId))
+		return false;
+	if(m_aPhase[ClientId] != EResourcePhase::READY)
+		return false;
+	m_aPhase[ClientId] = EResourcePhase::VERIFYING;
+	return true;
+}
+
 bool CResourceRoom::ForceReady(int ClientId)
 {
 	if(!InRange(ClientId))
 		return false;
-	const bool Changed = m_aPhase[ClientId] != EResourcePhase::READY;
-	m_aPhase[ClientId] = EResourcePhase::READY;
+	const bool Changed = m_aPhase[ClientId] != EResourcePhase::ENTERED;
+	// Without the room there is nothing to confirm, so the connection is
+	// treated as already in the lobby.
+	m_aPhase[ClientId] = EResourcePhase::ENTERED;
 	m_aLoadingStartTick[ClientId] = -1;
 	return Changed;
 }
@@ -152,7 +195,7 @@ int CResourceRoom::VisibleCount(int ClientId, int Tick) const
 	const EResourcePhase Phase = m_aPhase[ClientId];
 	if(Phase == EResourcePhase::PENDING)
 		return 0;
-	if(Phase == EResourcePhase::READY)
+	if(Phase == EResourcePhase::READY || Phase == EResourcePhase::VERIFYING || Phase == EResourcePhase::ENTERED)
 		return RESOURCE_SKIN_COUNT;
 	const int Elapsed = std::max(0, Tick - m_aLoadingStartTick[ClientId]);
 	// Entry 0 appears with the press, entry 1 one step later.
@@ -167,11 +210,15 @@ int CResourceRoom::SettledCount(int ClientId, int Tick) const
 	const EResourcePhase Phase = m_aPhase[ClientId];
 	if(Phase == EResourcePhase::PENDING)
 		return 0;
-	if(Phase == EResourcePhase::READY)
+	if(Phase == EResourcePhase::READY || Phase == EResourcePhase::VERIFYING || Phase == EResourcePhase::ENTERED)
 		return RESOURCE_SKIN_COUNT;
 	const int Elapsed = std::max(0, Tick - m_aLoadingStartTick[ClientId]);
-	// An entry settles once it has been visible for a full flight.
-	const int Settled = (Elapsed - RESOURCE_ENTRY_FLIGHT_TICKS) / RESOURCE_REVEAL_STEP_TICKS + 1;
+	// An entry settles once it has been visible for a full flight. The subtraction
+	// is clamped before the division on purpose: C++ truncates towards zero, so
+	// the bare expression would round a negative difference up to 0 and report one
+	// settled entry a few ticks too early.
+	const int ElapsedAfterFlight = Elapsed - RESOURCE_ENTRY_FLIGHT_TICKS;
+	const int Settled = ElapsedAfterFlight < 0 ? 0 : ElapsedAfterFlight / RESOURCE_REVEAL_STEP_TICKS + 1;
 	return std::clamp(Settled, 0, VisibleCount(ClientId, Tick));
 }
 
@@ -182,18 +229,47 @@ int CResourceRoom::LoadingStartTick(int ClientId) const
 	return m_aLoadingStartTick[ClientId];
 }
 
+bool CResourceRoom::ShouldSendSkinReminder(int ClientId, int Tick, int TickSpeed)
+{
+	if(!InRange(ClientId))
+		return false;
+	// A client that finished the room may sit down or watch at once, so the phase
+	// is the stop condition, not the flow: a seated or spectating client must not
+	// keep receiving a loading instruction.
+	if(m_aPhase[ClientId] == EResourcePhase::ENTERED)
+		return false;
+	const int Interval = SkinReminderInterval(TickSpeed);
+	if(Interval <= 0)
+		return false;
+	if(Tick < m_aNextSkinReminderTick[ClientId])
+		return false;
+	// Advance before returning: the caller sends on this tick and the next window
+	// starts here, so asking every tick cannot produce a burst.
+	m_aNextSkinReminderTick[ClientId] = Tick + Interval;
+	return true;
+}
+
+void CResourceRoom::ResetSkinReminder(int ClientId)
+{
+	if(!InRange(ClientId))
+		return;
+	m_aNextSkinReminderTick[ClientId] = 0;
+}
+
 void CResourceRoom::Clear(int ClientId)
 {
 	if(!InRange(ClientId))
 		return;
 	m_aPhase[ClientId] = EResourcePhase::PENDING;
 	m_aLoadingStartTick[ClientId] = -1;
+	ResetSkinReminder(ClientId);
 }
 
 void CResourceRoom::ClearAll()
 {
 	std::memset(m_aPhase, 0, sizeof(m_aPhase));
 	std::memset(m_aLoadingStartTick, 0, sizeof(m_aLoadingStartTick));
+	std::memset(m_aNextSkinReminderTick, 0, sizeof(m_aNextSkinReminderTick));
 	for(int &Tick : m_aLoadingStartTick)
 		Tick = -1;
 }

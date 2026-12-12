@@ -231,6 +231,9 @@ public:
 	bool m_Moderating;
 
 	void UpdatePlaytime();
+	// Feeds the AFK clock from a raw input packet. Used by game types that take
+	// over the direct input path and therefore never reach OnDirectInput.
+	void UpdateInputActivity(const CNetObj_PlayerInput *pNewInput);
 	void AfkTimer();
 	void SetAfk(bool Afk);
 	void SetInitialAfk(bool Afk);

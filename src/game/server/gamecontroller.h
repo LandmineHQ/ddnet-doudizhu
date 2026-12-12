@@ -164,6 +164,15 @@ public:
 	virtual bool HandleDirectInput(int ClientId, struct CNetObj_PlayerInput *pInput) { return false; }
 
 	/**
+	 * Predicted input filter, called for every packet before the player and its
+	 * character see it. Unlike HandleDirectInput it never consumes the packet:
+	 * a game type may want to keep the stock movement path and only clear the
+	 * fields that must not reach the character. Returning true means the input
+	 * was modified. The default leaves every packet untouched.
+	 */
+	virtual bool FilterPlayerInput(int ClientId, struct CNetObj_PlayerInput *pInput) { return false; }
+
+	/**
 	 * Kill hook, called at the start of CPlayer::KillCharacter. Returning true
 	 * means the controller handled the request itself and the character must not
 	 * be destroyed by the caller. The default keeps the stock behaviour, so a
@@ -180,6 +189,18 @@ public:
 	 * chatter id is always passed: it is the only id Server()->ClientName knows.
 	 */
 	virtual bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) { return false; }
+	// Routes the emoticon of a chatter that the receiver does not render as a real
+	// client. The stock message names one client id, so a game type that projects
+	// people under reserved ids has to send the bubble under the projected id
+	// instead. Returning true means the game type handled this receiver, and the
+	// caller must not send the stock message to it.
+	virtual bool RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId)
+	{
+		(void)ChatterClientId;
+		(void)Emoticon;
+		(void)TargetClientId;
+		return false;
+	}
 
 	/**
 	 * Snapshot value override, called right before a character object is turned

@@ -1,45 +1,52 @@
 #!/usr/bin/env python3
-"""Generate the three region Dou Dizhu map, `data/maps/doudizhu.map`.
+"""Generate the four region Dou Dizhu map, `data/maps/doudizhu.map`.
 
 Why this exists
 ---------------
-The controller keeps three views that never share a screen: the skin resource
-room, the lobby with its thumbnail table, and the playing table. Each view has
-its own world anchor (src/game/server/doudizhu/regions.h):
+The controller keeps four views that never share a screen: the skin resource
+room, the lobby with its thumbnail table, the playing table, and the card code
+room that gates the lobby. Each view has its own world anchor
+(src/game/server/doudizhu/regions.h):
 
-    RESOURCE_ORIGIN = (-4096, 0)
-    LOBBY_ORIGIN    = (0, 0)
-    TABLE_ORIGIN    = (4096, 0)
+    RESOURCE_ORIGIN     = (1536, 1024)
+    LOBBY_ORIGIN        = (5632, 1024)
+    TABLE_ORIGIN        = (9728, 1024)
+    VERIFICATION_ORIGIN = (13824, 1024)
 
 The client always draws the local tee in the centre of the screen, so the room
 a client sees is decided by where its character stands. The map therefore has
-to hold three rooms, far enough apart that no projected object of one room can
+to hold four rooms, far enough apart that no projected object of one room can
 be mistaken for an object of another, and each room has to be empty around its
 anchor: every projected card, button and avatar is placed there by the server
 and would otherwise be hidden behind terrain.
 
 A single map has exactly one collision grid: `CCollision::Init` takes the one
 layer that carries `TILESLAYERFLAG_GAME` and clamps every coordinate to it
-(src/game/collision.cpp:51-58, :311-322). Three separate tile grids are
-therefore not an option; all three rooms live in one 352x100 grid, and the
+(src/game/collision.cpp:51-58, :311-322). Four separate tile grids are
+therefore not an option; all four rooms live in one 480x100 grid, and the
 decoration is drawn as untextured quads in a background layer.
 
 Layout
 ------
-    world x:  -5632 ......................................... 5632
-              [ resource room ][ gap ][ lobby ][ gap ][ table room ]
+    world x:  0 ...................................................... 15360
+              [ resource ][ gap ][ lobby ][ gap ][ table ][ gap ][ code ]
 
 Each room is 2432 world units wide (38 tiles) and centred on its anchor. The
 gaps between the rooms are air, so a room boundary is visible as the edge of
 the quad decoration rather than as a wall.
 
-Tile / world mapping (the inverse of the renderer's 32 unit tile grid):
+Tile / world mapping. `CCollision::GetTile` and `GetPureMapIndex` divide a world
+position by the tile size directly and clamp the result to the map bounds
+(src/game/collision.cpp:311-322, :833-838), so the runtime index carries no
+offset and the map has to be written the same way:
 
-    tile_x = floor((world_x + 5632) / 32)
-    tile_y = floor((world_y + 1024) / 32)
+    tile_x = floor(world_x / 32)
+    tile_y = floor(world_y / 32)
 
-which puts the three anchors at tiles (48, 32), (176, 32) and (304, 32), and the
-room interiors inside tiles 10..342.
+which puts the four anchors at tiles (48, 32), (176, 32), (304, 32) and
+(432, 32), and the room interiors inside tiles 10..469. Every origin is positive
+on purpose: a room at a negative world x would read the tile of its column
+0/32 = 0, the solid border, and its character could not move at all.
 
 Layer order and parallax
 -----------------------
@@ -52,9 +59,9 @@ Both groups use offset (0,0) and parallax (100,100). This is not cosmetic:
 `CLayers::Init` overwrites the game group with exactly those values
 (src/game/layers.cpp:35-46), and `IGraphics::MapScreenToWorld` multiplies the
 camera centre by parallax/100 (src/engine/graphics.cpp:31-48). A group with
-parallax 0 would pin its quads to the world origin, so the decoration of the
-resource room at x = -4096 would be off screen. A plain world coordinate quad
-layer is a 100/100 group with zero offset, and that is what this file writes.
+parallax 0 would pin its quads to the world origin, so the decoration of a room
+placed far from (0,0) would be off screen. A plain world coordinate quad layer
+is a 100/100 group with zero offset, and that is what this file writes.
 
 Texture-less quads
 ------------------
@@ -145,25 +152,42 @@ TILE_LAYER_BYTES = 23 * 4
 # fractional bits, converted with fx2f / f2fx (src/game/map/render_layer.cpp).
 FIXED_ONE = 1 << 10
 
-# The collision grid. 352 tiles span 11264 world units, 100 tiles span 3200.
-MAP_WIDTH = 352
+# The collision grid. 480 tiles span 15360 world units, 100 tiles span 3200. The
+# grid starts at the world origin, because `CCollision` divides a world position
+# by the tile size without applying an offset: the generator cannot shift it.
+MAP_WIDTH = 480
 MAP_HEIGHT = 100
 TILE_SIZE = 32
-WORLD_LEFT = -5632.0
-WORLD_TOP = -1024.0
+WORLD_LEFT = 0.0
+WORLD_TOP = 0.0
 
 # One room per view of the controller, in the order regions.h declares them.
 # `half_width` is the outer edge of the quad decoration; the tile rectangle is
 # derived from it so the checker can verify both against the same numbers.
+REGION_Y = 1024.0
 REGIONS = (
-	{"name": "resource", "origin": (-4096.0, 0.0), "half_width": 1216.0},
-	{"name": "lobby", "origin": (0.0, 0.0), "half_width": 1216.0},
-	{"name": "table", "origin": (4096.0, 0.0), "half_width": 1216.0},
+	{"name": "resource", "origin": (1536.0, REGION_Y), "half_width": 1216.0},
+	{"name": "lobby", "origin": (5632.0, REGION_Y), "half_width": 1216.0},
+	{"name": "table", "origin": (9728.0, REGION_Y), "half_width": 1216.0},
+	{"name": "verification", "origin": (13824.0, REGION_Y), "half_width": 1216.0},
 )
 
 # World bounds of the tile grid, inset by the one tile solid border.
 ROOM_TOP = WORLD_TOP + TILE_SIZE
 ROOM_BOTTOM = WORLD_TOP + (MAP_HEIGHT - 1) * TILE_SIZE
+
+# The collision floor of the two walkable rooms. The region anchors are at world
+# y = REGION_Y and the character has to stand on the floor instead of on the
+# anchor, so the floor starts one tile below the anchor: tile row 33, i.e. world
+# y = REGION_Y + 32. The tile under the anchor itself stays air and carries the
+# spawn entity, which makes the spawn search find a point that is not inside a
+# solid. The offset is region relative, so it is added to each room's own oy.
+FLOOR_OFFSET = 32.0
+FLOOR_TILE_Y = 33
+# Width of a collision band in world units: one tile, which is what the
+# decoration has to mirror so a wall the player can see is a wall they cannot
+# walk through.
+COLLISION_BAND = float(TILE_SIZE)
 
 # The writer and reader both swap 32 bit integers only on big endian builds
 # (`SwapEndianInPlace`, src/engine/shared/datafile.cpp:30-35).
@@ -190,10 +214,21 @@ FELT_RX, FELT_RY = 330.0, 240.0
 
 # The floor stops short of the wall, which is the band across the top of the
 # screen; the trim hides the seam. The boundary sits above the opponents so the
-# wall reads behind them.
+# wall reads behind them. The top of the wall band is the collision ceiling of
+# the room (ROOM_TOP), so a wall the player can see is a wall they cannot pass.
 FLOOR_TOP = -340.0
-WALL_TOP = -900.0
-ROOM_HALF_WIDTH = 1040.0
+# Region relative offset of the collision ceiling, 31 tiles above the anchor. The
+# room tile rectangle starts at ROOM_TOP, which is the same line in absolute
+# world space because every anchor sits at REGION_Y = 1024 = 32 tiles and the
+# grid starts at the world origin. Decor is written relative to the anchor, so
+# WALL_TOP is the offset, not the absolute row.
+ROOM_CEILING = ROOM_TOP - REGION_Y
+WALL_TOP = ROOM_CEILING
+# Half width of a room's decoration. It is the *inner* edge of the one tile
+# thick collision band: the room tile rectangle reaches 1216 and the band eats one
+# 32 unit tile on each side, so decor ends at 1184 and the wall the player sees is
+# exactly the wall that stops them.
+ROOM_HALF_WIDTH = 1184.0
 FLOOR_BOTTOM = 820.0
 WALL_PANEL_STEP = 260.0
 WALL_PANEL_HALF = 92.0
@@ -206,10 +241,21 @@ LOBBY_TABLE_RX, LOBBY_TABLE_RY = 200.0, 74.0
 LOBBY_SEATS = ((-150.0, -205.0), (150.0, -205.0), (0.0, -250.0))
 
 # Resource room: the grid is 17 columns of RESOURCE_STEP_X = 52 and five rows
-# of RESOURCE_STEP_Y = 54 starting at RESOURCE_FIRST_Y = -336, so it covers
-# x in [-416, 416] and y in [-368, -88] with 64 unit bodies.
+# of RESOURCE_STEP_Y = 42 starting at RESOURCE_FIRST_Y = -320, so it covers
+# x in [-416, 416] and y in [-352, -120] with 64 unit bodies.
 RESOURCE_PANEL = (-486.0, -396.0, 486.0, -20.0)
 RESOURCE_FLOOR_TOP = -430.0
+
+# Verification room: the prompt line of CLayout::VERIFICATION_PROMPT_Y = -230, the
+# code row at -180, the two candidate rows at 116 and 190 and the CONFIRM button at
+# 300. The room is fully solid, so these numbers only place decor behind the
+# projected objects: the player never stands anywhere but the anchor.
+VERIFICATION_FLOOR_TOP = -340.0
+VERIFICATION_PROMPT_PANEL = (-500.0, -300.0, 500.0, -116.0)
+VERIFICATION_CANDIDATE_AREA = (-196.0, 56.0, 196.0, 244.0)
+VERIFICATION_CONFIRM_Y = 300.0
+VERIFICATION_CANDIDATE_X = (-126.0, -42.0, 42.0, 126.0)
+VERIFICATION_CANDIDATE_Y = (116.0, 190.0)
 
 # Smoothness of the ellipse approximation: each band is one trapezoid quad.
 BIG_BANDS = 40
@@ -264,7 +310,12 @@ def ints_name(values: list[int]) -> str:
 
 
 def tile_of(world_x: float, world_y: float) -> tuple[int, int]:
-	"""World position to tile index, using floor so negative halves round down."""
+	"""World position to tile index, the way `CCollision` reads it back.
+
+	`CCollision::GetTile` casts the world position to int and divides by 32, which
+	floors for positive coordinates, so the generator uses floor() as well;
+	`check_map` asserts that the two agree for every anchor and room corner.
+	"""
 	return (
 		math.floor((world_x - WORLD_LEFT) / TILE_SIZE),
 		math.floor((world_y - WORLD_TOP) / TILE_SIZE),
@@ -282,17 +333,38 @@ def pack_tiles(width: int, height: int) -> bytes:
 	"""Tile array in map order, one 4 byte tile per cell.
 
 	Each tile is `index, flags, skip, must_be_0` (src/game/mapitems.h:350-357).
-	The one tile border is solid so a character that somehow leaves its room
-	cannot walk out of the world. Room interiors are air, which is what keeps
-	the projected cards and buttons clickable and visible. The three anchors
-	carry a spawn entity so the stock spawn search finds a point; the controller
-	overrides the position anyway.
+
+	The game layer is the collision of the whole map, and the two kinds of room
+	need opposite things from it:
+
+	* The resource room and the lobby are places a player walks in. They get a
+	  floor, two side walls and a ceiling, all one tile thick, and their interior
+	  stays air. The character stands on world y = REGION_Y + FLOOR_OFFSET and can
+	  walk and jump inside the rectangle the decoration draws.
+	* The table is a fixed composition. A seated player must not move at all, so
+	  its whole rectangle is solid. `CCollision::MoveBox` only pushes a box out
+	  of a wall when it is already overlapping one, and the controller keeps the
+	  seated character at zero velocity on the room anchor, so the fully solid
+	  rectangle pins the tee instead of ejecting it. The verification room is the
+	  same fixed composition: its whole rectangle is solid, so the player cannot
+	  walk away from the card code.
+
+	The one tile border of the map is solid as well, so a character that somehow
+	leaves its room cannot walk out of the world. The spawn entity sits on the
+	anchor tile of the two walkable rooms and on no tile of the table or the
+	verification room: the stock spawn search needs a free point, and a fixed room
+	has none by design.
 	"""
 	data = bytearray(width * height * 4)
 
 	def put(x: int, y: int, index: int) -> None:
 		offset = (y * width + x) * 4
 		data[offset] = index
+
+	def fill(x0: int, y0: int, x1: int, y1: int, index: int) -> None:
+		for y in range(y0, y1 + 1):
+			for x in range(x0, x1 + 1):
+				put(x, y, index)
 
 	for y in range(height):
 		for x in range(width):
@@ -301,8 +373,24 @@ def pack_tiles(width: int, height: int) -> bytes:
 
 	for region in REGIONS:
 		origin_x, origin_y = region["origin"]
-		tile_x, tile_y = tile_of(origin_x, origin_y)
-		put(tile_x, tile_y, SPAWN_TILE_INDEX)
+		x0, y0, x1, y1 = room_tiles(region["half_width"], origin_x)
+		if region["name"] in ("table", "verification"):
+			# No spawn, no air: the seated viewer and the code room are pinned by
+			# geometry. The code room draws its whole interaction in the
+			# projection, so the character only has to stay where it is.
+			fill(x0, y0, x1, y1, TILE_SOLID)
+			continue
+
+		# Side walls, ceiling and floor of a walkable room.
+		fill(x0, y0, x0, y1, TILE_SOLID)
+		fill(x1, y0, x1, y1, TILE_SOLID)
+		fill(x0, y0, x1, y0, TILE_SOLID)
+		fill(x0, FLOOR_TILE_Y, x1, y1, TILE_SOLID)
+
+		# The anchor tile itself stays air and carries the spawn entity, so the
+		# spawn search finds a free point on the floor the room decorates.
+		spawn_x, spawn_y = tile_of(origin_x, origin_y)
+		put(spawn_x, spawn_y, SPAWN_TILE_INDEX)
 
 	return bytes(data)
 
@@ -507,7 +595,7 @@ def room_shell(
 	# Wall panels: slight vertical relief plus a bead, so the top of the screen
 	# is not a flat black band.
 	panel_x = -ROOM_HALF_WIDTH + WALL_PANEL_STEP * 0.5
-	while panel_x < ROOM_HALF_WIDTH:
+	while panel_x + WALL_PANEL_HALF <= ROOM_HALF_WIDTH + 0.001:
 		quads.append(rect(ox + panel_x - WALL_PANEL_HALF, oy + WALL_TOP,
 			ox + panel_x + WALL_PANEL_HALF, oy + floor_top,
 			shade(wall_top_color, 1.18), shade(wall_bottom_color, 1.18)))
@@ -525,8 +613,51 @@ def room_shell(
 	return quads
 
 
+def room_collision_quads(
+	ox: float,
+	oy: float,
+	room_half_width: float,
+	floor_color: tuple[int, int, int, int],
+	wall_color: tuple[int, int, int, int],
+) -> list[bytes]:
+	"""Decoration drawn exactly where the collision of one walkable room is.
+
+	The game tile layer is not drawn by the client (it is an entity layer, and
+	`cl_overlay_entities` defaults to 0), so a wall the player collides with would
+	otherwise be invisible. These quads put a surface on the floor, the two side
+	walls and the ceiling of the collision rectangle, so what the player sees is
+	what stops them.
+
+	The floor top is the region relative FLOOR_OFFSET below the anchor, which is
+	where the tile floor starts; the character stands on it and the projected
+	objects of the room are above it.
+	"""
+	# Inside edge of the one tile thick collision band.
+	inner_left = ox - room_half_width + COLLISION_BAND
+	inner_right = ox + room_half_width - COLLISION_BAND
+	ceiling_bottom = oy + WALL_TOP + COLLISION_BAND
+
+	quads: list[bytes] = []
+	# Floor: a lit top edge and a darker body, so the standing line reads. The
+	# ceiling and the floor body are region relative, so this room's oy is added
+	# exactly once to each of them.
+	floor_top = oy + FLOOR_OFFSET
+	quads.append(rect(inner_left, floor_top, inner_right, oy + FLOOR_BOTTOM,
+		shade(floor_color, 1.25), shade(floor_color, 0.7)))
+	quads.append(rect(inner_left, floor_top, inner_right, floor_top + 4.0,
+		shade(floor_color, 1.6)))
+	# Side walls and ceiling, covering the full collision band.
+	quads.append(rect(ox - room_half_width, oy + WALL_TOP, inner_left, oy + FLOOR_BOTTOM,
+		shade(wall_color, 0.8), shade(wall_color, 0.55)))
+	quads.append(rect(inner_right, oy + WALL_TOP, ox + room_half_width, oy + FLOOR_BOTTOM,
+		shade(wall_color, 0.8), shade(wall_color, 0.55)))
+	quads.append(rect(inner_left, oy + WALL_TOP, inner_right, ceiling_bottom,
+		shade(wall_color, 0.9), shade(wall_color, 0.65)))
+	return quads
+
+
 def resource_room_quads(ox: float, oy: float) -> list[bytes]:
-	"""Cold exhibition hall that holds the 76 skin entries and the LOAD button.
+	"""Cold exhibition hall that holds the 79 skin entries and the LOAD button.
 
 	The skin grid of the projection covers x in [-416, 416] and y in [-368, -56],
 	and the LOAD button sits at (0, 90). The floor is therefore drawn from well
@@ -712,6 +843,68 @@ def table_room_quads(ox: float, oy: float) -> list[bytes]:
 	return quads
 
 
+def verification_room_quads(ox: float, oy: float) -> list[bytes]:
+	"""Sealed code room: prompt board, code row, candidate grid and CONFIRM plate.
+
+	The room is a fixed composition, so the decoration does not describe a floor a
+	player walks on. It only gives the projected objects a background: the three
+	prompt labels at CLayout::VERIFICATION_PROMPT_Y, the four code cards at
+	VERIFICATION_CODE_Y, the 4x2 candidate grid at VERIFICATION_CANDIDATE_FIRST_Y
+	and the CONFIRM button at VERIFICATION_CONFIRM_Y. Nothing here has to align to
+	the pixel, because the hit test uses the projection geometry, not the decor.
+	"""
+	quads = room_shell(
+		ox, oy, VERIFICATION_FLOOR_TOP, FLOOR_BOTTOM,
+		rgba(32, 34, 42), rgba(18, 19, 25),
+		rgba(26, 26, 34), rgba(20, 20, 27),
+		rgba(122, 108, 156, 80),
+	)
+
+	# Prompt board: the three labels sit on it, and its top edge is the only bright
+	# line of the upper room, so the eye lands on the instruction first.
+	x0, y0, x1, y1 = VERIFICATION_PROMPT_PANEL
+	quads.append(rect(ox + x0, oy + y0, ox + x1, oy + y1, rgba(48, 44, 66, 220), rgba(38, 35, 54, 220)))
+	quads.append(rect(ox + x0, oy + y0, ox + x1, oy + y0 + 4.0, rgba(178, 158, 232, 90)))
+	quads.append(rect(ox + x0, oy + y1 - 3.0, ox + x1, oy + y1, rgba(20, 18, 28, 170)))
+
+	# Code row: one continuous slot per code card, 62 apart, centred on the anchor.
+	code_y = -180.0
+	quads.append(rect(ox - 148.0, oy + code_y - 44.0, ox + 148.0, oy + code_y + 44.0,
+		rgba(40, 37, 56, 190), rgba(30, 28, 43, 190)))
+	quads.append(rect(ox - 148.0, oy + code_y - 44.0, ox + 148.0, oy + code_y - 40.0,
+		rgba(178, 158, 232, 60)))
+	for step in range(4):
+		well_x = ox + (step - 1.5) * 62.0
+		quads.append(rect(well_x - 30.0, oy + code_y - 40.0, well_x + 30.0, oy + code_y + 40.0,
+			rgba(26, 24, 38, 200)))
+		quads.append(diamond(well_x, oy + code_y, 9.0, rgba(178, 158, 232, 40)))
+
+	# Candidate field: a slightly lighter plate behind the two rows, so a lifted
+	# card still reads as selected against the room instead of against the wall.
+	x0, y0, x1, y1 = VERIFICATION_CANDIDATE_AREA
+	quads.append(rect(ox + x0, oy + y0, ox + x1, oy + y1, rgba(44, 42, 60, 200), rgba(34, 32, 48, 200)))
+	quads.append(rect(ox + x0, oy + y0, ox + x1, oy + y0 + 3.0, rgba(150, 134, 200, 60)))
+	for row, candidate_y in enumerate(VERIFICATION_CANDIDATE_Y):
+		for column, candidate_x in enumerate(VERIFICATION_CANDIDATE_X):
+			quads.append(rect(ox + candidate_x - 32.0, oy + candidate_y - 32.0,
+				ox + candidate_x + 32.0, oy + candidate_y + 32.0, rgba(30, 29, 43, 210)))
+			# Suit pip in the corner marks the slot without covering the card face.
+			quads.append(diamond(ox + candidate_x - 24.0, oy + candidate_y - 24.0, 5.0,
+				rgba(150, 134, 200, 70)))
+
+	# CONFIRM plate under the candidate field.
+	quads.append(rect(ox - 76.0, oy + VERIFICATION_CONFIRM_Y - 30.0, ox + 76.0,
+		oy + VERIFICATION_CONFIRM_Y + 30.0, rgba(52, 46, 30, 210), rgba(38, 34, 22, 210)))
+	quads += ellipse(ox, oy + VERIFICATION_CONFIRM_Y, 84.0, 34.0, SMALL_BANDS,
+		rgba(206, 172, 100, 22), rgba(206, 172, 100, 8))
+
+	# Two suit pips on either side, clear of the candidate columns.
+	for side in (-1.0, 1.0):
+		quads.append(diamond(ox + side * 400.0, oy - 120.0, 16.0, rgba(178, 158, 232, 80)))
+		quads.append(diamond(ox + side * 400.0, oy - 60.0, 10.0, rgba(178, 158, 232, 50)))
+	return quads
+
+
 def decoration_quads() -> list[tuple[int, bytes]]:
 	"""Every decorative quad, tagged with the room it belongs to.
 
@@ -724,14 +917,26 @@ def decoration_quads() -> list[tuple[int, bytes]]:
 	resource_ox, resource_oy = REGIONS[0]["origin"]
 	for quad in resource_room_quads(resource_ox, resource_oy):
 		quads.append((0, quad))
+	# The collision of the room, drawn where it is: the game tile layer itself is
+	# not rendered by the stock client.
+	for quad in room_collision_quads(resource_ox, resource_oy, REGIONS[0]["half_width"],
+		rgba(40, 47, 58), rgba(30, 37, 48)):
+		quads.append((0, quad))
 
 	lobby_ox, lobby_oy = REGIONS[1]["origin"]
 	for quad in lobby_quads(lobby_ox, lobby_oy):
+		quads.append((1, quad))
+	for quad in room_collision_quads(lobby_ox, lobby_oy, REGIONS[1]["half_width"],
+		rgba(58, 46, 42), rgba(46, 36, 40)):
 		quads.append((1, quad))
 
 	table_ox, table_oy = REGIONS[2]["origin"]
 	for quad in table_room_quads(table_ox, table_oy):
 		quads.append((2, quad))
+
+	verification_ox, verification_oy = REGIONS[3]["origin"]
+	for quad in verification_room_quads(verification_ox, verification_oy):
+		quads.append((3, quad))
 
 	return quads
 
@@ -1118,44 +1323,64 @@ def check_map(blob: bytes) -> None:
 	def tile_index(x: int, y: int) -> int:
 		return tiles[(y * MAP_WIDTH + x) * 4]
 
-	anchor_tiles = {tile_of(region["origin"][0], region["origin"][1]) for region in REGIONS}
+	# The two runtime lookups, reproduced from src/game/collision.cpp so the map can
+	# be checked against what the server will actually read rather than against the
+	# generator's own idea of the grid. `GetTile` is `x / 32` on an int and
+	# `GetPureMapIndex` is `round_to_int(x) / 32`, both clamped to the map. Every
+	# coordinate here is positive, so integer division and floor agree; the point of
+	# the two functions is that the checker notices if the generator ever shifts a
+	# row again, which is exactly the bug that made the rooms immovable.
+	def runtime_tile_xy(world_x: float, world_y: float) -> tuple[int, int]:
+		return (
+			max(0, min(MAP_WIDTH - 1, int(world_x) // TILE_SIZE)),
+			max(0, min(MAP_HEIGHT - 1, int(world_y) // TILE_SIZE)),
+		)
 
+	def runtime_pure_tile_xy(world_x: float, world_y: float) -> tuple[int, int]:
+		return (
+			max(0, min(MAP_WIDTH - 1, math.floor(world_x + 0.5) // TILE_SIZE)),
+			max(0, min(MAP_HEIGHT - 1, math.floor(world_y + 0.5) // TILE_SIZE)),
+		)
+
+	def tile_at_world(world_x: float, world_y: float) -> int:
+		x, y = runtime_tile_xy(world_x, world_y)
+		return tile_index(x, y)
+
+	# Border and interior bookkeeping. The interior is not all air any more: the
+	# two walkable rooms own a floor, side walls and a ceiling, and the table is
+	# one solid block. What is checked here is the rule per region, because a
+	# blanket "everything is air" would no longer describe the map.
 	solid = 0
+	air = 0
+	spawns = 0
 	for y in range(MAP_HEIGHT):
 		for x in range(MAP_WIDTH):
-			on_border = x == 0 or y == 0 or x == MAP_WIDTH - 1 or y == MAP_HEIGHT - 1
-			if on_border:
+			if x == 0 or y == 0 or x == MAP_WIDTH - 1 or y == MAP_HEIGHT - 1:
 				if tile_index(x, y) != TILE_SOLID:
 					raise SystemExit(f"border tile ({x},{y}) is {tile_index(x, y)}, expected solid")
 				solid += 1
 				continue
-			# The only non air interior tile is the spawn of one room anchor.
-			expected = SPAWN_TILE_INDEX if (x, y) in anchor_tiles else TILE_AIR
-			if tile_index(x, y) != expected:
-				raise SystemExit(f"tile ({x},{y}) is {tile_index(x, y)}, expected {expected}")
+			value = tile_index(x, y)
+			if value == TILE_SOLID:
+				solid += 1
+			elif value == TILE_AIR:
+				air += 1
+			elif value == SPAWN_TILE_INDEX:
+				spawns += 1
 
-	# The three anchors must be spawn tiles, and the room rectangles must be
-	# separated by at least one air tile so no character can walk from one room
-	# into the next.
+	# The room rectangles must be separated by at least one solid tile so no
+	# character can walk from one room into the next.
 	room_rects = []
 	for region in REGIONS:
-		origin_x, origin_y = region["origin"]
-		span_x, span_y = tile_of(origin_x, origin_y)
-		if tile_index(span_x, span_y) != SPAWN_TILE_INDEX:
-			raise SystemExit(
-				f"anchor of {region['name']} at tile ({span_x},{span_y}) is "
-				f"{tile_index(span_x, span_y)}, expected spawn {SPAWN_TILE_INDEX}"
-			)
-		rect = room_tiles(region["half_width"], origin_x)
-		room_rects.append((region["name"], rect))
+		room_rects.append((region["name"], room_tiles(region["half_width"], region["origin"][0])))
 
 	room_rects.sort(key=lambda item: item[1][0])
 	for index in range(1, len(room_rects)):
 		previous_name, previous = room_rects[index - 1]
 		name, current = room_rects[index]
-		if current[0] <= previous[2] + 2:
+		if current[0] <= previous[2] + 1:
 			raise SystemExit(
-				f"rooms {previous_name} {previous} and {name} {current} are not separated"
+				f"rooms {previous_name} {previous} and {name} {current} are not separated by a solid band"
 			)
 
 	# Quad payload: neutral envelopes, opaque colours, the editor's texture
@@ -1221,17 +1446,143 @@ def check_map(blob: bytes) -> None:
 		if per_region[index] < 40:
 			raise SystemExit(f"room {region['name']} has only {per_region[index]} quads")
 
-	interior_air = (MAP_WIDTH - 2) * (MAP_HEIGHT - 2) - len(REGIONS)
+	# Per region tile rule. This is the part that makes the rooms behave the way
+	# the controller assumes: the table and the verification room pin a character
+	# because there is no free tile in them, and the two walkable rooms have a
+	# floor at REGION_Y + FLOOR_OFFSET with air above it, so a character stands and
+	# can jump.
+	for region in REGIONS:
+		name = region["name"]
+		origin_x, origin_y = region["origin"]
+		x0, y0, x1, y1 = room_tiles(region["half_width"], origin_x)
+
+		# Outer ring of the rectangle is solid for every room, including the top
+		# row that acts as the ceiling.
+		for y in range(y0, y1 + 1):
+			for x in (x0, x1):
+				if tile_index(x, y) != TILE_SOLID:
+					raise SystemExit(f"{name} side wall tile ({x},{y}) is {tile_index(x, y)}, expected solid")
+		for x in range(x0, x1 + 1):
+			for y in (y0, y1):
+				if tile_index(x, y) != TILE_SOLID:
+					raise SystemExit(f"{name} top or bottom tile ({x},{y}) is {tile_index(x, y)}, expected solid")
+
+		if name in ("table", "verification"):
+			# Every interior tile is solid, and no tile carries a spawn.
+			for y in range(y0 + 1, y1):
+				for x in range(x0 + 1, x1):
+					if tile_index(x, y) != TILE_SOLID:
+						raise SystemExit(f"{name} tile ({x},{y}) is {tile_index(x, y)}, expected solid")
+					if tile_index(x, y) == SPAWN_TILE_INDEX:
+						raise SystemExit(f"{name} tile ({x},{y}) carries a spawn, a fixed room has none")
+			continue
+
+		# The walkable rooms: the anchor tile is a spawn over air, the tile rows
+		# below it are the solid floor, and everything else is air.
+		span_x, span_y = tile_of(origin_x, origin_y)
+		if tile_index(span_x, span_y) != SPAWN_TILE_INDEX:
+			raise SystemExit(
+				f"anchor of {name} at tile ({span_x},{span_y}) is "
+				f"{tile_index(span_x, span_y)}, expected spawn {SPAWN_TILE_INDEX}"
+			)
+		for y in range(y0 + 1, y1):
+			for x in range(x0 + 1, x1):
+				value = tile_index(x, y)
+				if y >= FLOOR_TILE_Y:
+					expected = TILE_SOLID
+				elif (x, y) == (span_x, span_y):
+					expected = SPAWN_TILE_INDEX
+				else:
+					expected = TILE_AIR
+				if value != expected:
+					raise SystemExit(
+						f"{name} tile ({x},{y}) is {value}, expected {expected} "
+						f"(floor starts at row {FLOOR_TILE_Y})"
+					)
+		# The column above the spawn is air, so a jump has room.
+		for y in range(span_y - 1, y0, -1):
+			if tile_index(span_x, y) != TILE_AIR:
+				raise SystemExit(f"{name} tile above the spawn ({span_x},{y}) is {tile_index(span_x, y)}, expected air")
+		# The floor row must be solid all the way across, or the spawn would stand
+		# on a hole.
+		for x in range(x0 + 1, x1):
+			if tile_index(x, FLOOR_TILE_Y) != TILE_SOLID:
+				raise SystemExit(f"{name} floor tile ({x},{FLOOR_TILE_Y}) is not solid")
+
+	if spawns != 2:
+		raise SystemExit(f"map has {spawns} spawn tiles, expected exactly the two walkable room anchors")
+
+	# Runtime agreement. Everything above reads the tile array with the generator's
+	# own mapping; this block reads the same tiles the way the server will. A room
+	# whose anchor maps to a different cell in the two views is the defect this
+	# whole coordinate change exist to remove, so it is asserted per region and
+	# against every corner of the room rectangle.
+	for region in REGIONS:
+		name = region["name"]
+		origin_x, origin_y = region["origin"]
+		span = tile_of(origin_x, origin_y)
+		for convert in (runtime_tile_xy, runtime_pure_tile_xy):
+			anchor = convert(origin_x, origin_y)
+			if anchor != span:
+				raise SystemExit(
+					f"{name} anchor at world ({origin_x:g},{origin_y:g}) reads tile {anchor} at "
+					f"runtime, generator wrote tile {span}"
+				)
+			for corner_x, corner_y in (
+				(origin_x - region["half_width"], origin_y + WALL_TOP),
+				(origin_x + region["half_width"] - 1.0, origin_y + WALL_TOP),
+				(origin_x - region["half_width"], origin_y + FLOOR_BOTTOM),
+				(origin_x + region["half_width"] - 1.0, origin_y + FLOOR_BOTTOM),
+			):
+				if convert(corner_x, corner_y) != tile_of(corner_x, corner_y):
+					raise SystemExit(f"{name} corner ({corner_x:g},{corner_y:g}) is read at a different tile at runtime")
+
+		# The anchor row has to be the ceiling row of the tile rectangle, and the
+		# floor the server can stand on has to be exactly one tile below it.
+		if origin_y + WALL_TOP != ROOM_TOP:
+			raise SystemExit(f"{name} ceiling {origin_y + WALL_TOP:g} is not the tile ceiling {ROOM_TOP:g}")
+		if name not in ("table", "verification"):
+			floor_top = origin_y + FLOOR_OFFSET
+			if floor_top != (span[1] + 1) * TILE_SIZE:
+				raise SystemExit(
+					f"{name} floor {floor_top:g} is not tile row {span[1] + 1} of the tile grid"
+				)
+			if tile_at_world(origin_x, floor_top) != TILE_SOLID:
+				raise SystemExit(f"{name} floor under the anchor is not solid at runtime")
+			if tile_at_world(origin_x, origin_y) == TILE_SOLID:
+				raise SystemExit(f"{name} anchor is solid at runtime, the character would be pinned")
+		else:
+			# A fixed room is pinned by geometry: the whole room, anchor included,
+			# has to be solid at runtime or the tee could walk out of it.
+			if tile_at_world(origin_x, origin_y) != TILE_SOLID:
+				raise SystemExit(f"{name} anchor is not solid at runtime, the tee could move")
+			for offset_x in (-region["half_width"], 0.0, region["half_width"] - 1.0):
+				for offset_y in (WALL_TOP, TABLE_CY, FLOOR_BOTTOM):
+					if tile_at_world(origin_x + offset_x, origin_y + offset_y) != TILE_SOLID:
+						raise SystemExit(
+							f"{name} area at ({origin_x + offset_x:g},{origin_y + offset_y:g}) is not solid at runtime"
+						)
+
+	interior_air = air
 	print(
 		f"map check: {num_items} items, {num_item_types} types, item bytes {item_size}, "
 		f"data bytes {data_size}, tiles {MAP_WIDTH}x{MAP_HEIGHT}, quads {quad_count}"
 	)
-	print(f"map check: {solid} solid border tiles, {interior_air} air tiles, {len(REGIONS)} spawn tiles")
+	print(f"map check: {solid} solid tiles, {interior_air} air tiles, {spawns} spawn tiles")
 	print(
 		"map check: "
 		+ ", ".join(f"{region['name']} {per_region[index]} quads" for index, region in enumerate(REGIONS))
 	)
 	print("map check: rooms at tiles " + ", ".join(f"{name} {rect}" for name, rect in room_rects))
+	print(f"map check: collision floor row {FLOOR_TILE_Y} (world y {REGION_Y + FLOOR_OFFSET:g}) in the walkable rooms")
+	for region in REGIONS:
+		origin_x, origin_y = region["origin"]
+		tile_xy = tile_of(origin_x, origin_y)
+		print(
+			f"map check: {region['name']} origin ({origin_x:g},{origin_y:g}) reads tile {tile_xy} "
+			f"by GetTile {runtime_tile_xy(origin_x, origin_y)} and GetPureMapIndex "
+			f"{runtime_pure_tile_xy(origin_x, origin_y)}"
+		)
 
 
 def main() -> int:

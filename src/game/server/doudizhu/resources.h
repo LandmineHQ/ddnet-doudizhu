@@ -7,13 +7,14 @@ namespace doudizhu
 {
 // Skins the table draws with, in the order the resource room lists them. The
 // list is the manifest of what a client has to have in `data/skins` before it
-// sits down: every card face, the card back, the empty button frame and one
-// labelled button per action the table can offer.
+// sits down: every card face, the card back, the fully transparent skin used
+// for the seat identity labels, the empty button frame and one labelled button
+// per action the table can offer.
 //
-// 54 card faces (52 suited cards plus both jokers), the card back, the empty
-// button frame and 20 labelled buttons. 76 entries, every name unique and
-// within MAX_SKIN_LENGTH.
-constexpr int RESOURCE_SKIN_COUNT = 76;
+// 54 card faces (52 suited cards plus both jokers), the card back, the
+// transparent label skin, the empty button frame and 22 labelled buttons. 79
+// entries, every name unique and within MAX_SKIN_LENGTH.
+constexpr int RESOURCE_SKIN_COUNT = 79;
 
 // Number of card faces at the head of the list: 52 suited cards, then the two
 // jokers. The resource room draws them as a block so the deck reads as a deck.
@@ -23,22 +24,28 @@ constexpr int RESOURCE_SUITED_CARDS = 52;
 // Number of labelled buttons at the tail of the list. The empty frame sits
 // right before them, so a client can show what a button looks like without a
 // label.
-constexpr int RESOURCE_LABELLED_BUTTONS = 20;
-// Index of the card back, the empty button frame and the first labelled
-// button. Kept as named constants because the projection groups the grid by
-// them and the tests assert the grouping.
+constexpr int RESOURCE_LABELLED_BUTTONS = 22;
+// Index of the card back, the transparent label skin, the empty button frame
+// and the first labelled button. Kept as named constants because the projection
+// groups the grid by them and the tests assert the grouping.
 constexpr int RESOURCE_BACK_INDEX = RESOURCE_CARD_FACES;
-constexpr int RESOURCE_EMPTY_BUTTON_INDEX = RESOURCE_BACK_INDEX + 1;
+constexpr int RESOURCE_TRANSPARENT_INDEX = RESOURCE_BACK_INDEX + 1;
+constexpr int RESOURCE_EMPTY_BUTTON_INDEX = RESOURCE_TRANSPARENT_INDEX + 1;
 constexpr int RESOURCE_FIRST_LABELLED_BUTTON = RESOURCE_EMPTY_BUTTON_INDEX + 1;
 
 // Server ticks between two resource entries becoming visible. The whole list is
 // shown item by item instead of appearing at once, so a client that is still
 // loading the skin files has time to finish before the last entry is drawn.
-constexpr int RESOURCE_REVEAL_STEP_TICKS = 2;
+// 8 ticks per entry spreads 79 entries over about 13 seconds: long enough that
+// the reveal reads as loading rather than as a single frame, which is what the
+// room is for.
+constexpr int RESOURCE_REVEAL_STEP_TICKS = 8;
 // Ticks an entry needs to fly from the deck to its grid cell. The entry is
 // already visible while it travels, so the count that is visible and the count
-// that has settled differ by this window.
-constexpr int RESOURCE_ENTRY_FLIGHT_TICKS = 8;
+// that has settled differ by this window. It is twice the reveal step so the
+// flight of one entry still overlaps the reveal of the next, which keeps the
+// list moving instead of pulsing in waves.
+constexpr int RESOURCE_ENTRY_FLIGHT_TICKS = 16;
 
 // Skin name of one resource entry, or "" for an index outside the list. The
 // returned pointer has static lifetime.
@@ -55,8 +62,16 @@ enum class EResourcePhase : unsigned char
 	PENDING = 0,
 	// LOAD was pressed; entries appear one after another.
 	LOADING,
-	// Every entry has settled. The controller moves the client to the lobby.
+	// Every entry has settled. The room offers its VERIFY button, which opens the
+	// card code room; nothing moves the client automatically.
 	READY,
+	// The client is answering the card code. The lobby entry is confirmed only
+	// after a correct answer, so this phase is the only gate between the
+	// resource list and the lobby.
+	VERIFYING,
+	// The client answered the code and is in the lobby. Kept distinct from READY
+	// so the flow can tell "loaded" from "already confirmed".
+	ENTERED,
 };
 
 // Per connection loading state. The room is a view, not a seat: a client in it
@@ -65,12 +80,19 @@ enum class EResourcePhase : unsigned char
 class CResourceRoom
 {
 public:
-	// True while the client still has to press LOAD or is watching the list
-	// fill up. False for a client that finished loading, and for an id that
-	// holds no player.
+	// True until the client enters the lobby. READY alone deliberately keeps the
+	// client in the room, so the reveal ends on a visible list rather than by
+	// teleporting the player away; VERIFYING keeps it in the code room.
 	bool InRoom(int ClientId) const;
-	// True once every entry has settled. A ready client may enter the lobby.
+	// True once every entry has settled, including after lobby entry.
 	bool IsReady(int ClientId) const;
+	// True after the explicit confirmation. The distinction matters to the
+	// flow: a READY client is still in the room and sees JOIN, an ENTERED one
+	// is in the lobby.
+	bool HasEnteredLobby(int ClientId) const;
+	// True while the client answers the card code. It keeps the client out of
+	// the lobby even though the list itself is complete.
+	bool IsVerifying(int ClientId) const;
 	EResourcePhase Phase(int ClientId) const;
 
 	// Starts the reveal. Returns true only on the transition, so the caller can
@@ -80,8 +102,15 @@ public:
 	// Moves the clock forward: promotes LOADING to READY after the last entry
 	// has settled. Returns true on the transition to READY.
 	bool Tick(int ClientId, int Tick);
-	// Marks a client ready without the animation. Used when the resource room
-	// is disabled by configuration and by the acceptance driver.
+	// The explicit confirmation of the lobby entry. Only VERIFYING can confirm,
+	// so the card code has to be answered first and the reveal cannot be skipped.
+	bool ConfirmLobbyEntry(int ClientId);
+	// Opens the card code room. Only a READY client can start it, and it never
+	// enters the lobby by itself: ConfirmLobbyEntry does that after a correct
+	// answer. A client already verifying cannot start a second round.
+	bool StartVerification(int ClientId);
+	// Marks a client ready and already in the lobby, without the animation and
+	// without a confirmation. Used when the resource room is disabled.
 	bool ForceReady(int ClientId);
 
 	// Number of entries that may be projected right now. A client that has not
@@ -92,6 +121,22 @@ public:
 	int SettledCount(int ClientId, int Tick) const;
 	// Server tick the reveal started at, or -1 while PENDING.
 	int LoadingStartTick(int ClientId) const;
+	// Skin address reminder pacing. A client that has not entered the lobby yet
+	// needs the `cl_skin_download_url` instruction, and the room repeats it every
+	// ten seconds instead of broadcasting it. The first eligible call returns true
+	// immediately; later ones only once the interval has passed. The next due tick
+	// is advanced by the call itself, so a caller that asks on every server tick
+	// still sends exactly one message per interval.
+	//
+	// The reminder stops on its own once the client entered the lobby: the phase
+	// is the state, so no separate bookkeeping can leave a timer armed for a
+	// client that already finished the room.
+	bool ShouldSendSkinReminder(int ClientId, int Tick, int TickSpeed);
+	// Disarms the reminder of one connection, so the next one that is handed the
+	// same client id starts with its own message instead of inheriting a due tick.
+	void ResetSkinReminder(int ClientId);
+	// Ticks between two reminders at a given tick speed.
+	static int SkinReminderInterval(int TickSpeed) { return TickSpeed > 0 ? 10 * TickSpeed : 0; }
 
 	void Clear(int ClientId);
 	void ClearAll();
@@ -99,6 +144,10 @@ public:
 private:
 	EResourcePhase m_aPhase[MAX_CLIENTS] = {};
 	int m_aLoadingStartTick[MAX_CLIENTS] = {};
+	// Server tick the next reminder is due at. The zero initialisation of the array
+	// is exactly the "due now" state, so a fresh connection is never missed and a
+	// cleared connection is eligible again without extra bookkeeping.
+	int m_aNextSkinReminderTick[MAX_CLIENTS] = {};
 
 	// Tick at which entry Index becomes visible.
 	int EntryTick(int StartTick, int Index) const { return StartTick + Index * RESOURCE_REVEAL_STEP_TICKS; }

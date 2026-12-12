@@ -3,10 +3,12 @@
 
 #include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/cards.h>
+#include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/presentation.h>
 #include <game/server/doudizhu/regions.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/session.h>
+#include <game/server/doudizhu/verification.h>
 #include <game/server/gamecontroller.h>
 
 class CGameContext;
@@ -24,6 +26,8 @@ enum class EClientFlow : unsigned char
 	LOBBY,
 	// Watching the running table without holding a seat.
 	SPECTATOR,
+	// Answering the card code between the resource list and the lobby.
+	VERIFICATION,
 	// Holding a seat of the table.
 	SEATED,
 };
@@ -66,6 +70,10 @@ public:
 	// Raw input interception. Returns true when the controller consumed the
 	// input, in which case the caller must not forward it to the character.
 	bool HandleDirectInput(int ClientId, CNetObj_PlayerInput *pInput) override;
+	// Clears the fields of a packet that the view must not act on. Movement and
+	// jump survive in the resource room and the lobby; the table and the
+	// spectator view lose them as well. Returns true when the packet changed.
+	bool FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput) override;
 
 	// Routes chat of a real client through a per receiver stand-in, because the
 	// real player objects of the table are suppressed in every foreign snapshot
@@ -73,6 +81,10 @@ public:
 	// Returns true when the message was queued and must not be broadcast by the
 	// stock path.
 	bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) override;
+	// Routes the emoticon of a spectator through the id its avatar was projected
+	// with. The stock message names a client id, so without this the bubble of a
+	// watcher would be attached to an id that this receiver does not render.
+	bool RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId) override;
 	// Snapshot of the session for tests and for the acceptance scaffolding.
 	const doudizhu::CTableSession &Session() const { return m_Session; }
 
@@ -82,6 +94,10 @@ private:
 	// Per connection loading state. Survives respawn, settlement and a map
 	// reset; cleared on disconnect.
 	doudizhu::CResourceRoom m_ResourceRoom;
+	// Per connection card code between the resource list and the lobby. Its
+	// random stream is private per client, so retrying the code never advances
+	// the deal stream of the session.
+	doudizhu::CVerificationRoom m_VerificationRoom;
 	// Flow and region per client. SetFlow writes both, so the two can never
 	// disagree, and RefreshFlow is the single place that reconciles them with the
 	// facts that decide a flow: a seat, the loading state and the spectator flag.
@@ -90,7 +106,7 @@ private:
 	// Where the client stood before it started spectating. Restored on leave.
 	doudizhu::ERegion m_aSpectateReturn[MAX_CLIENTS] = {};
 	// Display identity per seat, refreshed from the real client while it holds
-	// the seat and kept afterwards so a handoff still shows who played there.
+	// the seat and replaced by a generated AI identity once the server drives it.
 	doudizhu::CVisualIdentity m_aSeatIdentity[doudizhu::MAX_SEATS];
 	// Set for a seat whose client left mid hand. The server finishes the hand on
 	// that seat even when `sv_ddz_bots` is off.
@@ -106,8 +122,22 @@ private:
 	int m_aSelectedCount[doudizhu::MAX_SEATS] = {};
 	int m_LastInputTick[MAX_CLIENTS] = {};
 	CNetObj_PlayerInput m_aLastInput[MAX_CLIENTS] = {};
+	// Last value a `doudizhu-test` run reported for this client. -1 means nothing
+	// reported yet, so the first observed state is logged as well.
+	int m_aLastLoggedAfk[MAX_CLIENTS];
+	// A view change completes the current mouse gesture instead of repeating it:
+	// settlement must not turn a held Fire into JOIN. See CInputClickGate.
+	CInputClickGate m_aInputClickGate[MAX_CLIENTS];
+	// The same guard for the boolean confirm key.
+	CInputHoldGate m_aInputHoldGate[MAX_CLIENTS];
 	// Network id per logical projection slot for the viewer being built.
 	int m_aVisualId[doudizhu::CVisualId::COUNT] = {};
+	// Per viewer, the projected id of each listed spectator position and the real
+	// client that position stands for. The emoticon route reads this, because a
+	// message can only name one id and a watcher may be projected under a
+	// different id for every receiver.
+	int m_aSpectatorRouteId[MAX_CLIENTS][doudizhu::CVisualId::SPECTATORS_SHOWN] = {};
+	int m_aSpectatorRouteSource[MAX_CLIENTS][doudizhu::CVisualId::SPECTATORS_SHOWN] = {};
 	// True for every id that must stay free for this viewer: the viewer itself
 	// and any object still sent through the stock player path.
 	bool m_aClientOccupied[MAX_CLIENTS] = {};
@@ -189,6 +219,49 @@ private:
 	// later one, which kept a second probe client stuck in the resource room.
 	int m_aTestLobbyCooldown[MAX_CLIENTS] = {};
 	int m_aTestLobbyStep[MAX_CLIENTS] = {};
+	// Consecutive ticks the client has been standing in the lobby. The entry
+	// driver waits for it so a human has a window to walk around before the
+	// synthetic press takes the seat, and any flow change restarts the count.
+	int m_aTestLobbySeen[MAX_CLIENTS] = {};
+	// Code room progress of the acceptance driver. The round the four clicks were
+	// planned for is kept so the same challenge is never answered twice, and the
+	// planned candidate indices are kept so the three frames of one press all aim
+	// at the same card even while the earlier presses lift their own cards. A
+	// challenge that the driver already failed once is remembered per client, so
+	// only the lowest client id manufactures the rejected-then-accepted path.
+	int m_aTestVerificationRound[MAX_CLIENTS] = {};
+	int m_aTestVerificationPicks[MAX_CLIENTS][doudizhu::VERIFICATION_CODE_LENGTH] = {};
+	int m_aTestVerificationPickCount[MAX_CLIENTS] = {};
+	// Press phase of the code room driver. It cannot share the lobby driver's
+	// phase: the VERIFY press that opened the room leaves that phase in the middle
+	// of its three frames, and resuming it here would press a candidate before a
+	// plan existed.
+	int m_aTestVerificationStep[MAX_CLIENTS] = {};
+	// Round whose CONFIRM was already sent. Waiting on it is what stops a
+	// submitted challenge from being clicked and confirmed a second time.
+	int m_aTestVerificationAnswered[MAX_CLIENTS] = {};
+	bool m_aTestVerificationWrongDone[MAX_CLIENTS] = {};
+	// Server tick the driver last wrote code room progress at, used only to bound a
+	// press that never lands and report it once instead of running forever.
+	int m_aTestVerificationLastTick[MAX_CLIENTS] = {};
+	// One shot acceptance actions: the handoff press and the spectator pose and
+	// emoticon probes. Each runs once per client so a real client packet is never
+	// mixed with a repeated synthetic gesture.
+	// Each one shot action keeps its own step and pacing, so the handoff press and
+	// the spectator probe never consume each other's phases.
+	bool m_aTestHandoffDone[MAX_CLIENTS] = {};
+	int m_aTestHandoffStep[MAX_CLIENTS] = {};
+	int m_aTestHandoffCooldown[MAX_CLIENTS] = {};
+	bool m_aTestSpectatorActionDone[MAX_CLIENTS] = {};
+	int m_aTestSpectatorActionStep[MAX_CLIENTS] = {};
+	int m_aTestSpectatorActionCooldown[MAX_CLIENTS] = {};
+	// Jump is a boolean input, so the projected tee needs an edge of its own: a
+	// held key is not a jump, and the window keeps the pose for a few ticks.
+	int m_aSpectatorJumpTick[MAX_CLIENTS] = {};
+	// Server tick the spectator projection of one receiver was last built at, so
+	// an emoticon route never uses a mapping older than the snapshot the receiver
+	// has actually seen.
+	int m_aSpectatorRouteTick[MAX_CLIENTS] = {};
 	int m_aTestInputCards[MAX_TEST_INPUT_CARDS] = {};
 	int m_TestInputCardCount = 0;
 	static constexpr int MAX_TEST_PROJECTION_HISTORY = 800;
@@ -219,7 +292,7 @@ private:
 
 	int m_aTestProjectionLastTick[MAX_CLIENTS + 1];
 	void DumpProjectionForTest(int SnappingClient, const doudizhu::CProjection &Projection);
-	void WriteProjectionFile(const char *pBaseName, int Tick, const doudizhu::CProjection &Projection);
+	void WriteProjectionFile(const char *pBaseName, int Tick, int ViewerClientId, const doudizhu::CProjection &Projection);
 
 	// Region and flow helpers. Every one of them is the only place that decides
 	// where a client is, so spawn, pin, projection and hit testing agree.
@@ -236,12 +309,46 @@ private:
 	void ReleaseSeatToLobby(int ClientId, int Seat);
 	void HandOffSeat(int ClientId, int Seat);
 	void MoveClientToLobby(int ClientId);
+	// The one way out of a seat, shared by the kill key and the table's LEAVE
+	// button: during a hand the seat is handed to the server, in the lobby it is
+	// released, and the client always returns to the lobby.
+	void LeaveSeat(int ClientId, int Seat);
 	void EnterSpectator(int ClientId);
 	void StartResourceLoading(int ClientId);
+	// Repeats the skin address instruction to one client that has not entered the
+	// lobby yet. The pacing lives in CResourceRoom, so this only decides whether
+	// the client is a real 0.6 connection that the projected flow can serve and
+	// formats the message from the configured base URL.
+	void SendSkinReminder(int ClientId);
+	// Confirms the resource room's JOIN button: READY becomes ENTERED and the
+	// client moves to the lobby without taking a seat.
+	void ConfirmLobbyEntry(int ClientId);
+	// Seeds the private stream of one client and builds its first challenge. Only
+	// the connection state is touched, so a reset can refresh the code of a
+	// client that is already in the room without moving it.
+	bool BeginVerificationChallenge(int ClientId);
+	// Opens the card code room: generates the challenge of this client, switches
+	// the flow to VERIFICATION and pins the character on the room anchor. It
+	// never enters the lobby; SubmitVerification does that after a correct code.
+	void StartVerification(int ClientId);
+	// Submits the current selection. A wrong answer stays in the room with a new
+	// challenge and an empty selection; only a correct one reaches the lobby.
+	void SubmitVerification(int ClientId);
 
 	void UpdateProjectionInput(int ViewerSeat);
 	void UpdateLobbyProjectionInput(int ViewerSeat, int ClientId);
+	// Fills the shared projection input with the challenge of one verifying
+	// client. Every other view clears these fields first, so a code card can
+	// never leak into a table, lobby or spectator snapshot.
+	void UpdateVerificationProjectionInput(int ClientId);
 	void UpdateSpectatorProjectionInput(int ClientId);
+	// Collects the watchers of the table for the spectator view: the lowest client
+	// ids up to the number of listed positions, in one order for every viewer, so
+	// two watchers never see a different five people. Also records which
+	// projected id belongs to which real client, which is what the emoticon route
+	// needs.
+	void UpdateSpectatorVisuals(int ViewerClientId);
+	void ClearSpectatorVisuals();
 	bool TryJoinTable(int ClientId);
 	bool CanJoinTable() const;
 	// Raw input of a client that holds no seat.
@@ -251,6 +358,20 @@ private:
 	// Presses the first button the room or lobby currently offers, for the
 	// acceptance driver. Goes through the same raw input path a client uses.
 	void DriveLobbyEntryForTest(int ClientId);
+	// Answers the card code of the verification room through the same raw input
+	// path: four candidates in the order the code names them, then CONFIRM.
+	void DriveVerificationForTest(int ClientId);
+	// One shot acceptance press on the table LEAVE. It aims at the real button and
+	// goes through HandleDirectInput, so the press a headless client cannot send is
+	// the same one a mouse would produce. Gated by `sv_ddz_test_handoff`.
+	void DriveHandoffForTest(int ClientId);
+	// One shot acceptance pose and emoticon of a watcher, so the spectator avatars
+	// have a non neutral action to verify. Gated by the same switch.
+	void DriveSpectatorActionForTest(int ClientId);
+	// The acceptance driver gives the single seat to the lowest connected client
+	// id and lets every other driven client act as a spectator probe. Deciding by
+	// id keeps the two clients from racing for the seat in the same tick.
+	int LowestClientId() const;
 	// Presses a button of the current non table view.
 	bool TryPressRoomButton(int ClientId, const vec2 &ViewerRelativeTarget);
 	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection);

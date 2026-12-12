@@ -5,6 +5,7 @@
 #include "resources.h"
 #include "rules.h"
 #include "session.h"
+#include "verification.h"
 
 #include <engine/shared/protocol.h>
 
@@ -35,6 +36,20 @@ enum class EVisualRole : uint8_t
 	// A seat of the lobby thumbnail table. It is an avatar of the lobby view, not
 	// of the playing table.
 	LOBBY_AVATAR,
+	// One of the three bottom cards, either still face down on the table or on its
+	// way into the landlord's hand. It never carries a name; the skin is the card.
+	BOTTOM_CARD,
+	// The identity of an opponent, drawn with the fully transparent skin so only
+	// the name plate is visible. It is a label, not a person: the real name stays
+	// on the seat avatar.
+	SEAT_LABEL,
+	// A spectator shown at the side of the table. It is a public view of an
+	// actually connected spectator, not a seat of the card game.
+	SPECTATOR_AVATAR,
+	// One card of the verification room: either one of the eight candidates or
+	// one of the four cards of the code. Both are plain faces; the role exists so
+	// the code row can be told apart from the candidates in a dump.
+	CODE_CARD,
 };
 
 const char *VisualRoleName(EVisualRole Role);
@@ -47,6 +62,11 @@ bool RoleShowsName(EVisualRole Role);
 // Number of card backs a seat shows. The hand holds at most 20 cards and the
 // exact hand size is public in Dou Dizhu, so every held card gets its own back.
 constexpr int MAX_OPPONENT_BACKS = MAX_HAND_CARDS;
+
+// A Dou Dizhu table is fixed at three seats. `MAX_SEATS` is only the storage
+// capacity of the seat array, so every constant and every identity that depends
+// on the real table derives from this one instead.
+constexpr int TABLE_SEATS = 3;
 
 // Logical slots of the projected objects. These are public information: they
 // are not network ids, because a snapshot may only carry ids below the limit of
@@ -66,47 +86,110 @@ struct CVisualId
 	static constexpr int PLAYED_CARDS = MAX_HAND_CARDS;
 	static constexpr int BUTTONS = 4;
 	static constexpr int HINTS = 1;
+	// The three bottom cards of the hand. They exist as their own segment because
+	// they are public objects: three backs in the middle before the landlord is
+	// known, then three faces on their way into the landlord's hand.
+	static constexpr int BOTTOM_CARDS = 3;
+	// Identity labels of the seats. A seated viewer labels its opponents, so with
+	// the three seat table it needs two.
+	static constexpr int SEAT_LABELS = TABLE_SEATS - 1;
+	// The table's own LEAVE button. It is a separate object rather than a fifth
+	// phase button, because the four phase slots are all used by BIDDING.
+	static constexpr int TABLE_LEAVES = 1;
 	// One lobby switch above every other seat, to turn a server driven seat
-	// into an empty one and back.
-	static constexpr int SEAT_TOGGLES = MAX_SEATS - 1;
+	// into an empty one and back. The lobby indexes them by `Seat + 1`, so a
+	// three seat table needs three of them.
+	static constexpr int SEAT_TOGGLES = TABLE_SEATS;
 	// Avatars of the table seats, of the lobby thumbnail and of every seat when
-	// a spectator watches.
-	static constexpr int AVATARS = MAX_SEATS;
+	// a spectator watches. The table is fixed at three seats, so three avatars are
+	// enough even though MAX_SEATS reserves storage for four.
+	static constexpr int AVATARS = TABLE_SEATS;
 	// Stand-ins for the chat of players whose real player object is suppressed
 	// for this viewer. A small pool is enough: it is reused after a message has
 	// been delivered and the identity had time to reach the client.
 	static constexpr int CHAT_HEADS = 4;
-	// One fan of backs per opponent, so a spectator sees every seat as a fan and
-	// a seated viewer uses the two opponent segments.
-	static constexpr int OPPONENT_BACK_SLOTS = MAX_SEATS - 1;
+	// One fan of backs per seat, so a spectator sees every seat as a fan and a
+	// seated viewer uses the two opponent segments.
+	static constexpr int OPPONENT_BACK_SLOTS = TABLE_SEATS;
 	static constexpr int OPPONENT_BACKS = OPPONENT_BACK_SLOTS * MAX_OPPONENT_BACKS;
+	// Side positions of the spectator view: an outer arc around the table, so the
+	// watchers read as a ring behind the seats instead of two straight columns
+	// beside it. Three on the left and three on the right, mirror images of each
+	// other. The first five carry real spectators and the sixth, the lowest on the
+	// right, is the overflow indicator; a seventh position closes the arc on the
+	// axis and is reserved geometry that never carries an object. Only six objects
+	// are ever projected, which is why the slot segment is six wide and not seven.
+	static constexpr int SPECTATOR_POSITIONS = 7;
+	static constexpr int SPECTATOR_OVERFLOW = 5;
+	static constexpr int SPECTATOR_SLOTS = 6;
+	static constexpr int SPECTATORS_SHOWN = 5;
 
-	static constexpr int COUNT = OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + SEAT_TOGGLES + AVATARS + CHAT_HEADS + OPPONENT_BACKS;
+	static constexpr int COUNT = OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES +
+		SEAT_TOGGLES + AVATARS + CHAT_HEADS + SPECTATOR_SLOTS + OPPONENT_BACKS;
 	static_assert(COUNT <= MAX_CLIENTS, "projected slots must fit the snapshot id space");
 
 	static constexpr int OwnCard(int Index) { return Index; }
 	static constexpr int PlayedCard(int Index) { return OWN_CARDS + Index; }
 	static constexpr int Button(int Slot) { return OWN_CARDS + PLAYED_CARDS + Slot; }
 	static constexpr int Hint() { return OWN_CARDS + PLAYED_CARDS + BUTTONS; }
+	static constexpr int BottomCard(int Index) { return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + Index; }
+	static constexpr int SeatLabel(int RelativeSeat)
+	{
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + RelativeSeat - 1;
+	}
+	// The label of the viewer's own seat. There is no dedicated slot: the two
+	// seat label slots belong to the opponents, and extending the segment would
+	// push COUNT past MAX_CLIENTS. The slot of the first lobby AI switch is free
+	// in both table views (a seated viewer and a spectator disable the switches),
+	// so the own label borrows it. A lobby projection never builds a seat label,
+	// which is why the same number can carry the switch there.
+	static constexpr int SelfSeatLabel() { return SeatToggle(1); }
+	static constexpr int TableLeave() { return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS; }
 	// Relative seat 1 upwards: relative seat 0 is the viewer, which has no switch.
-	static constexpr int SeatToggle(int RelativeSeat) { return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + RelativeSeat - 1; }
-	static constexpr int Avatar(int Seat) { return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + SEAT_TOGGLES + Seat; }
-	static constexpr int ChatHead(int Index) { return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + SEAT_TOGGLES + AVATARS + Index; }
+	static constexpr int SeatToggle(int RelativeSeat)
+	{
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES + RelativeSeat - 1;
+	}
+	static constexpr int Avatar(int Seat)
+	{
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES + SEAT_TOGGLES + Seat;
+	}
+	static constexpr int ChatHead(int Index)
+	{
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES + SEAT_TOGGLES + AVATARS + Index;
+	}
+	// The spectator view is the one view with its own separate segment. A seated
+	// view never projects these objects, so the segment does not collide with a
+	// card, a button or an avatar of the same frame.
+	//
+	// It is allocated before the opponent backs on purpose: a full server has fewer
+	// free client ids than slots, and the map hands out ids in this order, so the
+	// watchers of a full table stay visible while the card backs, which are the
+	// least important segment, are the ones that disappear.
+	static constexpr int Spectator(int Index)
+	{
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES +
+			SEAT_TOGGLES + AVATARS + CHAT_HEADS + Index;
+	}
 	// Relative seat 0 upwards. A seated viewer only uses 1 and 2, because relative
 	// seat 0 is its own hand and shows faces; a spectator uses all three.
 	static constexpr int OpponentBack(int RelativeSeat, int Index)
 	{
-		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + SEAT_TOGGLES + AVATARS + CHAT_HEADS + RelativeSeat * MAX_OPPONENT_BACKS + Index;
+		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES + SEAT_TOGGLES + AVATARS + CHAT_HEADS +
+			SPECTATOR_SLOTS + RelativeSeat * MAX_OPPONENT_BACKS + Index;
 	}
 
 	// The resource room replaces the whole table for the viewer inside it, so its
 	// entries borrow table slots instead of reserving a segment of their own. A
-	// dedicated segment of 76 slots would push COUNT past MAX_CLIENTS.
+	// dedicated segment of 77 slots would push COUNT past MAX_CLIENTS.
 	//
 	// The four button slots stay out of the borrow: a view snaps its own buttons
 	// in the same frame as the entries, so sharing them would put two objects on
-	// one id. Borrowing is sound because the two projections are built for one
-	// viewer in one snapshot and never coexist.
+	// one id. The borrowed range therefore runs over the hand, played, hint,
+	// bottom card, seat label, table leave, toggle, avatar and chat segments and
+	// into the spectator row and the opponent backs. Borrowing is sound because
+	// the two projections are built for one viewer in one snapshot and never
+	// coexist.
 	static constexpr int RESOURCE_ENTRIES = RESOURCE_SKIN_COUNT;
 	static_assert(RESOURCE_ENTRIES == RESOURCE_SKIN_COUNT, "one borrowed slot per resource skin");
 	static constexpr int ResourceSlot(int Index)
@@ -122,6 +205,15 @@ struct CVisualId
 		if(Index < HINTS)
 			return Hint();
 		Index -= HINTS;
+		if(Index < BOTTOM_CARDS)
+			return BottomCard(Index);
+		Index -= BOTTOM_CARDS;
+		if(Index < SEAT_LABELS)
+			return SeatLabel(Index + 1);
+		Index -= SEAT_LABELS;
+		if(Index < TABLE_LEAVES)
+			return TableLeave();
+		Index -= TABLE_LEAVES;
 		if(Index < SEAT_TOGGLES)
 			return SeatToggle(Index + 1);
 		Index -= SEAT_TOGGLES;
@@ -131,13 +223,47 @@ struct CVisualId
 		if(Index < CHAT_HEADS)
 			return ChatHead(Index);
 		Index -= CHAT_HEADS;
+		if(Index < SPECTATOR_SLOTS)
+			return Spectator(Index);
+		Index -= SPECTATOR_SLOTS;
 		return OpponentBack(Index / MAX_OPPONENT_BACKS, Index % MAX_OPPONENT_BACKS);
 	}
 	// The single button of the resource room. It sits on the middle button slot,
 	// which no resource entry borrows.
 	static constexpr int ResourceLoadButton() { return Button(1); }
-	// Lobby flow buttons. JOIN only exists while a seat is free and the table is
-	// still in its lobby; SPECTATE is always offered.
+	// The three short hint lines above that button. `ResourceSlot` borrows every
+	// segment except the four button slots, so Button(0), Button(2) and Button(3)
+	// are free while the room is drawn and can carry the hints without a new
+	// segment. Button(1) stays the room action, so a hint never shares an id with
+	// LOAD or VERIFY.
+	static constexpr int ResourceHint(int Index)
+	{
+		return Index == 0 ? Button(0) : (Index == 1 ? Button(2) : Button(3));
+	}
+	static constexpr int RESOURCE_HINTS = 3;
+	// The verification room borrows slots the same way the resource room does.
+	// The eight candidates take the hand segment, the four code cards the played
+	// segment, one button the CONFIRM press, and four read only text objects the
+	// hint, both seat label slots and the table LEAVE slot. None of them shares a
+	// frame with another object, because the verification view replaces the
+	// whole table for its viewer.
+	//
+	// The candidates take the lowest slots on purpose: they are what the viewer
+	// clicks, so they keep their ids even when a crowded server has fewer free
+	// ids than slots. A missing text line then costs a label, not a click.
+	static constexpr int VerificationCandidate(int Index) { return OwnCard(Index); }
+	static constexpr int VerificationCodeCard(int Index) { return PlayedCard(Index); }
+	static constexpr int VerificationConfirm() { return Button(1); }
+	// Four text objects: the three sections of the instruction and the status
+	// line that says whether the previous attempt failed.
+	static constexpr int VerificationPrompt() { return Hint(); }
+	static constexpr int VerificationStatus(int Index) { return SeatLabel(Index + 1); }
+	// The last text object sits on the table LEAVE slot, which no verification
+	// object uses because the room replaces the table entirely.
+	static constexpr int VerificationObjective() { return TableLeave(); }
+	// The lobby and resource flow buttons. JOIN exists while a seat is free and
+	// the table is still in its lobby, and it is also the confirmation that ends
+	// the resource room; SPECTATE is always offered in the lobby.
 	static constexpr int LobbyJoinButton() { return Button(1); }
 	static constexpr int LobbySpectateButton() { return Button(2); }
 	// The only button a spectator can press.
@@ -187,6 +313,12 @@ struct CVisualTee
 	float m_TargetX = 0.0f;
 	float m_TargetY = 0.0f;
 	int m_Emote = 0;
+	// Display only pose fields, copied from the spectator's own input. They never
+	// drive the real character, which stays pinned and neutralised.
+	int m_Direction = 0;
+	int m_Jumped = 0;
+	int m_Weapon = -1;
+	int m_AttackTick = 0;
 	// Short display texts, ASCII only and within the protocol limits. The name
 	// is only sent for roles that represent a person, see RoleShowsName.
 	char m_aName[MAX_NAME_LENGTH] = "";
@@ -215,6 +347,28 @@ struct CProjection
 	int m_ViewerSeat = -1;
 };
 
+// One real spectator as the projection shows it. It carries the identity and
+// the visible pose of that client, never a card of any hand.
+struct CSpectatorVisual
+{
+	// Real client the object stands for. Used by the server for emoticon routing
+	// and never written to the snapshot.
+	int m_ClientId = -1;
+	CVisualIdentity m_Identity;
+	float m_TargetX = 0.0f;
+	float m_TargetY = 1.0f;
+	// Authoritative seat this watcher is aiming at, -1 when the cursor does not
+	// single one out. It is resolved from the watcher's own aim vector once, so
+	// every viewer projects the same decision; the direction a viewer draws is
+	// then rebuilt from its own geometry (see SpectatorLookDirection).
+	int m_LookSeat = -1;
+	int m_Direction = 0;
+	int m_Jumped = 0;
+	int m_Weapon = -1;
+	int m_Emote = 0;
+	int m_AttackTick = 0;
+};
+
 struct CProjectionInput
 {
 	// Client id to snap each avatar as, indexed by relative seat. Relative seat
@@ -229,7 +383,7 @@ struct CProjectionInput
 	// Number of seats the session actually runs. The lobby thumbnail must not
 	// project a fourth chair: MAX_SEATS is the storage capacity, while the
 	// third seat would overlap the middle one and show an empty identity.
-	int m_SeatCount = 3;
+	int m_SeatCount = TABLE_SEATS;
 	// Per authoritative seat: true when the server drives that seat.
 	const bool *m_pSeatIsBot = nullptr;
 	// Per authoritative seat display identity. A seat without a valid identity
@@ -254,6 +408,15 @@ struct CProjectionInput
 	// server ticks by the controller. Both are zero unless the seat has to act.
 	int m_aFreezeStart[MAX_SEATS] = {};
 	int m_aFreezeEnd[MAX_SEATS] = {};
+	// The three bottom cards, public only once the landlord is known. The
+	// projection reads the card values only after LandlordSeat >= 0, so a viewer
+	// can never learn them while they are still face down.
+	const CCardList *m_pBottomCards = nullptr;
+	// Session tick the landlord was determined at, or -1. Times the reveal
+	// animation of the bottom cards.
+	int m_LandlordAssignedTick = -1;
+	// True for a seated viewer, which gets the table's own LEAVE button.
+	bool m_TableLeaveEnabled = false;
 	// Per authoritative seat aim target: a seat index, or -1 for own cards.
 	const int *m_pLookTargetSeat = nullptr;
 	// Selected card indices of the viewer, indexed in hand order.
@@ -281,7 +444,20 @@ struct CProjectionInput
 	bool m_SpectatorView = false;
 	// True when the viewer stands in the lobby and sees the thumbnail table.
 	bool m_LobbyVisible = false;
+	// True when the viewer answers the card code. The pointer is the challenge of
+	// this one client; every other view leaves it null, so a code card can never
+	// leak into a table, lobby or spectator snapshot.
+	bool m_VerificationVisible = false;
+	const CVerificationChallenge *m_pVerification = nullptr;
+	// Total number of spectators, of which at most SPECTATORS_SHOWN are listed.
+	int m_SpectatorCount = 0;
+	CSpectatorVisual m_aSpectators[CVisualId::SPECTATORS_SHOWN];
 };
+
+// Position of one button of the current view. The spectator LEAVE is the only
+// button whose position depends on the view, so drawing, hit testing and the
+// acceptance driver all share this function instead of repeating the rule.
+void ButtonPosition(const CProjectionInput &Input, int Button, float *pX, float *pY);
 
 // Table geometry shared by projection and hit testing. All offsets are relative
 // to the viewer's own anchor, which is the only point the client can reach with
@@ -320,13 +496,55 @@ struct CLayout
 	// gap from the tee (110 units above the first row) gives the cards room.
 	static constexpr float HAND_Y = 200.0f;
 	static constexpr float HAND_SELECTED_LIFT = 26.0f;
-	// Smaller than the column step so neighbouring cards do not share a hit
-	// target; the hit test then picks the nearest card instead of the first.
-	static constexpr float HAND_HIT_RADIUS = 22.0f;
+	// A projected card is the full square of its 64 unit tee body, and the hit
+	// area matches that square. A circle of radius 22 used to stand in for it,
+	// which left the top and bottom strips of a card unclickable.
+	//
+	// The squares of neighbouring cards overlap, so the hit test walks the cards
+	// in reverse draw order and takes the drawn top layer: the viewer selects the
+	// card whose face they can see, not the one hidden underneath.
+	static constexpr float HAND_HIT_HALF_WIDTH = 32.0f;
+	static constexpr float HAND_HIT_HALF_HEIGHT = 32.0f;
+
+	// Verification room. The eight candidates form a 4x2 block below the tee and
+	// the four code cards a row above it, so the viewer reads the code and the
+	// cards to click without either covering the local tee at screen centre.
+	//
+	// Candidate centres: x = -126, -42, 42, 126 and y = 116, 190. The first
+	// row's top edge is 116 - 26 (selected) - 32 = 58, which clears the tee body
+	// at 32; the second row's bottom edge is 190 + 32 = 222, and the far corner
+	// sits at sqrt(126^2 + 222^2) = 255 units, inside the aiming radius.
+	static constexpr int VERIFICATION_COLUMNS = 4;
+	static constexpr float VERIFICATION_STEP_X = 84.0f;
+	static constexpr float VERIFICATION_FIRST_X = -(VERIFICATION_COLUMNS - 1) * VERIFICATION_STEP_X * 0.5f;
+	static constexpr float VERIFICATION_CANDIDATE_FIRST_Y = 116.0f;
+	static constexpr float VERIFICATION_CANDIDATE_ROW_STEP_Y = 74.0f;
+	// The code row: cards 62 apart, centred above the tee, clear of the tee body
+	// at y = -112 + 32 = -80 < -32, and clear of the instruction above it.
+	static constexpr float VERIFICATION_CODE_Y = -180.0f;
+	static constexpr float VERIFICATION_CODE_STEP_X = 62.0f;
+	// Instruction objects. The client draws a name plate above the tee body, so a
+	// fully transparent tee reads as a floating line of text. The three sections
+	// share the body line at VERIFICATION_PROMPT_Y and their names land about
+	// cl_nameplates_offset (30) above it, directly over the code row instead of
+	// covering it.
+	static constexpr float VERIFICATION_PROMPT_Y = -230.0f;
+	static constexpr float VERIFICATION_TEXT_STEP_X = 120.0f;
+	// Status line: whether the previous answer was wrong. It sits beside CONFIRM,
+	// clear of the candidate block (which ends at x = 158), and is read only.
+	static constexpr float VERIFICATION_STATUS_X = 250.0f;
+	static constexpr float VERIFICATION_STATUS_Y = 250.0f;
+	// CONFIRM sits below the candidate block, on the vertical axis, where a click
+	// is unambiguous: the nearest candidate centre is 100 units away and its hit
+	// radius is 42, so the two regions cannot overlap.
+	static constexpr float VERIFICATION_CONFIRM_X = 0.0f;
+	static constexpr float VERIFICATION_CONFIRM_Y = 300.0f;
+	static void VerificationCandidateOffset(int Index, bool Selected, float *pX, float *pY);
+	static void VerificationCodeOffset(int Index, float *pX, float *pY);
 	// Buttons sit above the first hand row. The gap to the nearest hand centre
-	// (HAND_Y = 200) is 110 units, which is larger than HAND_HIT_RADIUS +
-	// BUTTON_HIT_RADIUS = 64, so a button press can never select a card and a
-	// card click can never press a button.
+	// (HAND_Y = 200) is 110 units. A button's lowest hit point is 90 + 42 = 132,
+	// and the top edge of a selected card is 200 - 26 - 32 = 142, so the two
+	// regions still cannot overlap.
 	static constexpr float BUTTON_Y = 90.0f;
 	static constexpr float BUTTON_SPACING = 96.0f;
 	static constexpr float BUTTON_HIT_RADIUS = 42.0f;
@@ -350,6 +568,14 @@ struct CLayout
 	// out of the card faces: 313 units from the origin.
 	static constexpr float HINT_X = 300.0f;
 	static constexpr float HINT_Y = 90.0f;
+	// The identity plate of the viewer's own seat: bottom left, on the height of
+	// the commit hint on the opposite side. It is display only and is never hit
+	// tested. The hand starts at y = 200 and its leftmost column at x = -162,
+	// so the plate's nearest card square is about 158 units away and the plate
+	// cannot cover a card. A spectator has no hand and no hint, so the same point
+	// is free in that view as well.
+	static constexpr float SELF_SEAT_LABEL_X = -300.0f;
+	static constexpr float SELF_SEAT_LABEL_Y = 90.0f;
 
 	// Dealt cards fly from the table centre before they settle on a hand or on
 	// the table, so the shuffle reads as a pile in the middle of the screen.
@@ -369,6 +595,14 @@ struct CLayout
 	static void LobbySeatToggleOffset(int Seat, float *pX, float *pY);
 	static void HandCardOffset(int Index, bool Selected, float *pX, float *pY);
 	static void ButtonOffset(int Button, float *pX, float *pY);
+	static void SpectatorLeaveOffset(float *pX, float *pY);
+	// One of the seven side positions of the spectator view. Index 6 is reserved
+	// and never carries an object.
+	static void SpectatorOffset(int Index, float *pX, float *pY);
+	// Angle of one slot of that arc, in degrees, measured upwards from the
+	// outward horizontal. Only the magnitude: the side decides the sign of x.
+	// Returns 0 for an index outside the arc.
+	static float SpectatorArcAngle(int Index);
 	// Index inside a play of Count cards. Every play is centred on the table,
 	// whatever seat played it, so only the count matters.
 	static void TableCardOffset(int Index, int Count, float *pX, float *pY);
@@ -377,16 +611,62 @@ struct CLayout
 	static void OpponentBackOffset(int RelativeSeat, int Index, int Count, float *pX, float *pY);
 	// Lobby AI switch above a seat of the thumbnail.
 	static void SeatToggleOffset(int RelativeSeat, float *pX, float *pY);
-	// Resource room grid. 17 columns keep a 76 entry list on five rows, and the
+	// Identity plate beside an opponent, on the outer side of its seat so it
+	// never covers the avatar or its card backs.
+	static void SeatLabelOffset(int RelativeSeat, float *pX, float *pY);
+	// The table's own LEAVE button, clear of the hand and of the phase buttons.
+	static constexpr float TABLE_LEAVE_X = 300.0f;
+	static constexpr float TABLE_LEAVE_Y = 176.0f;
+	// The spectator LEAVE uses the lower right corner as well, so it can never
+	// cover the centre seat's card backs. It is the same point as the table
+	// LEAVE but a separate object and a separate input path.
+	static constexpr float SPECTATOR_LEAVE_X = 300.0f;
+	static constexpr float SPECTATOR_LEAVE_Y = 176.0f;
+	// Outer arc of the spectator view. It is an ellipse around the table centre
+	// rather than a circle, because the table is wider than it is tall, and the
+	// arc has to clear the opponent card backs, the played card row and the
+	// identity plates while staying inside the visible area of the client.
+	//
+	// The angle of a slot is measured upwards from the outward horizontal: slot 0
+	// sits almost level with the table centre, slot 2 (and its mirror, slot 3) is
+	// the highest position beside the opponent seat. A larger angle is a position
+	// further up the arc, not further out.
+	//
+	// Index 0..2 are the left arc, index 3..5 the mirrored right arc, and index 6
+	// closes the ellipse on the vertical axis. Slot 6 is reserved: it is part of
+	// the geometry so a future slot has a rhythm to follow, but it is never
+	// projected (see CVisualId::SPECTATOR_SLOTS).
+	static constexpr float SPECTATOR_ARC_RX = 480.0f;
+	static constexpr float SPECTATOR_ARC_RY = 330.0f;
+	static constexpr float SPECTATOR_ARC_CENTER_Y = TABLE_CENTER_Y;
+	// Smallest and largest allowed distance between two neighbouring slots of the
+	// same side. Two projected tees are 64 units wide, so anything below 80 would
+	// let their bodies touch; the upper bound is what still reads as one arc.
+	static constexpr float SPECTATOR_MIN_GAP = 80.0f;
+	static constexpr float SPECTATOR_MAX_GAP = 140.0f;
+	// A watcher is display only and never hit tested, so it is not bound by the
+	// 360 unit aiming radius. It is bound by the table instead: every slot has to
+	// sit outside the ellipse of the wood, which is the "further away than the
+	// table" the arc is drawn for.
+	static constexpr float SPECTATOR_MIN_RADIUS = 360.0f;
+	// Resource room grid. 17 columns keep a 77 entry list on five rows, and the
 	// block sits above the tee, which the client keeps on the screen centre.
-	// The lowest row clears the tee body ([y-32, y+32] around the centre), and
-	// the button row at BUTTON_Y is well below the grid, so nothing covers a
+	// The row step is 42 and the first row -320, so the lowest row sits at
+	// y = -152: its body spans [-184, -120], clear of the tee at [-32, 32], and
+	// the button row at BUTTON_Y is far below the grid, so nothing covers a
 	// click.
 	static constexpr int RESOURCE_COLUMNS = 17;
 	static constexpr float RESOURCE_STEP_X = 52.0f;
-	static constexpr float RESOURCE_STEP_Y = 54.0f;
+	static constexpr float RESOURCE_STEP_Y = 42.0f;
 	static constexpr float RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5f;
-	static constexpr float RESOURCE_FIRST_Y = -336.0f;
+	static constexpr float RESOURCE_FIRST_Y = -320.0f;
+	// The three hint lines sit in the band between the lowest grid row and the
+	// local tee: the grid ends at -120 (half body), the tee starts at -32. A line
+	// at -76 spans [-108, -44], and its name plate is drawn about 30 units above
+	// the body, still clear of both. The room button is at BUTTON_Y = 90, so the
+	// lines read as the caption above it without covering the grid.
+	static constexpr float RESOURCE_HINT_Y = -76.0f;
+	static constexpr float RESOURCE_HINT_STEP_X = 140.0f;
 	static void ResourceSkinOffset(int Index, int Count, float *pX, float *pY);
 };
 
@@ -408,8 +688,34 @@ CProjection BuildResourceProjection(const CProjectionInput &Input);
 // with their real identity and the lobby buttons. No card of any hand is read.
 CProjection BuildLobbyProjection(const CProjectionInput &Input);
 
+// Builds the verification room: the four cards of the code, the eight
+// candidates with the selected ones lifted, the instruction lines and the
+// CONFIRM button. It reads one client's challenge and no session state at all.
+CProjection BuildVerificationProjection(const CProjectionInput &Input);
+
+// Verification candidate hit test. The full card square is the target, the
+// visible top layer wins, and a selected card is tested where it is drawn
+// (lifted). Returns the candidate index or -1.
+int HitTestVerificationCandidate(const CProjectionInput &Input, float TargetX, float TargetY);
+
 // Direction vector that makes a projected tee look at the given relative seat.
 void LookDirection(int FromRelativeSeat, int ToRelativeSeat, float *pTargetX, float *pTargetY);
+
+// Appends the watcher row of the table views: up to five real watchers on the
+// outer arc plus the overflow indicator. Both a seated viewer and the spectator
+// view call it, so the two views list the same watchers at the same positions.
+void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, int ViewerSeat, int SeatCount);
+
+// Authoritative seat a watcher's cursor singles out, or -1 when it does not name
+// one (aimed between two seats, or at the table as a whole). The decision is taken
+// at the table anchor, which is where a watcher's cursor is anchored; the arc slot
+// the avatar is drawn at is too far to the side to tell the two opponents apart.
+int ResolveSpectatorLookSeat(float TargetX, float TargetY, int SeatCount);
+
+// Direction vector that makes the watcher drawn at `Slot` look at `LookSeat` as
+// this viewer sees it. The gaze leaves the avatar's own arc slot and lands on the
+// seat's projected position, so "watches A" reads as "watches A" from every seat.
+void SpectatorLookDirection(int Slot, int LookSeat, int ViewerSeat, int SeatCount, float *pTargetX, float *pTargetY);
 
 // Hit testing in viewer relative space. Returns the hand index, the button
 // index, or -1. The target is already viewer relative and inside the client
@@ -421,6 +727,17 @@ int HitTestButton(const CProjectionInput &Input, float TargetX, float TargetY);
 int HitTestSeatToggle(const CProjectionInput &Input, int ViewerSeat, int SeatCount, float TargetX, float TargetY);
 // Lobby thumbnail switch hit test, same contract but on the lobby layout.
 int HitTestLobbyToggle(const CProjectionInput &Input, int SeatCount, float TargetX, float TargetY);
+// Table LEAVE hit test. Returns true when the target is on the independent
+// leave button of a seated viewer.
+bool HitTestTableLeave(const CProjectionInput &Input, float TargetX, float TargetY);
+// Spectator LEAVE hit test. It is deliberately not part of the central button
+// row: the centre seat of a spectator view owns that space.
+bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float TargetY);
+
+// Identity of a seat the server drives. It replaces any human identity the seat
+// carried before a handoff, so the table and the lobby thumbnail show the AI
+// that actually plays the seat from then on.
+CVisualIdentity ServerDrivenIdentity(int Seat);
 
 } // namespace doudizhu
 

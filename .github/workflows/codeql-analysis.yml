@@ -5,14 +5,11 @@
 # or to provide custom queries or build logic.
 name: "CodeQL"
 
+# Manual only: this fork ships the Dou Dizhu server and build.yml is its
+# automatic CI. The upstream CodeQL analysis is kept for manual use; its
+# scheduled run would consume scanning minutes for code this fork cannot change.
 on:
-  push:
-    branches: [master]
-  pull_request:
-    # The branches below must be a subset of the branches above
-    branches: [master]
-  schedule:
-    - cron: '0 13 * * 0'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

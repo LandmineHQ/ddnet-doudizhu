@@ -490,6 +490,10 @@ MACRO_CONFIG_INT(SvDdzTestInput, sv_ddz_test_input, 0, 0, 1, CFGFLAG_SERVER, "Do
 // is the only remaining way to check the projection when client pixels cannot
 // be read. Empty disables it.
 MACRO_CONFIG_STR(SvDdzTestProjectionDir, sv_ddz_test_projection_dir, IO_MAX_PATH_LENGTH, "", CFGFLAG_SERVER, "Dou Dizhu only: directory to dump per viewer projection tables into, for headless acceptance")
+// One shot acceptance press on the table LEAVE and one pose/emoticon probe per
+// watcher, so a handoff and the spectator avatars can be verified without a
+// human mouse. Defaults to 0 and only affects the doudizhu game type.
+MACRO_CONFIG_INT(SvDdzTestHandoff, sv_ddz_test_handoff, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: click the table LEAVE once during PLAYING and pose each watcher, for headless acceptance")
 // Fills seats that no client occupies with server driven players, so a single
 // human can start a hand instead of waiting for two more clients. This is a
 // product feature, unlike the sv_ddz_test_* switches above, but it defaults to 0
@@ -518,6 +522,14 @@ MACRO_CONFIG_INT(SvDdzBotNodes, sv_ddz_bot_nodes, 12000, 100, 400000, CFGFLAG_SE
 // takes a free seat. It defaults to 0 so the direct seating path stays the
 // default, and it only affects the doudizhu game type.
 MACRO_CONFIG_INT(SvDdzResourceRoom, sv_ddz_resource_room, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: show a lobby and a skin resource room before a client takes a table seat")
+// Base URL the resource room tells clients to download the Dou Dizhu skins
+// from, sent as `cl_skin_download_url` in a private message. The client
+// concatenates the base and the file name as `%s%s.png`, so the trailing slash
+// is required. The built in value is empty on purpose: the address belongs to
+// the deployment, so `data/autoexec_server.cfg` and the shipped launcher
+// configurations carry the default and an operator can override it without a
+// rebuild.
+MACRO_CONFIG_STR(SvDdzSkinDownloadUrl, sv_ddz_skin_download_url, 256, "", CFGFLAG_SERVER, "Dou Dizhu only: base URL of the skin files, with a trailing slash; clients receive it as cl_skin_download_url")
 MACRO_CONFIG_INT(SvHighBandwidth, sv_high_bandwidth, 0, 0, 1, CFGFLAG_SERVER, "Use high bandwidth mode. Doubles the bandwidth required for the server. LAN use only")
 MACRO_CONFIG_INT(SvPreInput, sv_preinput, 1, 0, 1, CFGFLAG_SERVER, "Sends client inputs to other clients before their correct tick. Increases the bandwidth required for the server")
 MACRO_CONFIG_INT(SvMaxPreInputsPerTick, sv_max_preinputs_per_tick, 8, 0, 1000, CFGFLAG_SERVER, "Maximum number of inputs per tick and client that are sent on to the other clients as preinput (0 for no limit)")

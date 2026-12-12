@@ -339,6 +339,7 @@ void CTableSession::ResetHandState()
 	m_RobCount = 0;
 	m_RobTurns = 0;
 	m_LandlordSeat = -1;
+	m_LandlordAssignedTick = -1;
 	m_Revealed = false;
 	m_LastPlay = CPlay();
 	m_LastPlaySeat = -1;
@@ -548,6 +549,10 @@ void CTableSession::BeginLandlordReveal()
 
 	for(int Seat = 0; Seat < m_Config.m_SeatCount; Seat++)
 		m_aSeats[Seat].m_IsLandlord = Seat == m_LandlordSeat;
+
+	// From here on the bottom cards are public: they belong to the landlord.
+	// The tick is what the projection times its reveal animation against.
+	m_LandlordAssignedTick = m_Tick;
 
 	CCardList &Hand = m_aSeats[m_LandlordSeat].m_Hand;
 	Hand.insert(Hand.end(), m_BottomCards.begin(), m_BottomCards.end());

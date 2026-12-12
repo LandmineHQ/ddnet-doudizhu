@@ -20,8 +20,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 
-MAP_WIDTH = 352
+MAP_WIDTH = 480
 MAP_HEIGHT = 100
+TILE_SIZE = 32
+WORLD_LEFT = 0
+WORLD_TOP = 0
+REGION_ORIGINS = (1536, 5632, 9728, 13824)
+REGION_Y = 1024
 QUAD_BYTES = 152
 HEADER_SIZE = 4 + 8 * 4
 FIXED_ONE = 1 << 10
@@ -68,7 +73,13 @@ def main() -> int:
 
 	quads, tiles, _ = read_map(Path(args.map))
 	count = len(quads) // QUAD_BYTES
-	fig, axes = plt.subplots(1, 2, figsize=(22, 6), dpi=110)
+	fig, axes = plt.subplots(1, 2, figsize=(22, 7), dpi=110)
+	fig.suptitle(
+		"Geometry preview in world coordinates, not a client pixel preview. The game tile layer is\n"
+		"an entity layer the stock client does not draw at cl_overlay_entities=0, so its solids are\n"
+		"collision only. Left: the room decor the client draws. Right: the collision of the same rooms.",
+		fontsize=9,
+	)
 
 	ax = axes[0]
 	for quad_id in range(count):
@@ -78,25 +89,26 @@ def main() -> int:
 		alpha = sum(c[3] for c in colours) / 4.0 / 255.0
 		rgb = tuple(sum(c[channel] for c in colours) / 4.0 / 255.0 for channel in range(3))
 		ax.add_patch(Polygon(points, closed=True, facecolor=rgb, edgecolor="none", alpha=max(0.05, alpha)))
-	ax.set_xlim(-5632, 5632)
-	ax.set_ylim(2176, -1024)
+	ax.set_xlim(WORLD_LEFT, WORLD_LEFT + MAP_WIDTH * TILE_SIZE)
+	ax.set_ylim(WORLD_TOP + MAP_HEIGHT * TILE_SIZE, WORLD_TOP)
 	ax.set_aspect("equal")
 	ax.set_facecolor("#101014")
-	ax.set_title(f"{count} quads, world coordinates")
-	for x in (-4096, 0, 4096):
+	ax.set_title(f"{count} decoration quads, world coordinates")
+	for x in REGION_ORIGINS:
 		ax.axvline(x, color="#ff3366", lw=0.8, ls="--", alpha=0.8)
-		ax.plot([x], [0], marker="o", color="#ff3366", ms=5)
+		ax.plot([x], [REGION_Y], marker="o", color="#ff3366", ms=5)
 	ax.grid(color="#ffffff", alpha=0.08, lw=0.5)
 
 	ax = axes[1]
 	ax.imshow(
 		[[tiles[(y * MAP_WIDTH + x) * 4] for x in range(MAP_WIDTH)] for y in range(MAP_HEIGHT)],
 		cmap="viridis", interpolation="nearest",
-		extent=(-5632 - 16, 5632 + 16, 2176 + 16, -1024 - 16),
+		extent=(WORLD_LEFT - TILE_SIZE / 2, WORLD_LEFT + MAP_WIDTH * TILE_SIZE - TILE_SIZE / 2,
+			WORLD_TOP + MAP_HEIGHT * TILE_SIZE - TILE_SIZE / 2, WORLD_TOP - TILE_SIZE / 2),
 	)
 	ax.set_aspect("equal")
-	ax.set_title("game layer tiles (0 air, 1 border, 192 spawn)")
-	for x in (-4096, 0, 4096):
+	ax.set_title("game layer tiles: 0 air, 1 solid, 192 spawn")
+	for x in REGION_ORIGINS:
 		ax.axvline(x, color="#ff3366", lw=0.8, ls="--", alpha=0.8)
 
 	fig.tight_layout()

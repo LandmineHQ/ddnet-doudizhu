@@ -4,8 +4,14 @@
 #include <base/str.h>
 #include <base/vmath.h>
 
+// EMOTE_NORMAL: a projected tee needs a neutral eye state, and the constant lives
+// in the generated protocol header, which the presentation layer does not get
+// through its own headers.
+#include <generated/protocol.h>
+
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace doudizhu
 {
@@ -28,6 +34,27 @@ constexpr float DEAL_CARD_FLIGHT = 10.0f;
 // pile, few enough that it stays compact on the table.
 constexpr int DEAL_SHUFFLE_CARDS = 5;
 
+// Ticks the three bottom cards take to travel from the table centre into the
+// landlord's hand once the landlord is known. The cards are public from that
+// moment, so the faces are read only after it.
+constexpr float BOTTOM_CARD_REVEAL_TICKS = 16.0f;
+
+// Where a flying bottom card lands: on the owner's card row, so the card joins
+// the backs instead of stopping on the avatar body. A seated viewer reads its
+// own hand as faces below the tee, so its own row is the hand row; every other
+// case, including a spectator that sees every seat as a fan, lands on the first
+// back of the seat.
+void BottomCardTarget(int RelativeSeat, bool ViewerHoldsSeat, float *pX, float *pY)
+{
+	if(ViewerHoldsSeat && RelativeSeat == 0)
+	{
+		*pX = CLayout::OWN_X;
+		*pY = CLayout::HAND_Y;
+		return;
+	}
+	CLayout::OpponentBackOffset(RelativeSeat, 0, 1, pX, pY);
+}
+
 void SetName(CVisualTee &Tee, const char *pName)
 {
 	// A name that will not be sent must not be stored either: the dump and the
@@ -43,6 +70,14 @@ void SetName(CVisualTee &Tee, const char *pName)
 void ClearName(CVisualTee &Tee)
 {
 	Tee.m_aName[0] = '\0';
+}
+
+// Short seat identity, ASCII only because it travels in the name field.
+const char *SeatRoleLabel(const CTableSession &Session, int Seat)
+{
+	if(Seat < 0 || Seat >= Session.SeatCount())
+		return "";
+	return Session.Seat(Seat).m_IsLandlord ? "LANDLORD" : "FARMER";
 }
 
 void ApplyIdentity(CVisualTee &Tee, const CVisualIdentity &Identity)
@@ -146,6 +181,44 @@ void AppendButton(CProjection &Projection, const CProjectionInput &Input, int Bu
 	Projection.m_Tees.push_back(Tee);
 }
 
+// One read only text line. It is a fully transparent tee, so only the name plate
+// is drawn; no hit test ever returns it. The verification room and the resource
+// room both use it, so the two views cannot drift apart in how a line is built.
+void AppendTransparentText(CProjection &Projection, const CProjectionInput &Input, int Slot, const char *pText, float X,
+	float Y, int Score)
+{
+	if(Slot < 0 || Slot >= CVisualId::COUNT)
+		return;
+	if(pText == nullptr || pText[0] == '\0')
+		return;
+	if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+		return;
+	const int Id = Input.m_aVisualId[Slot];
+	if(Id < 0)
+		return;
+	CVisualTee Tee;
+	Tee.m_Id = Id;
+	Tee.m_Slot = Slot;
+	Tee.m_Role = EVisualRole::HINT;
+	Tee.m_Seat = -1;
+	Tee.m_RelativeSeat = -1;
+	Tee.m_CardIndex = -1;
+	Tee.m_X = X;
+	Tee.m_Y = Y;
+	// Straight down: the text is read from the body position, and a slanted
+	// gaze would only make the eyes of an invisible tee meaningless.
+	Tee.m_TargetX = 0.0f;
+	Tee.m_TargetY = 1.0f;
+	SetName(Tee, pText);
+	SetSkin(Tee, "ddz1_transparent");
+	// A body would hide the room behind the text; the transparent skin is the
+	// only reason the line reads as floating text.
+	Tee.m_UseCustomColor = 0;
+	Tee.m_Country = -1;
+	Tee.m_Score = Score;
+	Projection.m_Tees.push_back(Tee);
+}
+
 } // namespace
 
 const char *VisualRoleName(EVisualRole Role)
@@ -161,6 +234,10 @@ const char *VisualRoleName(EVisualRole Role)
 	case EVisualRole::HINT: return "hint";
 	case EVisualRole::CHAT_HEAD: return "chat-head";
 	case EVisualRole::LOBBY_AVATAR: return "lobby-avatar";
+	case EVisualRole::BOTTOM_CARD: return "bottom-card";
+	case EVisualRole::SEAT_LABEL: return "seat-label";
+	case EVisualRole::SPECTATOR_AVATAR: return "spectator-avatar";
+	case EVisualRole::CODE_CARD: return "code-card";
 	default: return "unknown";
 	}
 }
@@ -172,6 +249,8 @@ bool RoleShowsName(EVisualRole Role)
 	case EVisualRole::AVATAR:
 	case EVisualRole::LOBBY_AVATAR:
 	case EVisualRole::CHAT_HEAD:
+	case EVisualRole::SEAT_LABEL:
+	case EVisualRole::SPECTATOR_AVATAR:
 		return true;
 	case EVisualRole::HINT:
 		// The hint is the one non person object with a readable name: it is the
@@ -271,6 +350,27 @@ void CLayout::HandCardOffset(int Index, bool Selected, float *pX, float *pY)
 	*pY = HAND_Y + HAND_ROW_STEP_Y * static_cast<float>(Row) - (Selected ? HAND_SELECTED_LIFT : 0.0f);
 }
 
+void CLayout::VerificationCandidateOffset(int Index, bool Selected, float *pX, float *pY)
+{
+	// Four columns, two rows, both centred on the vertical axis. A selected card
+	// is lifted by the same amount a selected hand card is, so the two
+	// selections read the same way.
+	const int Row = Index / VERIFICATION_COLUMNS;
+	const int Col = Index % VERIFICATION_COLUMNS;
+	*pX = VERIFICATION_FIRST_X + VERIFICATION_STEP_X * static_cast<float>(Col);
+	*pY = VERIFICATION_CANDIDATE_FIRST_Y + VERIFICATION_CANDIDATE_ROW_STEP_Y * static_cast<float>(Row) -
+		(Selected ? HAND_SELECTED_LIFT : 0.0f);
+}
+
+void CLayout::VerificationCodeOffset(int Index, float *pX, float *pY)
+{
+	// One row of four, centred like the candidate block, so the code reads as the
+	// answer to the cards below it.
+	const float StartX = -VERIFICATION_CODE_STEP_X * static_cast<float>(VERIFICATION_CODE_LENGTH - 1) * 0.5f;
+	*pX = StartX + VERIFICATION_CODE_STEP_X * static_cast<float>(Index);
+	*pY = VERIFICATION_CODE_Y;
+}
+
 void CLayout::ButtonOffset(int Button, float *pX, float *pY)
 {
 	// Buttons are centered around the viewer, so a single slot sits on the
@@ -278,6 +378,76 @@ void CLayout::ButtonOffset(int Button, float *pX, float *pY)
 	const float Center = (3.0f - 1.0f) * 0.5f;
 	*pX = (static_cast<float>(Button) - Center) * BUTTON_SPACING;
 	*pY = BUTTON_Y;
+}
+
+void CLayout::SpectatorLeaveOffset(float *pX, float *pY)
+{
+	// The spectator sees every seat as a fan of backs, including the centre
+	// seat, so the central button row is not free for it. The lower right
+	// corner is clear of the hand rows, the phase buttons and the hint.
+	*pX = SPECTATOR_LEAVE_X;
+	*pY = SPECTATOR_LEAVE_Y;
+}
+
+float CLayout::SpectatorArcAngle(int Index)
+{
+	// Degrees, measured upwards from the outward horizontal. The three slots of
+	// one side spread over 34 degrees, which puts them 100 and 110 units apart on
+	// the ellipse while keeping every slot further from the table centre than the
+	// wood of the table is. Slot 6 closes the arc on the axis.
+	static constexpr float s_aAngle[CVisualId::SPECTATOR_POSITIONS] = {4.0f, 21.0f, 38.0f, 38.0f, 21.0f, 4.0f, 0.0f};
+	if(Index < 0 || Index >= CVisualId::SPECTATOR_POSITIONS)
+		return 0.0f;
+	return s_aAngle[Index];
+}
+
+void CLayout::SpectatorOffset(int Index, float *pX, float *pY)
+{
+	// An outer arc around the table rather than two straight columns: the
+	// watchers stand behind the seats, at a distance the table cannot reach. The
+	// slot's angle is measured upwards from the outward horizontal, so a larger
+	// angle is a position further up the arc; slot 2 and its mirror slot 3 are the
+	// highest points, level with the opponent seats.
+	//
+	// The ellipse is wider than it is tall because the table is, and the arc has
+	// to stay clear of the opponent card backs (|x| <= 295, y in [-252, -154]), of
+	// the played card row (y = -100, |x| <= 323) and of the identity plates at
+	// |x| = 300. Every real slot satisfies |x| > 320 and sits at least 456 units
+	// from the table centre, so none of those overlaps is possible.
+	//
+	// The sixth slot is the overflow indicator and the seventh is reserved
+	// geometry; both keep the same rhythm as the real slots.
+	if(Index < 0 || Index >= CVisualId::SPECTATOR_POSITIONS)
+	{
+		*pX = 0.0f;
+		*pY = 0.0f;
+		return;
+	}
+	constexpr float DEG_TO_RAD = 3.14159265358979323846f / 180.0f;
+	const bool Right = Index >= 3;
+	const float Angle = SpectatorArcAngle(Index) * DEG_TO_RAD;
+	const float Outward = SPECTATOR_ARC_RX * std::cos(Angle);
+	*pX = Right ? Outward : -Outward;
+	*pY = SPECTATOR_ARC_CENTER_Y - SPECTATOR_ARC_RY * std::sin(Angle);
+}
+
+void ButtonPosition(const CProjectionInput &Input, int Button, float *pX, float *pY)
+{
+	// Drawing, hit testing and the acceptance driver share this mapping: the
+	// spectator LEAVE and the verification CONFIRM must never be drawn at one
+	// point and tested at another.
+	if(Input.m_VerificationVisible && Button == 1)
+	{
+		*pX = CLayout::VERIFICATION_CONFIRM_X;
+		*pY = CLayout::VERIFICATION_CONFIRM_Y;
+		return;
+	}
+	if(Input.m_SpectatorView && Button == 1)
+	{
+		CLayout::SpectatorLeaveOffset(pX, pY);
+		return;
+	}
+	CLayout::ButtonOffset(Button, pX, pY);
 }
 
 void CLayout::TableCardOffset(int Index, int Count, float *pX, float *pY)
@@ -297,6 +467,25 @@ void CLayout::SeatToggleOffset(int RelativeSeat, float *pX, float *pY)
 	SeatOffset(RelativeSeat, &SeatX, &SeatY);
 	*pX = SeatX;
 	*pY = SeatY + SEAT_TOGGLE_OFFSET_Y;
+}
+
+void CLayout::SeatLabelOffset(int RelativeSeat, float *pX, float *pY)
+{
+	if(RelativeSeat == 0)
+	{
+		// The viewer's own label sits in the lower left corner, opposite the
+		// commit hint. It must not use the side offset below: relative seat 0 is
+		// the anchor, so `SeatX - 140` would put the plate on the local tee.
+		*pX = SELF_SEAT_LABEL_X;
+		*pY = SELF_SEAT_LABEL_Y;
+		return;
+	}
+	float SeatX = 0.0f, SeatY = 0.0f;
+	SeatOffset(RelativeSeat, &SeatX, &SeatY);
+	// Out to the side of the seat, at the same height: the plate reads as a side
+	// banner next to the opponent instead of covering its cards or its name.
+	*pX = SeatX + (RelativeSeat == 1 ? 140.0f : -140.0f);
+	*pY = SeatY;
 }
 
 void CLayout::OpponentBackOffset(int RelativeSeat, int Index, int Count, float *pX, float *pY)
@@ -341,6 +530,101 @@ void LookDirection(int FromRelativeSeat, int ToRelativeSeat, float *pTargetX, fl
 		Dir = vec2(0.0f, 1.0f);
 	else
 		Dir = Dir * (1.0f / DirLength);
+	*pTargetX = Dir.x;
+	*pTargetY = Dir.y;
+}
+
+int ResolveSpectatorLookSeat(float TargetX, float TargetY, int SeatCount)
+{
+	// The watcher aims from its own tee, which sits on the table anchor, and not
+	// from the arc slot it is drawn at. That matters: from a slot at the far end
+	// of the arc the two opponent seats are only about four degrees apart, so a
+	// vote cast there could not tell them apart. From the anchor they are more
+	// than sixty degrees apart, which is what a watcher's cursor actually selects.
+	if(SeatCount <= 0)
+		return -1;
+	const vec2 Aim(TargetX, TargetY);
+	const float AimLength = length(Aim);
+	if(AimLength < 0.001f)
+		return -1;
+	const vec2 Unit = Aim * (1.0f / AimLength);
+
+	// Two seats can be close together on screen, so the winner also has to be
+	// clearly ahead of the runner up. A cursor aimed between two opponents is
+	// read as "the table", not as one of them.
+	constexpr float MIN_COS = 0.70f;
+	constexpr float MIN_MARGIN = 0.10f;
+	int Best = -1;
+	float BestCos = -2.0f;
+	float SecondCos = -2.0f;
+	for(int Seat = 0; Seat < SeatCount && Seat < MAX_SEATS; Seat++)
+	{
+		const int Relative = RelativeSeat(Seat, -1, SeatCount);
+		if(Relative < 0)
+			continue;
+		float SeatX = 0.0f, SeatY = 0.0f;
+		CLayout::SeatOffset(Relative, &SeatX, &SeatY);
+		const vec2 Dir(SeatX, SeatY);
+		const float DirLength = length(Dir);
+		if(DirLength < 0.001f)
+			continue;
+		const float Cos = Unit.x * (Dir.x / DirLength) + Unit.y * (Dir.y / DirLength);
+		if(Cos > BestCos)
+		{
+			SecondCos = BestCos;
+			BestCos = Cos;
+			Best = Seat;
+		}
+		else if(Cos > SecondCos)
+		{
+			SecondCos = Cos;
+		}
+	}
+	if(Best < 0 || BestCos < MIN_COS)
+		return -1;
+	if(SecondCos > -2.0f && BestCos - SecondCos < MIN_MARGIN)
+		return -1;
+	return Best;
+}
+
+void SpectatorLookDirection(int Slot, int LookSeat, int ViewerSeat, int SeatCount, float *pTargetX, float *pTargetY)
+{
+	// Where a watcher is drawn is not where it aims from, and the two roles use
+	// different origins on purpose:
+	//   * the decision which seat is being watched is taken at the anchor, which is
+	//     where the watcher's cursor is anchored (ResolveSpectatorLookSeat);
+	//   * the direction drawn is read off the avatar's own arc slot, because the
+	//     eyes of that avatar have to point at the seat it names from where it is
+	//     drawn. A viewer would otherwise see the gaze start somewhere the body is
+	//     not.
+	// The target uses the viewer's own rotation, so "A looks at B" stays "A looks
+	// at B" for every client, exactly like the seat avatars.
+	if(LookSeat < 0 || SeatCount <= 0)
+	{
+		*pTargetX = 0.0f;
+		*pTargetY = 1.0f;
+		return;
+	}
+	const int LookRelative = RelativeSeat(LookSeat, ViewerSeat, SeatCount);
+	if(LookRelative < 0)
+	{
+		*pTargetX = 0.0f;
+		*pTargetY = 1.0f;
+		return;
+	}
+	float FromX = 0.0f, FromY = 0.0f;
+	float ToX = 0.0f, ToY = 0.0f;
+	CLayout::SpectatorOffset(Slot, &FromX, &FromY);
+	CLayout::SeatOffset(LookRelative, &ToX, &ToY);
+	vec2 Dir(ToX - FromX, ToY - FromY);
+	const float DirLength = length(Dir);
+	if(DirLength < 0.001f)
+	{
+		*pTargetX = 0.0f;
+		*pTargetY = 1.0f;
+		return;
+	}
+	Dir = Dir * (1.0f / DirLength);
 	*pTargetX = Dir.x;
 	*pTargetY = Dir.y;
 }
@@ -567,6 +851,136 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 		}
 	}
 
+	// The three bottom cards. Before the landlord is known they are three backs
+	// in the middle of the table, and no card value is read at all: the reveal of
+	// the landlord is what makes them public. The deal itself is skipped, because
+	// the shuffle animation already owns the table centre in that window.
+	const int LandlordSeat = Session.LandlordSeat();
+	if(!Dealing && LandlordSeat < 0)
+	{
+		for(int Index = 0; Index < CVisualId::BOTTOM_CARDS; Index++)
+		{
+			if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+				break;
+			const int Slot = CVisualId::BottomCard(Index);
+			const int Id = Input.m_aVisualId[Slot];
+			if(Id < 0)
+				continue;
+			float OffsetX = 0.0f, OffsetY = 0.0f;
+			CLayout::TableCardOffset(Index, CVisualId::BOTTOM_CARDS, &OffsetX, &OffsetY);
+
+			CVisualTee Tee;
+			Tee.m_Id = Id;
+			Tee.m_Slot = Slot;
+			Tee.m_Role = EVisualRole::BOTTOM_CARD;
+			Tee.m_Seat = -1;
+			Tee.m_RelativeSeat = -1;
+			Tee.m_CardIndex = Index;
+			Tee.m_X = OffsetX;
+			Tee.m_Y = OffsetY;
+			ClearName(Tee);
+			SetSkin(Tee, "ddz1_back");
+			Tee.m_Score = Index + 1;
+			Projection.m_Tees.push_back(Tee);
+		}
+	}
+
+	// Once the landlord is known the same three objects carry faces and fly from
+	// the table centre into the landlord's hand. They keep their ids across the
+	// snapshots of the window, so the client interpolates the flight instead of
+	// teleporting the cards; after the window they disappear, because the cards
+	// are already part of the hand that the seat loop above projects.
+	if(!Dealing && LandlordSeat >= 0 && Input.m_pBottomCards != nullptr &&
+		Input.m_LandlordAssignedTick >= 0)
+	{
+		const float Elapsed = static_cast<float>(Input.m_SessionTick - Input.m_LandlordAssignedTick);
+		if(Elapsed >= 0.0f && Elapsed < BOTTOM_CARD_REVEAL_TICKS)
+		{
+			const float Progress = Clamp01(Elapsed / BOTTOM_CARD_REVEAL_TICKS);
+			const int RelativeLandlord = RelativeSeat(LandlordSeat, ViewerSeat, SeatCount);
+			float LandlordX = 0.0f, LandlordY = 0.0f;
+			BottomCardTarget(RelativeLandlord, ViewerSeat >= 0, &LandlordX, &LandlordY);
+			const int Count = std::min(static_cast<int>(Input.m_pBottomCards->size()), CVisualId::BOTTOM_CARDS);
+			for(int Index = 0; Index < Count; Index++)
+			{
+				if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+					break;
+				const int Slot = CVisualId::BottomCard(Index);
+				const int Id = Input.m_aVisualId[Slot];
+				if(Id < 0)
+					continue;
+				float StartX = 0.0f, StartY = 0.0f;
+				CLayout::TableCardOffset(Index, CVisualId::BOTTOM_CARDS, &StartX, &StartY);
+
+				CVisualTee Tee;
+				Tee.m_Id = Id;
+				Tee.m_Slot = Slot;
+				Tee.m_Role = EVisualRole::BOTTOM_CARD;
+				Tee.m_Seat = LandlordSeat;
+				Tee.m_RelativeSeat = RelativeLandlord;
+				Tee.m_CardIndex = Index;
+				Tee.m_X = StartX + (LandlordX - StartX) * Progress;
+				Tee.m_Y = StartY + (LandlordY - StartY) * Progress;
+				// Public from the moment the landlord exists, and identified by
+				// the skin only, exactly like a played card.
+				FormatSkinName((*Input.m_pBottomCards)[Index], Tee.m_aSkin, sizeof(Tee.m_aSkin));
+				Tee.m_Score = Index + 1;
+				Projection.m_Tees.push_back(Tee);
+			}
+		}
+	}
+
+	// Identity plates of the three seats: one LANDLORD or two FARMER, drawn with
+	// the fully transparent skin so only the name plate is visible. The real
+	// name stays on the seat avatar, which keeps its own identity. A spectator
+	// gets the same three plates, because the role of a seat is public once the
+	// landlord is known; a viewer without a seat has no hand to read its own role
+	// from, so it needs the plate just as much as the seated players do.
+	if(LandlordSeat >= 0)
+	{
+		for(int Relative = 0; Relative < SeatCount; Relative++)
+		{
+			if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+				break;
+			// A seated viewer sees the table rotated around itself; a spectator
+			// has no own seat, so relative and authoritative seat are the same.
+			const int Seat = ViewerSeat >= 0 ? (ViewerSeat + Relative) % SeatCount : Relative;
+			// Relative seat 0 owns no label slot of its own: its plate borrows the
+			// slot of the first lobby switch, which no table view projects.
+			const int Slot = Relative == 0 ? CVisualId::SelfSeatLabel() : CVisualId::SeatLabel(Relative);
+			const int Id = Input.m_aVisualId[Slot];
+			if(Id < 0)
+				continue;
+			float OffsetX = 0.0f, OffsetY = 0.0f;
+			CLayout::SeatLabelOffset(Relative, &OffsetX, &OffsetY);
+
+			CVisualTee Tee;
+			Tee.m_Id = Id;
+			Tee.m_Slot = Slot;
+			Tee.m_Role = EVisualRole::SEAT_LABEL;
+			Tee.m_Seat = Seat;
+			Tee.m_RelativeSeat = Relative;
+			Tee.m_X = OffsetX;
+			Tee.m_Y = OffsetY;
+			SetName(Tee, SeatRoleLabel(Session, Seat));
+			// A fully transparent skin: the tee body must not cover the table, so
+			// the colour is taken from the skin rather than customised.
+			SetSkin(Tee, "ddz1_transparent");
+			Tee.m_UseCustomColor = 0;
+			Tee.m_Country = -1;
+			Tee.m_Score = Seat + 1;
+			Projection.m_Tees.push_back(Tee);
+		}
+	}
+
+	// The table's own LEAVE. It is offered to a seated viewer only; a spectator
+	// keeps the single LEAVE of the spectator view.
+	if(ViewerSeat >= 0 && Input.m_TableLeaveEnabled &&
+		static_cast<int>(Projection.m_Tees.size()) < MAX_VISUAL_TEES)
+	{
+		AppendButton(Projection, Input, 0, CVisualId::TableLeave(), "Leave", CLayout::TABLE_LEAVE_X, CLayout::TABLE_LEAVE_Y);
+	}
+
 	// Buttons are only usable by a seated viewer. A spectator sees no button
 	// here; its leave button is added by BuildSpectatorButtons.
 	for(int Button = 0; Button < 4; Button++)
@@ -577,7 +991,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			break;
 
 		float OffsetX = 0.0f, OffsetY = 0.0f;
-		CLayout::ButtonOffset(Button, &OffsetX, &OffsetY);
+		ButtonPosition(Input, Button, &OffsetX, &OffsetY);
 		const char *pLabel = Input.m_apButtonNames[Button] != nullptr ? Input.m_apButtonNames[Button] : "?";
 		AppendButton(Projection, Input, Button, CVisualId::Button(Button), pLabel, OffsetX, OffsetY);
 	}
@@ -636,7 +1050,106 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			Projection.m_Tees.push_back(Tee);
 	}
 
+	// Spectators of the table. They are public objects of the table views: the
+	// spectator view draws them around the arc, and a seated viewer sees the same
+	// arc behind the seats, so a player at the table can tell who is watching. The
+	// six objects are display only in every view: they own no seat, so neither the
+	// AI switch nor the hand hit test can reach them.
+	AppendSpectators(Projection, Input, ViewerSeat, SeatCount);
+
 	return Projection;
+}
+
+void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, int ViewerSeat, int SeatCount)
+{
+	// The count is the real number of watchers, but only the five lowest client ids
+	// are listed, which keeps the list identical for every viewer instead of
+	// rotating with the viewer.
+	const int Listed = std::clamp(Input.m_SpectatorCount, 0, CVisualId::SPECTATORS_SHOWN);
+	for(int Index = 0; Index < Listed; Index++)
+	{
+		if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+			break;
+		const int Slot = CVisualId::Spectator(Index);
+		const int Id = Input.m_aVisualId[Slot];
+		if(Id < 0)
+			continue;
+		const CSpectatorVisual &Spectator = Input.m_aSpectators[Index];
+
+		float OffsetX = 0.0f, OffsetY = 0.0f;
+		CLayout::SpectatorOffset(Index, &OffsetX, &OffsetY);
+
+		CVisualTee Tee;
+		Tee.m_Id = Id;
+		Tee.m_Slot = Slot;
+		Tee.m_Role = EVisualRole::SPECTATOR_AVATAR;
+		// A spectator is not a seat of the card game, so it owns neither a
+		// seat nor a relative seat.
+		Tee.m_Seat = -1;
+		Tee.m_RelativeSeat = -1;
+		Tee.m_CardIndex = Index;
+		Tee.m_X = OffsetX;
+		Tee.m_Y = OffsetY;
+		// The eyes are rebuilt for this viewer instead of copying the watcher's own
+		// cursor vector: the seat it watches is the same from every client, but the
+		// screen direction to that seat is not.
+		SpectatorLookDirection(Index, Spectator.m_LookSeat, ViewerSeat, SeatCount, &Tee.m_TargetX, &Tee.m_TargetY);
+		Tee.m_Direction = Spectator.m_Direction;
+		Tee.m_Jumped = Spectator.m_Jumped;
+		Tee.m_Weapon = Spectator.m_Weapon;
+		Tee.m_Emote = Spectator.m_Emote;
+		Tee.m_AttackTick = Spectator.m_AttackTick;
+		ApplyIdentity(Tee, Spectator.m_Identity);
+		// A watcher without a readable skin still has to be drawn, and the
+		// neutral skin is the one every client has loaded.
+		if(Tee.m_aSkin[0] == '\0')
+			SetSkin(Tee, "default");
+		// Only the real spectator may name its own slot, and an identity that
+		// never became valid must not leave an empty name plate behind.
+		if(!Spectator.m_Identity.m_Valid)
+			ClearName(Tee);
+		Tee.m_Score = Index + 1;
+		Projection.m_Tees.push_back(Tee);
+	}
+
+	// More watchers than positions: the sixth object is a plain indicator. It
+	// deliberately carries no name, skin, clan or pose of the spectator it
+	// hides, because that would both leak an identity and read as a person
+	// standing at a place nobody occupies.
+	if(Input.m_SpectatorCount > CVisualId::SPECTATORS_SHOWN &&
+		static_cast<int>(Projection.m_Tees.size()) < MAX_VISUAL_TEES)
+	{
+		const int Slot = CVisualId::Spectator(CVisualId::SPECTATOR_OVERFLOW);
+		const int Id = Input.m_aVisualId[Slot];
+		if(Id >= 0)
+		{
+			float OffsetX = 0.0f, OffsetY = 0.0f;
+			CLayout::SpectatorOffset(CVisualId::SPECTATOR_OVERFLOW, &OffsetX, &OffsetY);
+
+			CVisualTee Tee;
+			Tee.m_Id = Id;
+			Tee.m_Slot = Slot;
+			Tee.m_Role = EVisualRole::SPECTATOR_AVATAR;
+			Tee.m_Seat = -1;
+			Tee.m_RelativeSeat = -1;
+			Tee.m_CardIndex = CVisualId::SPECTATOR_OVERFLOW;
+			Tee.m_X = OffsetX;
+			Tee.m_Y = OffsetY;
+			Tee.m_TargetX = 0.0f;
+			Tee.m_TargetY = 1.0f;
+			Tee.m_Direction = 0;
+			Tee.m_Jumped = 0;
+			Tee.m_Weapon = -1;
+			Tee.m_Emote = EMOTE_NORMAL;
+			Tee.m_AttackTick = 0;
+			SetName(Tee, "超出5个");
+			SetSkin(Tee, "default");
+			Tee.m_Country = -1;
+			Tee.m_UseCustomColor = 0;
+			Tee.m_Score = CVisualId::SPECTATOR_OVERFLOW + 1;
+			Projection.m_Tees.push_back(Tee);
+		}
+	}
 }
 
 CProjection BuildResourceProjection(const CProjectionInput &Input)
@@ -684,6 +1197,25 @@ CProjection BuildResourceProjection(const CProjectionInput &Input)
 		SetSkin(Tee, ResourceSkinName(Index));
 		Tee.m_Score = Index + 1;
 		Projection.m_Tees.push_back(Tee);
+	}
+
+	// Three short hint lines above the room button. Their full text is the private
+	// message the controller sends every ten seconds: a name field holds 15 bytes,
+	// which is far less than the `F1` instruction and the URL. The hints only make
+	// the room readable on its own, so a player who has not read the chat yet sees
+	// that the skin address is set through `F1`. The three slots are the button
+	// slots no room entry borrows, so the lines do not add a segment to COUNT.
+	static const char *const s_apResourceHints[CVisualId::RESOURCE_HINTS] = {
+		"F1: see PM",
+		"按私聊操作",
+		"F1设皮肤URL",
+	};
+	constexpr float HintStepX = CLayout::RESOURCE_HINT_STEP_X;
+	for(int Index = 0; Index < CVisualId::RESOURCE_HINTS; Index++)
+	{
+		const float X = (static_cast<float>(Index) - 1.0f) * HintStepX;
+		AppendTransparentText(Projection, Input, CVisualId::ResourceHint(Index), s_apResourceHints[Index], X,
+			CLayout::RESOURCE_HINT_Y, Index + 1);
 	}
 
 	// LOAD is the only button of the room. A client that already finished has
@@ -791,27 +1323,170 @@ CProjection BuildLobbyProjection(const CProjectionInput &Input)
 	return Projection;
 }
 
+namespace
+{
+// One card object of the verification room: a candidate or a card of the code.
+void AppendVerificationCard(CProjection &Projection, const CProjectionInput &Input, int Slot, EVisualRole Role,
+	int Index, const CCard &Card, float X, float Y)
+{
+	if(Slot < 0 || Slot >= CVisualId::COUNT)
+		return;
+	if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+		return;
+	const int Id = Input.m_aVisualId[Slot];
+	if(Id < 0)
+		return;
+	CVisualTee Tee;
+	Tee.m_Id = Id;
+	Tee.m_Slot = Slot;
+	Tee.m_Role = Role;
+	Tee.m_Seat = -1;
+	Tee.m_RelativeSeat = -1;
+	Tee.m_CardIndex = Index;
+	Tee.m_X = X;
+	Tee.m_Y = Y;
+	Tee.m_TargetX = 0.0f;
+	Tee.m_TargetY = 1.0f;
+	// A card is not a person and its face is the label: an empty name keeps the
+	// name plate off the art.
+	ClearName(Tee);
+	char aSkin[MAX_SKIN_LENGTH];
+	FormatSkinName(Card, aSkin, sizeof(aSkin));
+	SetSkin(Tee, aSkin);
+	Tee.m_Score = Index + 1;
+	Projection.m_Tees.push_back(Tee);
+}
+
+} // namespace
+
+CProjection BuildVerificationProjection(const CProjectionInput &Input)
+{
+	// The verification room replaces the whole table for its viewer: the four
+	// cards of the code, the eight candidates and one button. It reads the
+	// challenge of that viewer and nothing else, so no hand, no resource entry and
+	// no watcher can leak into it.
+	CProjection Projection;
+	Projection.m_ViewerSeat = -1;
+	Projection.m_PublicOnly = false;
+	if(!Input.m_VerificationVisible || Input.m_pVerification == nullptr || !Input.m_pVerification->m_Active)
+		return Projection;
+
+	const CVerificationChallenge &Challenge = *Input.m_pVerification;
+
+	// The instruction: three sections across the top plus the status line. Each
+	// section is a separate tee because a name field holds 15 bytes, which is not
+	// enough for the whole sentence in UTF-8. The status line is the fourth text
+	// object; it sits beside CONFIRM and is the only line that changes.
+	static const char *const s_apPrompt[] = {"请按顺序", "点击以下", "卡牌"};
+	constexpr int PromptCount = 3;
+	for(int Index = 0; Index < PromptCount; Index++)
+	{
+		const int Slot = Index == 0 ? CVisualId::VerificationPrompt() : CVisualId::VerificationStatus(Index - 1);
+		const float X = CLayout::VERIFICATION_TEXT_STEP_X * (static_cast<float>(Index) - static_cast<float>(PromptCount - 1) * 0.5f);
+		AppendTransparentText(Projection, Input, Slot, s_apPrompt[Index], X, CLayout::VERIFICATION_PROMPT_Y, Index + 1);
+	}
+
+	// The status: the first round tells the viewer what to do, a failed attempt
+	// says why the cards changed. Both fit one name field.
+	const char *pStatus = Challenge.m_Failed ? "验证码错误" : "依次选择";
+	AppendTransparentText(Projection, Input, CVisualId::VerificationObjective(), pStatus,
+		CLayout::VERIFICATION_STATUS_X, CLayout::VERIFICATION_STATUS_Y, PromptCount + 1);
+
+	// The code row. The card identity comes from the authoritative challenge, so
+	// the face and the answer can never disagree.
+	for(int Index = 0; Index < VERIFICATION_CODE_LENGTH; Index++)
+	{
+		float X = 0.0f, Y = 0.0f;
+		CLayout::VerificationCodeOffset(Index, &X, &Y);
+		AppendVerificationCard(Projection, Input, CVisualId::VerificationCodeCard(Index), EVisualRole::CODE_CARD, Index,
+			Challenge.m_aCode[Index], X, Y);
+	}
+
+	// The candidates. A selected card is lifted exactly as a selected hand card
+	// is, and the hit test uses the same offset.
+	for(int Index = 0; Index < VERIFICATION_CANDIDATE_COUNT; Index++)
+	{
+		bool Selected = false;
+		for(int Pick = 0; Pick < Challenge.m_SelectionCount; Pick++)
+		{
+			if(Challenge.m_aSelection[Pick] == Index)
+			{
+				Selected = true;
+				break;
+			}
+		}
+		float X = 0.0f, Y = 0.0f;
+		CLayout::VerificationCandidateOffset(Index, Selected, &X, &Y);
+		AppendVerificationCard(Projection, Input, CVisualId::VerificationCandidate(Index), EVisualRole::CARD_FACE, Index,
+			Challenge.m_aCandidates[Index], X, Y);
+	}
+
+	// CONFIRM is the only button. Its position comes from ButtonPosition, so the
+	// drawing, the hit test and the acceptance driver agree.
+	if(Input.m_aButtons[1] && Input.m_apButtonNames[1] != nullptr)
+	{
+		float X = 0.0f, Y = 0.0f;
+		ButtonPosition(Input, 1, &X, &Y);
+		AppendButton(Projection, Input, 1, CVisualId::VerificationConfirm(), Input.m_apButtonNames[1], X, Y);
+	}
+
+	return Projection;
+}
+
+int HitTestVerificationCandidate(const CProjectionInput &Input, float TargetX, float TargetY)
+{
+	if(!Input.m_VerificationVisible || Input.m_pVerification == nullptr || !Input.m_pVerification->m_Active)
+		return -1;
+	const CVerificationChallenge &Challenge = *Input.m_pVerification;
+	// The same rule as the own hand: the full drawn square is the target, and the
+	// cards are walked from the top layer down. The candidates are laid out in
+	// ascending slot order, which is also the order the client draws them in.
+	for(int Index = VERIFICATION_CANDIDATE_COUNT - 1; Index >= 0; Index--)
+	{
+		bool Selected = false;
+		for(int Pick = 0; Pick < Challenge.m_SelectionCount; Pick++)
+		{
+			if(Challenge.m_aSelection[Pick] == Index)
+			{
+				Selected = true;
+				break;
+			}
+		}
+		float X = 0.0f, Y = 0.0f;
+		CLayout::VerificationCandidateOffset(Index, Selected, &X, &Y);
+		if(std::fabs(TargetX - X) <= CLayout::HAND_HIT_HALF_WIDTH &&
+			std::fabs(TargetY - Y) <= CLayout::HAND_HIT_HALF_HEIGHT)
+			return Index;
+	}
+	return -1;
+}
+
 int HitTestHandCard(const CProjectionInput &Input, int HandSize, float TargetX, float TargetY)
 {
-	// Nearest card wins. Returning the first card inside the radius would pick a
-	// neighbour whenever two hit circles overlap, which they now can because the
-	// column step shrank to fit twenty cards.
+	// A card is hit across its whole drawn square, not across a small circle in
+	// the middle of it. The square is 64 units wide and tall, the same size the
+	// client gives a projected tee body, so clicking the upper or lower part of
+	// a card selects it.
+	//
+	// Whole squares overlap: the columns are 36 units apart and the rows 56, so
+	// neighbouring cards and the two rows share a strip. The client draws the
+	// projected objects in ascending client id order, and BuildVisualIdMap hands
+	// out ascending ids in slot order, so the higher index is drawn last and is
+	// the one the viewer actually sees in the overlap. The search therefore runs
+	// from the last card to the first and returns the first square that contains
+	// the target: the hit area agrees with the visible top layer, not with the
+	// nearest centre, which would select a card hidden under its neighbour.
 	const int Visible = std::min(HandSize, std::max(0, Input.m_VisibleHandCards));
-	int Best = -1;
-	float BestDistance = CLayout::HAND_HIT_RADIUS;
-	for(int Index = 0; Index < Visible; Index++)
+	for(int Index = Visible - 1; Index >= 0; Index--)
 	{
 		const bool Selected = Input.m_pSelected != nullptr && Input.m_pSelected[Index];
 		float OffsetX = 0.0f, OffsetY = 0.0f;
 		CLayout::HandCardOffset(Index, Selected, &OffsetX, &OffsetY);
-		const float Distance = length(vec2(TargetX - OffsetX, TargetY - OffsetY));
-		if(Distance <= BestDistance)
-		{
-			BestDistance = Distance;
-			Best = Index;
-		}
+		if(std::fabs(TargetX - OffsetX) <= CLayout::HAND_HIT_HALF_WIDTH &&
+			std::fabs(TargetY - OffsetY) <= CLayout::HAND_HIT_HALF_HEIGHT)
+			return Index;
 	}
-	return Best;
+	return -1;
 }
 
 int HitTestButton(const CProjectionInput &Input, float TargetX, float TargetY)
@@ -821,7 +1496,7 @@ int HitTestButton(const CProjectionInput &Input, float TargetX, float TargetY)
 		if(!Input.m_aButtons[Button])
 			continue;
 		float OffsetX = 0.0f, OffsetY = 0.0f;
-		CLayout::ButtonOffset(Button, &OffsetX, &OffsetY);
+		ButtonPosition(Input, Button, &OffsetX, &OffsetY);
 		if(length(vec2(TargetX - OffsetX, TargetY - OffsetY)) <= CLayout::BUTTON_HIT_RADIUS)
 			return Button;
 	}
@@ -859,6 +1534,42 @@ int HitTestLobbyToggle(const CProjectionInput &Input, int SeatCount, float Targe
 			return Seat;
 	}
 	return -1;
+}
+
+bool HitTestTableLeave(const CProjectionInput &Input, float TargetX, float TargetY)
+{
+	if(!Input.m_TableLeaveEnabled)
+		return false;
+	return length(vec2(TargetX - CLayout::TABLE_LEAVE_X, TargetY - CLayout::TABLE_LEAVE_Y)) <= CLayout::BUTTON_HIT_RADIUS;
+}
+
+bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float TargetY)
+{
+	if(!Input.m_SpectatorView)
+		return false;
+	return length(vec2(TargetX - CLayout::SPECTATOR_LEAVE_X, TargetY - CLayout::SPECTATOR_LEAVE_Y)) <= CLayout::BUTTON_HIT_RADIUS;
+}
+
+CVisualIdentity ServerDrivenIdentity(int Seat)
+{
+	// The identity of a seat the server plays. It replaces any identity the seat
+	// had while a human held it, so a handoff reads as an AI player both at the
+	// table and in the lobby thumbnail.
+	//
+	// The table itself is fixed at three seats; MAX_SEATS is only the storage
+	// capacity of the seat array, and only the real seats can be played by the
+	// server. A seat outside that range has no identity at all rather than an
+	// invented name.
+	CVisualIdentity Identity;
+	if(Seat < 0 || Seat >= TABLE_SEATS)
+		return Identity;
+	Identity.m_Valid = true;
+	char aName[MAX_NAME_LENGTH];
+	str_format(aName, sizeof(aName), "AI %c", 'A' + Seat);
+	str_copy(Identity.m_aName, aName, sizeof(Identity.m_aName));
+	str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
+	Identity.m_Country = -1;
+	return Identity;
 }
 
 } // namespace doudizhu

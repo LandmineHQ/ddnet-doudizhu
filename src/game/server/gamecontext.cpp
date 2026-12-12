@@ -1616,7 +1616,15 @@ void CGameContext::OnClientDirectInput(int ClientId, const void *pInput)
 	// mouse based interface instead of the normal tee movement.
 	CNetObj_PlayerInput Modified = *pPlayerInput;
 	if(m_pController->HandleDirectInput(ClientId, &Modified))
+	{
+		// The game type consumed the packet, so CPlayer::OnDirectInput, which
+		// normally feeds the AFK clock, does not run. Feed it the untouched packet
+		// here: the same rule applies as in the stock path (first packet is not
+		// activity, a change of the action fields is), and the filtered fields the
+		// controller dropped must not hide a real press.
+		m_apPlayers[ClientId]->UpdateInputActivity(pPlayerInput);
 		return;
+	}
 
 	m_apPlayers[ClientId]->OnDirectInput(&Modified);
 
@@ -1641,6 +1649,12 @@ void CGameContext::OnClientPredictedInput(int ClientId, const void *pInput)
 		// set to last sent input when no new input has been sent
 		pApplyInput = &m_aLastPlayerInput[ClientId];
 	}
+
+	// A game type may keep the stock movement path and still own part of the
+	// packet, for example by clearing the fire button of a mouse driven view.
+	CNetObj_PlayerInput FilteredInput = *pApplyInput;
+	if(m_pController->FilterPlayerInput(ClientId, &FilteredInput))
+		pApplyInput = &FilteredInput;
 
 	if(!m_pController->IsGamePaused())
 		m_apPlayers[ClientId]->OnPredictedInput(pApplyInput);
@@ -1669,6 +1683,13 @@ void CGameContext::OnClientPredictedEarlyInput(int ClientId, const void *pInput)
 		mem_copy(&m_aLastPlayerInput[ClientId], pApplyInput, sizeof(m_aLastPlayerInput[ClientId]));
 		m_aPlayerHasInput[ClientId] = true;
 	}
+
+	// The early path is the one that reaches CCharacter::OnDirectInput, which
+	// fires weapons. It has to see the same filtered packet as the predicted
+	// path, otherwise a button click would still swing the hammer.
+	CNetObj_PlayerInput FilteredInput = *pApplyInput;
+	if(m_pController->FilterPlayerInput(ClientId, &FilteredInput))
+		pApplyInput = &FilteredInput;
 
 	if(!m_pController->IsGamePaused())
 		m_apPlayers[ClientId]->OnPredictedEarlyInput(pApplyInput);
@@ -3003,6 +3024,10 @@ void CGameContext::OnEmoticonNetMessage(const CNetMsg_Cl_Emoticon *pMsg, int Cli
 		{
 			if(m_apPlayers[i] && pChr->CanSnapCharacter(i) && pChr->IsSnappingCharacterInView(i))
 			{
+				// A game type that projects the speaker under a reserved id sends
+				// the bubble itself for this receiver.
+				if(m_pController != nullptr && m_pController->RouteEmoticon(ClientId, pMsg->m_Emoticon, i))
+					continue;
 				SendEmoticon(ClientId, pMsg->m_Emoticon, i);
 			}
 		}
@@ -3011,7 +3036,17 @@ void CGameContext::OnEmoticonNetMessage(const CNetMsg_Cl_Emoticon *pMsg, int Cli
 	{
 		// else send emoticons to all players
 		pPlayer->m_LastEmoteGlobal = Server()->Tick();
-		SendEmoticon(ClientId, pMsg->m_Emoticon, -1);
+		// The routed path has to decide per receiver, because the same speaker can
+		// be projected under a different id for every one of them. Only the
+		// receivers the game type does not handle get the stock broadcast.
+		for(int i = 0; i < MAX_CLIENTS; ++i)
+		{
+			if(m_apPlayers[i] == nullptr)
+				continue;
+			if(m_pController != nullptr && m_pController->RouteEmoticon(ClientId, pMsg->m_Emoticon, i))
+				continue;
+			SendEmoticon(ClientId, pMsg->m_Emoticon, i);
+		}
 	}
 
 	if(g_Config.m_SvEmotionalTees == 1 && pPlayer->m_EyeEmoteEnabled)

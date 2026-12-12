@@ -669,6 +669,11 @@ void CPlayer::OnDirectInput(const CNetObj_PlayerInput *pNewInput)
 		m_ViewPos = vec2(pNewInput->m_TargetX, pNewInput->m_TargetY);
 
 	// check for activity
+	UpdateInputActivity(pNewInput);
+}
+
+void CPlayer::UpdateInputActivity(const CNetObj_PlayerInput *pNewInput)
+{
 	// if a player is killed, their scoreboard opens automatically, so ignore that flag
 	CNetObj_PlayerInput NewWithoutScoreboard = *pNewInput;
 	CNetObj_PlayerInput LastWithoutScoreboard = *m_pLastTarget;

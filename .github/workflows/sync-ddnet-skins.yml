@@ -1,0 +1,107 @@
+name: Sync DDNet skin mirror
+
+# The documentation site is also the skin host the server config points clients
+# at. Both the Dou Dizhu card art (`ddz1_*`) and a mirror of the official DDNet
+# skin database's `normal` entries live under `skins/`, so a player wearing an
+# official skin still resolves after the server switched a client to this site.
+# Community skins stay out: they are served from a second base URL that this
+# server never hands out. `.github/workflows/build.yml` and the sync both fail if
+# a community entry ever reaches the mirror.
+#
+# The mirror is refreshed here, once a day, rather than on every build: the
+# upstream catalog changes rarely and the checkout would otherwise carry a
+# multi-megabyte diff on every unrelated commit. A sync that finds a change
+# commits it to the default branch; that commit is what triggers the normal
+# build and the GitHub Pages deployment, so this workflow never deploys.
+on:
+  schedule:
+    # 02:00 UTC daily. GitHub may delay a scheduled run by a few minutes.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never run two syncs at once: both would rewrite the same tree and one push
+  # would fail after a long download. Queued instead of cancelled.
+  group: sync-ddnet-skins-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync skin mirror
+    runs-on: ubuntu-latest
+    # A cold run downloads the whole catalog; the warm runs cost seconds. This is
+    # an upper bound so a hung connection cannot hold the job forever.
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v6
+        with:
+          # A scheduled run already starts on the default branch. The ref is
+          # explicit so a manual dispatch from another branch still updates the
+          # branch that Pages deploys from.
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Sync the official skin database
+        run: python tools/doudizhu/sync_official_skins.py
+
+      - name: Verify the mirror against its manifest
+        run: python tools/doudizhu/sync_official_skins.py --check-only
+
+      - name: Assert the mirror is normal-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import pathlib
+
+          manifest = json.loads(pathlib.Path("docs/public/mirrors/ddnet-skins/manifest.json").read_text(encoding="utf-8"))
+          types = {record.get("type") for record in manifest["skins"]}
+          if types != {"normal"}:
+              raise SystemExit(f"mirror must hold only normal skins, found {sorted(types)}")
+          community = pathlib.Path("docs/public/skins/community")
+          if community.exists():
+              raise SystemExit(f"{community} must not exist: community skins are out of scope")
+          print(f"scope: {len(manifest['skins'])} normal entries, {manifest.get('skipped_community')} community entries skipped")
+          PY
+
+      - name: Stage the mirror
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- docs/public/skins docs/public/mirrors/ddnet-skins
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "the mirror already matches the upstream catalog"
+            exit 0
+          fi
+          # Refuse to commit anything outside the two mirror roots, even if the
+          # sync script or a later step were to touch another file.
+          ALLOWED='^(docs/public/skins/|docs/public/mirrors/ddnet-skins/)'
+          UNEXPECTED=$(git diff --cached --name-only | grep -Ev "${ALLOWED}" || true)
+          if [ -n "${UNEXPECTED}" ]; then
+            echo "::error::refusing to commit files outside the mirror:"
+            printf '%s\n' "${UNEXPECTED}"
+            exit 1
+          fi
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+          git diff --cached --stat | tail -n 1
+
+      - name: Commit and push the mirror
+        if: steps.stage.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore: sync DDNet skin mirror'
+          # No force: if the branch moved during the download, fail and let the
+          # next scheduled run redo the sync against the new head.
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"

@@ -1,6 +1,7 @@
 #include "doudizhu.h"
 
 #include <game/gamecore.h>
+#include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/entities/character.h>
 #include <game/server/gamecontext.h>
@@ -8,9 +9,11 @@
 
 #include <base/io.h>
 #include <base/log.h>
+#include <base/secure.h>
 #include <base/str.h>
 #include <base/vmath.h>
 
+#include <engine/message.h>
 #include <engine/shared/config.h>
 #include <engine/shared/protocol.h>
 #include <engine/storage.h>
@@ -52,17 +55,37 @@ enum EButtonSlot
 // client aiming radius.
 constexpr int VISIBLE_HAND_CARDS = doudizhu::MAX_HAND_CARDS;
 
+// How long the acceptance driver leaves a client alone after it arrives in the
+// lobby. The real client walks in that window, so the run can show that a moved
+// tee still hits the JOIN button. 50 ticks is one second, far longer than any
+// input the driver needs and short enough not to slow a hand down.
+constexpr int LOBBY_ENTRY_WAIT_TICKS = 50;
+
 void ClearMovementInput(CNetObj_PlayerInput *pInput)
 {
 	// Keep m_TargetX and m_TargetY: they are the cursor, not movement.
-	pInput->m_Direction = 0;
-	pInput->m_Jump = 0;
-	pInput->m_Fire = 0;
-	pInput->m_Hook = 0;
-	pInput->m_WantedWeapon = 0;
-	pInput->m_NextWeapon = 0;
-	pInput->m_PrevWeapon = 0;
-	pInput->m_PlayerFlags = 0;
+	// The split lives in doudizhu/input.h, where the gtest can reach it: the two
+	// walkable rooms keep movement and jump for DDNet's own physics, while the
+	// table and the spectator view are fixed compositions.
+	NeutralizeFixedViewInput(pInput);
+}
+
+// Drops the action fields of a room packet and keeps movement, jump, cursor and
+// player flags. The room views are the only ones allowed to walk.
+void ClearRoomMovementInput(CNetObj_PlayerInput *pInput)
+{
+	NeutralizeRoomInput(pInput);
+}
+
+// True for the two flows whose character is a real, walking tee. Both rooms have
+// a floor in the map and a projection anchored to the region rather than to the
+// tee, so the tee can move without moving the room.
+//
+// The verification room is deliberately absent: it is a fixed composition like
+// the table, so its character is pinned every tick and loses movement and jump.
+bool FlowAllowsMovement(EClientFlow Flow)
+{
+	return Flow == EClientFlow::RESOURCE || Flow == EClientFlow::LOBBY;
 }
 
 bool HasUiFocus(int PlayerFlags)
@@ -106,10 +129,17 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
 		m_aLastInput[Client] = {};
+		m_aLastLoggedAfk[Client] = -1;
 		m_aTestProjectionLastTick[Client + 1] = -1;
 		m_aFlow[Client] = EClientFlow::LOBBY;
 		m_aRegion[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectateReturn[Client] = doudizhu::ERegion::LOBBY;
+		m_aSpectatorRouteTick[Client] = -1;
+		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			m_aSpectatorRouteId[Client][Index] = -1;
+			m_aSpectatorRouteSource[Client][Index] = -1;
+		}
 		for(int Head = 0; Head < doudizhu::CVisualId::CHAT_HEADS; Head++)
 		{
 			m_aChatHeadId[Client][Head] = -1;
@@ -159,6 +189,27 @@ void CGameControllerDouDizhu::OnReset()
 	{
 		m_aTestLobbyCooldown[Client] = 0;
 		m_aTestLobbyStep[Client] = 0;
+		m_aTestVerificationRound[Client] = 0;
+		m_aTestVerificationPickCount[Client] = 0;
+		m_aTestVerificationStep[Client] = 0;
+		m_aTestVerificationAnswered[Client] = 0;
+		m_aTestVerificationWrongDone[Client] = false;
+		m_aTestVerificationLastTick[Client] = 0;
+		for(int Pick = 0; Pick < doudizhu::VERIFICATION_CODE_LENGTH; Pick++)
+			m_aTestVerificationPicks[Client][Pick] = 0;
+		m_aTestHandoffDone[Client] = false;
+		m_aTestHandoffStep[Client] = 0;
+		m_aTestHandoffCooldown[Client] = 0;
+		m_aTestSpectatorActionDone[Client] = false;
+		m_aTestSpectatorActionStep[Client] = 0;
+		m_aTestSpectatorActionCooldown[Client] = 0;
+		m_aSpectatorJumpTick[Client] = 0;
+		m_aSpectatorRouteTick[Client] = -1;
+		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			m_aSpectatorRouteId[Client][Index] = -1;
+			m_aSpectatorRouteSource[Client][Index] = -1;
+		}
 	}
 	m_TestProjectionHistoryCount = 0;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
@@ -167,11 +218,23 @@ void CGameControllerDouDizhu::OnReset()
 	{
 		m_aLastInput[Client] = {};
 		m_aFireHeld[Client] = false;
+		m_aInputClickGate[Client].Reset();
+		m_aInputHoldGate[Client].Reset();
 		EndDrag(Client);
-		// A client that had not finished loading stays in the resource room; a
-		// prepared one goes back to the lobby. Nobody keeps a seat.
-		m_aFlow[Client] = m_ResourceRoom.IsReady(Client) ? EClientFlow::LOBBY : EClientFlow::RESOURCE;
-		m_aRegion[Client] = m_aFlow[Client] == EClientFlow::RESOURCE ? doudizhu::ERegion::RESOURCE : doudizhu::ERegion::LOBBY;
+		// A client that has not finished loading stays in the resource room; one
+		// that finished but has not confirmed stays there too, because READY is
+		// not yet a lobby visit. Only an explicit confirmation reaches the lobby.
+		m_aFlow[Client] = m_ResourceRoom.HasEnteredLobby(Client) || !g_Config.m_SvDdzResourceRoom ? EClientFlow::LOBBY :
+			(m_ResourceRoom.IsVerifying(Client) ? EClientFlow::VERIFICATION : EClientFlow::RESOURCE);
+		m_aRegion[Client] = RegionForClient(Client);
+		// A client that was already answering the code gets a fresh challenge and
+		// an empty selection: the cards could belong to a snapshot the client never
+		// saw, and a partial answer must not survive a map reset. A client that was
+		// merely ready starts over with no challenge at all.
+		if(m_ResourceRoom.IsVerifying(Client))
+			BeginVerificationChallenge(Client);
+		else
+			m_VerificationRoom.Clear(Client);
 		m_aSpectateReturn[Client] = doudizhu::ERegion::LOBBY;
 		for(int Head = 0; Head < doudizhu::CVisualId::CHAT_HEADS; Head++)
 		{
@@ -656,6 +719,194 @@ void CGameControllerDouDizhu::SweepLookTargetForTest()
 	log_info("doudizhu-test", "look target of seat 1 -> %d tick=%d", m_aLookTargetSeat[1], Server()->Tick());
 }
 
+// One shot acceptance press on the table LEAVE. The headless client this
+// scaffolding targets cannot send a mouse packet, so the press is synthesised
+// here, but it is dispatched through `HandleDirectInput`, which is the same
+// function `CGameContext::OnClientDirectInput` calls. Aim, hit test, LEAVE
+// dispatch and the seat handoff are therefore the real ones.
+//
+// The press is three frames over three ticks: aim, fire, release. The frames are
+// spread over ticks because `HandleDirectInput` overwrites `m_aLastInput` on
+// every call, so two calls in the same tick would compare a frame against
+// itself and never see an edge. Only one client runs this: the acceptance driver
+// gives the single seat to the lowest client id, and every other client is a
+// spectator probe.
+void CGameControllerDouDizhu::DriveHandoffForTest(int ClientId)
+{
+	constexpr int STEP_COOLDOWN = 8;
+	constexpr int MAX_STEPS = 150 / STEP_COOLDOWN;
+
+	if(!Config()->m_SvDdzTestHandoff || !Config()->m_SvDdzTestInput)
+		return;
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	if(m_aTestHandoffDone[ClientId])
+		return;
+	// One seat, one driver. A probe client must keep watching from the spectator
+	// view, and the seat belongs to the lowest id so the choice is deterministic.
+	if(ClientId != LowestClientId())
+		return;
+	if(m_Session.State() != ESessionState::PLAYING)
+		return;
+	if(!IsSeatedClient(ClientId))
+		return;
+	int &Cooldown = m_aTestHandoffCooldown[ClientId];
+	if(Cooldown > 0)
+	{
+		Cooldown--;
+		return;
+	}
+
+	const int Seat = m_Session.SeatOfClient(ClientId);
+	if(Seat < 0 || Seat >= MAX_SEATS)
+	{
+		m_aTestHandoffStep[ClientId] = 0;
+		Cooldown = STEP_COOLDOWN;
+		return;
+	}
+
+	// A press that never lands must not retry forever: each attempt is bounded,
+	// and a failed attempt is logged once. The acceptance script then reports the
+	// missing `test handoff complete` instead of the server spinning silently.
+	if(m_aTestHandoffStep[ClientId] > MAX_STEPS)
+	{
+		log_info("doudizhu-test", "test handoff failed; client_id=%d seat=%d tick=%d", ClientId, Seat, Server()->Tick());
+		m_aTestHandoffStep[ClientId] = 0;
+		Cooldown = STEP_COOLDOWN;
+		return;
+	}
+
+	const int Step = m_aTestHandoffStep[ClientId];
+	CNetObj_PlayerInput Input = {};
+	Input.m_TargetX = round_to_int(CLayout::TABLE_LEAVE_X);
+	Input.m_TargetY = round_to_int(CLayout::TABLE_LEAVE_Y);
+	// The counter is advanced from the last known value rather than written as a
+	// constant: a packet from the real client can land between two frames, and a
+	// constant would then read as a backwards jump over several odd values, which
+	// `CountInput` reports as a burst of presses.
+	const int PrevFire = m_aLastInput[ClientId].m_Fire;
+	const int PressFire = (PrevFire & 1) != 0 ? PrevFire + 2 : PrevFire + 1;
+	Input.m_Fire = Step == 1 ? PressFire : PrevFire;
+
+	HandleDirectInput(ClientId, &Input);
+	log_info("doudizhu-test", "handoff input step=%d client_id=%d seat=%d target=%d,%d fire=%d", Step, ClientId, Seat,
+		Input.m_TargetX, Input.m_TargetY, Input.m_Fire);
+
+	// The seat is gone from the client and the server took it over: that pair is
+	// exactly what the handoff is supposed to produce.
+	if(Step >= 1 && !IsSeatedClient(ClientId) && m_aSeatHandoff[Seat])
+	{
+		m_aTestHandoffDone[ClientId] = true;
+		m_aTestHandoffStep[ClientId] = 0;
+		m_TestInputCooldown = std::max(m_TestInputCooldown, STEP_COOLDOWN);
+		log_info("doudizhu-test", "test handoff complete; client_id=%d seat=%d tick=%d", ClientId, Seat, Server()->Tick());
+		return;
+	}
+
+	m_aTestHandoffStep[ClientId] = (Step + 1) % 3;
+	Cooldown = STEP_COOLDOWN;
+	// The in-table card driver must not act on the same seat while this press is
+	// in flight: it would move the cursor away between the aim and the fire frame.
+	m_TestInputCooldown = std::max(m_TestInputCooldown, 24);
+}
+
+// One shot pose and emoticon of a watcher, so the spectator avatars have a
+// non neutral action to verify. A spectator holds no seat, so every frame goes
+// through the lobby input path, which is the same path its real packets use.
+//
+// Jump is a boolean in the protocol, so the rendered jump is an edge and a short
+// window, not a held level: the window is recorded where the raw input arrives.
+void CGameControllerDouDizhu::DriveSpectatorActionForTest(int ClientId)
+{
+	constexpr int STEP_COOLDOWN = 6;
+	constexpr int STEPS = 6;
+
+	if(!Config()->m_SvDdzTestHandoff || !Config()->m_SvDdzTestInput)
+		return;
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	if(m_aTestSpectatorActionDone[ClientId])
+		return;
+	if(m_aFlow[ClientId] != EClientFlow::SPECTATOR)
+		return;
+	// The handed off seat has to be driven by the server first: the run exists to
+	// show that the seat and the lobby thumbnail read as AI after the handoff, and
+	// a pose sent before that would be attributed to a different state.
+	const int PlayerClientId = LowestClientId();
+	if(PlayerClientId < 0 || !m_aTestHandoffDone[PlayerClientId])
+		return;
+	int &Cooldown = m_aTestSpectatorActionCooldown[ClientId];
+	if(Cooldown > 0)
+	{
+		Cooldown--;
+		return;
+	}
+
+	const int Step = m_aTestSpectatorActionStep[ClientId];
+	CNetObj_PlayerInput Input = {};
+	Input.m_TargetX = 80;
+	Input.m_TargetY = -60;
+	// The direction alternates so the projected tee faces left and right in the
+	// captured frames. It is a level, not an edge: the projection copies it.
+	Input.m_Direction = (Step % 2 == 0) ? 1 : -1;
+	Input.m_Jump = Step == 1 ? 1 : 0;
+	// Fire never goes odd: an odd counter is a click, and a click on the
+	// spectator view presses LEAVE. The pose does not need a button at all.
+	Input.m_Fire = m_aLastInput[ClientId].m_Fire & ~1;
+
+	HandleDirectInput(ClientId, &Input);
+
+	// The projection dump is throttled, and a pose lives for a few ticks: force
+	// the next snapshot of every watcher to be written, so the captured CSVs hold
+	// the action rather than a later neutral frame.
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+	{
+		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		{
+			if(GameServer()->m_apPlayers[Client] == nullptr)
+				continue;
+			if(m_aFlow[Client] != EClientFlow::SPECTATOR)
+				continue;
+			m_aTestProjectionLastTick[Client + 1] = -1000;
+		}
+	}
+
+	// A real client emoticon message, packed the way the stock client packs it
+	// (src/game/client/components/emoticon.cpp, CEmoticon::Emote): the message id
+	// is the packer type and the payload is one integer. `OnMessage` unpacks it
+	// through `PreProcessMsg`, so the routing hook in `OnEmoticonNetMessage` sees
+	// exactly the message a connected client would send. Nothing is read from the
+	// unpacker here: the handler needs the payload.
+	if(Step == 3)
+	{
+		CMsgPacker Packer(NETMSGTYPE_CL_EMOTICON);
+		Packer.AddInt(EMOTICON_EXCLAMATION);
+		CUnpacker Unpacker;
+		Unpacker.Reset(Packer.Data(), Packer.Size());
+		GameServer()->OnMessage(NETMSGTYPE_CL_EMOTICON, &Unpacker, ClientId);
+		log_info("doudizhu-test", "spectator emoticon sent; client_id=%d emoticon=%d tick=%d", ClientId,
+			EMOTICON_EXCLAMATION, Server()->Tick());
+	}
+
+	log_info("doudizhu-test", "spectator pose step=%d client_id=%d direction=%d jump=%d fire=%d", Step, ClientId,
+		Input.m_Direction, Input.m_Jump, Input.m_Fire);
+
+	if(Step + 1 >= STEPS)
+	{
+		m_aTestSpectatorActionDone[ClientId] = true;
+		m_aTestSpectatorActionStep[ClientId] = 0;
+		log_info("doudizhu-test", "spectator action driven; client_id=%d direction=%d jump=%d tick=%d", ClientId,
+			Input.m_Direction, Input.m_Jump, Server()->Tick());
+		return;
+	}
+	m_aTestSpectatorActionStep[ClientId] = Step + 1;
+	Cooldown = STEP_COOLDOWN;
+}
+
 // Drives one pre-play button press through the real raw input path. Every phase
 // before PLAYING is a button press, so Ready, Bid, Rob and Reveal all go through
 // the same hit test and label dispatch a client would use.
@@ -734,12 +985,19 @@ void CGameControllerDouDizhu::DriveButtonForTest(int ClientId)
 	}
 
 	float TargetX = 0.0f, TargetY = 0.0f;
+	// Seat phase buttons always sit on the central row, so this driver uses the
+	// plain offset; only the lobby driver has to follow the view dependent LEAVE.
 	CLayout::ButtonOffset(ButtonSlot, &TargetX, &TargetY);
 
 	CNetObj_PlayerInput Input = {};
 	Input.m_TargetX = round_to_int(TargetX);
 	Input.m_TargetY = round_to_int(TargetY);
-	Input.m_Fire = m_TestInputStep == 1 ? 1 : 0;
+	// Same counter rule as the lobby driver: the press has to land on an odd
+	// value derived from the last known one, so a packet from the real client in
+	// between can never turn the frame into a backwards jump.
+	const int PrevFire = m_aLastInput[ClientId].m_Fire;
+	const int PressFire = (PrevFire & 1) != 0 ? PrevFire + 2 : PrevFire + 1;
+	Input.m_Fire = m_TestInputStep == 1 ? PressFire : PrevFire;
 	Input.m_Jump = 0;
 
 	HandleDirectInput(ClientId, &Input);
@@ -991,7 +1249,13 @@ void CGameControllerDouDizhu::DriveInputForTest()
 		Input.m_TargetX = 0;
 		Input.m_TargetY = round_to_int(CLayout::HAND_Y);
 	}
-	Input.m_Fire = Fire ? 1 : 0;
+	// The counter is advanced from the last known value rather than written as a
+	// constant, for the same reason as the button driver: a packet from the real
+	// client can land between two frames, and a constant would then read as a
+	// backwards jump over several odd values, which `CountInput` reports as a
+	// burst of presses.
+	const int PrevFire = m_aLastInput[ClientId].m_Fire;
+	Input.m_Fire = Fire ? ((PrevFire & 1) != 0 ? PrevFire + 2 : PrevFire + 1) : PrevFire;
 	Input.m_Jump = Jump ? 1 : 0;
 
 	HandleDirectInput(ClientId, &Input);
@@ -1026,10 +1290,11 @@ void CGameControllerDouDizhu::Tick()
 	const doudizhu::ESessionState PreviousState = m_Session.State();
 	m_Session.Tick();
 
-	// Resource room. A client that presses LOAD watches the list fill; the moment
-	// the last entry has settled it is done and may enter the lobby, so it is
-	// moved there instead of having to click again. The state is kept per
-	// connection across respawn and settlement, and only a disconnect clears it.
+	// Resource room. A client that presses LOAD watches the list fill. When the
+	// last entry has settled the room is done, but the client stays in it and is
+	// offered the JOIN button: nothing teleports a player out of the room. The
+	// state is kept per connection across respawn and settlement, and only a
+	// disconnect clears it.
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
 		if(GameServer()->m_apPlayers[Client] == nullptr)
@@ -1038,15 +1303,17 @@ void CGameControllerDouDizhu::Tick()
 		{
 			if(m_ResourceRoom.Tick(Client, Server()->Tick()))
 			{
-				GameServer()->SendChatTarget(Client, "doudizhu: resources ready. Click JOIN to take a seat, or SPECTATE to watch.");
+				GameServer()->SendChatTarget(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.");
 				log_info("doudizhu", "resource load done; client_id=%d", Client);
-				MoveClientToLobby(Client);
+				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+					log_info("doudizhu-test", "resource load done; client_id=%d tick=%d", Client, Server()->Tick());
 			}
+			SendSkinReminder(Client);
 		}
-		else if(!m_ResourceRoom.IsReady(Client))
+		else if(!m_ResourceRoom.HasEnteredLobby(Client))
 		{
 			// With the room disabled there is nothing to load, so the connection is
-			// treated as prepared from the first tick on.
+			// treated as prepared and already in the lobby from the first tick on.
 			m_ResourceRoom.ForceReady(Client);
 		}
 	}
@@ -1087,6 +1354,14 @@ void CGameControllerDouDizhu::Tick()
 		AutoPlayForTest();
 	if(Config()->m_SvDdzTestInput)
 	{
+		// The one shot handoff press runs before the card driver: the press changes
+		// which flow the client is in, and the card driver only acts on a seat.
+		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		{
+			if(GameServer()->m_apPlayers[Client] == nullptr)
+				continue;
+			DriveHandoffForTest(Client);
+		}
 		DriveInputForTest();
 		// A client that holds no seat is driven through the lobby flow instead.
 		// Both drivers are gated by the same switch but keep separate pacing, so
@@ -1096,6 +1371,10 @@ void CGameControllerDouDizhu::Tick()
 			if(GameServer()->m_apPlayers[Client] == nullptr)
 				continue;
 			DriveLobbyEntryForTest(Client);
+			// The watcher pose is driven after the lobby flow has settled it in
+			// the spectator view, and only once the seat handoff was observed: the
+			// run is about the state after the handoff, not before it.
+			DriveSpectatorActionForTest(Client);
 		}
 	}
 
@@ -1153,16 +1432,77 @@ void CGameControllerDouDizhu::Tick()
 			m_GameOverTick = -1;
 	}
 
-	// Keep every real character on the anchor of its own region. The local
-	// character is the only one the client renders, and it has to stay centered
-	// so the projection geometry of that region holds. Movement is also
-	// neutralised on the input path, this is the second line of defence against
-	// drift.
+	// Keep every fixed composition on its anchor. The local character is the only
+	// one the client renders and it is what the projection geometry of the table
+	// and of the spectator view is measured from, so those two views are pinned
+	// every tick. The resource room and the lobby are places the player walks in:
+	// their projection is anchored to the region, not to the tee, and pinning the
+	// tee there is exactly what used to make movement impossible.
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
 		if(GameServer()->m_apPlayers[Client] == nullptr)
 			continue;
+		if(FlowAllowsMovement(m_aFlow[Client]))
+			continue;
+		// The spectator view is fixed even when the client has no character yet:
+		// PlaceCharacter respawns it on the table anchor.
 		PlaceCharacter(Client);
+	}
+
+	// Acceptance sampling. Both lines are written only when a run asked for the
+	// dump directory, so a normal server logs nothing extra. There is no grounded
+	// flag in CCharacterCore (MoveBox keeps it local, gamecore.cpp:547), so the
+	// sample carries the position and the vertical speed and the analysis decides
+	// from those whether the tee is standing on the floor.
+	const bool TestLog = Config()->m_SvDdzTestProjectionDir[0] != '\0';
+	const bool MotionTick = TestLog && Server()->Tick() % 10 == 0;
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		if(pPlayer == nullptr)
+			continue;
+		// The AFK clock is a state the run has to see change, not a value it can
+		// poll from a snapshot: a client that goes AFK and comes back must leave a
+		// trace in the log, and so must the first observed state of a connection.
+		const int Afk = pPlayer->IsAfk() ? 1 : 0;
+		if(TestLog && m_aLastLoggedAfk[Client] != Afk)
+		{
+			m_aLastLoggedAfk[Client] = Afk;
+			log_info("doudizhu-test", "afk change; client_id=%d afk=%d tick=%d", Client, Afk, Server()->Tick());
+		}
+		if(!MotionTick)
+			continue;
+		const CCharacter *pCharacter = pPlayer->GetCharacter();
+		if(pCharacter == nullptr)
+		{
+			log_info("doudizhu-test", "room motion; client_id=%d flow=%d x=nan y=nan vel_x=nan vel_y=nan jumped=-1 direction=0 jump=0 afk=%d paused=0 player_paused=%d world_paused=%d core_registered=0",
+				Client, static_cast<int>(m_aFlow[Client]), Afk, pPlayer->IsPaused() != 0 ? 1 : 0,
+				GameServer()->m_World.m_Paused ? 1 : 0);
+			continue;
+		}
+		const CCharacterCore *pCore = pCharacter->Core();
+		// The physics sample also carries what the simulation actually saw. A tee
+		// that reports zero speed while its core input still has a direction means
+		// the input never reached the core, not that the floor stopped it; a tee
+		// whose feet are not solid is falling and must show a vertical speed. Both
+		// cases look identical in position alone, which is why they are logged.
+		const vec2 Feet(pCore->m_Pos.x, pCore->m_Pos.y + CCharacterCore::PhysicalSize() / 2.0f);
+		log_info("doudizhu-test",
+			"room motion; client_id=%d flow=%d x=%.2f y=%.2f vel_x=%.3f vel_y=%.3f jumped=%d direction=%d jump=%d afk=%d"
+			" in_dir=%d in_jump=%d in_flags=%d paused=%d player_paused=%d frozen=%d deep=%d live=%d"
+			" super=%d invincible=%d world_paused=%d on_ground=%d feet_solid=%d core_registered=%d gravity=%.2f",
+			Client, static_cast<int>(m_aFlow[Client]), pCore->m_Pos.x, pCore->m_Pos.y,
+			pCore->m_Vel.x, pCore->m_Vel.y, pCore->m_Jumped, pCore->m_Direction,
+			pCore->m_Input.m_Jump & 1, Afk,
+			pCore->m_Input.m_Direction, pCore->m_Input.m_Jump & 1, pCore->m_Input.m_PlayerFlags,
+			pCharacter->IsPaused() ? 1 : 0, pPlayer->IsPaused() != 0 ? 1 : 0,
+			pCharacter->m_FreezeTime, pCore->m_DeepFrozen ? 1 : 0, pCore->m_LiveFrozen ? 1 : 0,
+			pCore->m_Super ? 1 : 0, pCore->m_Invincible ? 1 : 0,
+			GameServer()->m_World.m_Paused ? 1 : 0,
+			GameServer()->Collision()->IsOnGround(pCore->m_Pos, CCharacterCore::PhysicalSize()) ? 1 : 0,
+			GameServer()->Collision()->CheckPoint(Feet) ? 1 : 0,
+			GameServer()->m_World.m_Core.m_apCharacters[Client] == pCore ? 1 : 0,
+			static_cast<float>(pCore->m_Tuning.m_Gravity));
 	}
 }
 
@@ -1174,6 +1514,16 @@ bool CGameControllerDouDizhu::IsSeatedClient(int ClientId) const
 	if(Seat < 0)
 		return false;
 	return m_Session.Seat(Seat).m_Connected;
+}
+
+int CGameControllerDouDizhu::LowestClientId() const
+{
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		if(GameServer()->m_apPlayers[Client] != nullptr)
+			return Client;
+	}
+	return -1;
 }
 
 // Takes a free seat for a client. The seat is only handed out while the table is
@@ -1201,6 +1551,13 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	{
 		GameServer()->SendChatTarget(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.");
 		log_info("doudizhu", "join refused, resources not ready; client_id=%d", ClientId);
+		return false;
+	}
+	if(Config()->m_SvDdzResourceRoom && !m_ResourceRoom.HasEnteredLobby(ClientId))
+	{
+		// Loaded but still standing in the resource room: JOIN there only
+		// confirms the entry, and the lobby offers its own JOIN afterwards.
+		log_info("doudizhu", "join refused, lobby not entered; client_id=%d", ClientId);
 		return false;
 	}
 
@@ -1298,13 +1655,45 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
+	// Nothing was reported for this connection yet, so its first state is logged.
+	m_aLastLoggedAfk[ClientId] = -1;
+	m_aInputClickGate[ClientId].Reset();
+	m_aInputHoldGate[ClientId].Reset();
 	m_aLookTargetSeat[0] = -1;
 	m_ResourceRoom.Clear(ClientId);
+	m_VerificationRoom.Clear(ClientId);
 	// The press phase of the lobby driver belongs to this connection: a stale
 	// half press would otherwise fire on the first frame of the next client that
 	// is handed the same id.
 	m_aTestLobbyCooldown[ClientId] = 0;
 	m_aTestLobbyStep[ClientId] = 0;
+	m_aTestLobbySeen[ClientId] = 0;
+	m_aTestVerificationRound[ClientId] = 0;
+	m_aTestVerificationPickCount[ClientId] = 0;
+	m_aTestVerificationStep[ClientId] = 0;
+	m_aTestVerificationAnswered[ClientId] = 0;
+	m_aTestVerificationWrongDone[ClientId] = false;
+	m_aTestVerificationLastTick[ClientId] = 0;
+	for(int Pick = 0; Pick < doudizhu::VERIFICATION_CODE_LENGTH; Pick++)
+		m_aTestVerificationPicks[ClientId][Pick] = 0;
+	// The one shot acceptance actions belong to this connection as well: a stale
+	// done flag would keep the handoff press from ever running for the next client
+	// that is handed the same id, and a stale step would start mid press.
+	m_aTestHandoffDone[ClientId] = false;
+	m_aTestHandoffStep[ClientId] = 0;
+	m_aTestHandoffCooldown[ClientId] = 0;
+	m_aTestSpectatorActionDone[ClientId] = false;
+	m_aTestSpectatorActionStep[ClientId] = 0;
+	m_aTestSpectatorActionCooldown[ClientId] = 0;
+	m_aSpectatorJumpTick[ClientId] = 0;
+	// The spectator route cache of the previous connection names objects of a
+	// snapshot this client never received.
+	m_aSpectatorRouteTick[ClientId] = -1;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		m_aSpectatorRouteId[ClientId][Index] = -1;
+		m_aSpectatorRouteSource[ClientId][Index] = -1;
+	}
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
 	{
@@ -1342,6 +1731,14 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	pPlayer->SetTeam(TEAM_RED, false);
 	Teams().SetForceCharacterTeam(ClientId, TEAM_SUPER);
 
+	// A fresh connection is a player who is there. The stock default marks a
+	// joining client AFK until it sends its first changed input, which left the
+	// resource room and the lobby showing a sleeping tee. The stock timeout is
+	// untouched: real inactivity still reaches AFK through AfkTimer().
+	pPlayer->SetInitialAfk(false);
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+		log_info("doudizhu-test", "client activity init; client_id=%d afk=%d tick=%d", ClientId, pPlayer->IsAfk() ? 1 : 0, Server()->Tick());
+
 	if(!Config()->m_SvDdzResourceRoom)
 	{
 		// Without the room there is nothing to load, so the client goes straight to
@@ -1357,7 +1754,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 
 	SetFlow(ClientId, EClientFlow::RESOURCE);
 	PlaceCharacter(ClientId);
-	GameServer()->SendChatTarget(ClientId, "doudizhu: click LOAD to fetch every table resource, then JOIN to take a seat.");
+	GameServer()->SendChatTarget(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.");
 	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
 
@@ -1379,8 +1776,31 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 
 	// The loading state and the flow belong to the connection.
 	m_ResourceRoom.Clear(ClientId);
+	m_VerificationRoom.Clear(ClientId);
 	m_aTestLobbyCooldown[ClientId] = 0;
 	m_aTestLobbyStep[ClientId] = 0;
+	m_aTestLobbySeen[ClientId] = 0;
+	m_aTestVerificationRound[ClientId] = 0;
+	m_aTestVerificationPickCount[ClientId] = 0;
+	m_aTestVerificationStep[ClientId] = 0;
+	m_aTestVerificationAnswered[ClientId] = 0;
+	m_aTestVerificationWrongDone[ClientId] = false;
+	m_aTestVerificationLastTick[ClientId] = 0;
+	for(int Pick = 0; Pick < doudizhu::VERIFICATION_CODE_LENGTH; Pick++)
+		m_aTestVerificationPicks[ClientId][Pick] = 0;
+	m_aTestHandoffDone[ClientId] = false;
+	m_aTestHandoffStep[ClientId] = 0;
+	m_aTestHandoffCooldown[ClientId] = 0;
+	m_aTestSpectatorActionDone[ClientId] = false;
+	m_aTestSpectatorActionStep[ClientId] = 0;
+	m_aTestSpectatorActionCooldown[ClientId] = 0;
+	m_aSpectatorJumpTick[ClientId] = 0;
+	m_aSpectatorRouteTick[ClientId] = -1;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		m_aSpectatorRouteId[ClientId][Index] = -1;
+		m_aSpectatorRouteSource[ClientId][Index] = -1;
+	}
 	SetFlow(ClientId, EClientFlow::LOBBY);
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
@@ -1401,6 +1821,10 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
+	// Nothing was reported for this connection yet, so its first state is logged.
+	m_aLastLoggedAfk[ClientId] = -1;
+	m_aInputClickGate[ClientId].Reset();
+	m_aInputHoldGate[ClientId].Reset();
 
 	Teams().SetForceCharacterTeam(ClientId, TEAM_FLOCK);
 
@@ -1457,11 +1881,12 @@ bool CGameControllerDouDizhu::OnPlayerKill(CPlayer *pPlayer, int Weapon)
 		return false;
 
 	const int Seat = m_Session.SeatOfClient(ClientId);
-	if(Seat >= 0)
+	// Only a seat the client still owns can be left. A seat handed to the server
+	// no longer belongs to this client, so a kill after a handoff must not release
+	// the AI seat or hand it off a second time.
+	if(Seat >= 0 && IsSeatedClient(ClientId))
 	{
-		HandOffSeat(ClientId, Seat);
-		MoveClientToLobby(ClientId);
-		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the seat. The server finishes this hand for you.");
+		LeaveSeat(ClientId, Seat);
 		return true;
 	}
 	if(m_aFlow[ClientId] == EClientFlow::SPECTATOR)
@@ -1603,11 +2028,25 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 	m_ProjectionInput.m_LastPlayTick = m_Session.LastPlayTick();
 	m_ProjectionInput.m_SessionTick = m_Session.TickCount();
 	m_ProjectionInput.m_StateStartTick = m_Session.StateStartTick();
+	// The bottom cards are handed to the projection as an opaque list: it reads
+	// the values only once LandlordSeat() >= 0, so a face down bottom card can
+	// never reach a snapshot. The assigned tick times the reveal flight.
+	m_ProjectionInput.m_pBottomCards = &m_Session.BottomCards();
+	m_ProjectionInput.m_LandlordAssignedTick = m_Session.LandlordAssignedTick();
+	// Only a seat can leave the table it sits at; a spectator's LEAVE belongs to
+	// the spectator view and is filled by UpdateSpectatorProjectionInput.
+	m_ProjectionInput.m_TableLeaveEnabled = ViewerSeat >= 0;
 	m_ProjectionInput.m_pLookTargetSeat = m_aLookTargetSeat;
 	m_ProjectionInput.m_pSelected = ViewerSeat >= 0 && ViewerSeat < MAX_SEATS ? m_aSelected[ViewerSeat] : nullptr;
 	m_ProjectionInput.m_SelectedCount = ViewerSeat >= 0 && ViewerSeat < MAX_SEATS ? m_aSelectedCount[ViewerSeat] : 0;
 	m_ProjectionInput.m_VisibleHandCards = VISIBLE_HAND_CARDS;
 	m_ProjectionInput.m_ViewerActs = ViewerSeat >= 0 && m_Session.ActingSeat() == ViewerSeat;
+	ClearSpectatorVisuals();
+	// A player at the table sees who is watching, so the watcher row is filled for
+	// a seated viewer as well. The bodies are display only and own no seat, so
+	// nothing here can be pressed or read as a card.
+	if(ViewerSeat >= 0)
+		UpdateSpectatorVisuals(m_ProjectionClientId);
 
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
@@ -1744,11 +2183,27 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	(void)ViewerSeat;
 	const bool Valid = ClientId >= 0 && ClientId < MAX_CLIENTS;
 	const EClientFlow Flow = Valid ? m_aFlow[ClientId] : EClientFlow::LOBBY;
-	const bool InRoom = Valid && Flow == EClientFlow::RESOURCE && Config()->m_SvDdzResourceRoom;
+	const bool InRoom = Valid && Flow == EClientFlow::RESOURCE && Config()->m_SvDdzResourceRoom && m_ResourceRoom.InRoom(ClientId);
 	m_ProjectionInput.m_SeatCount = m_Session.SeatCount();
 	m_ProjectionInput.m_ResourceRoomVisible = InRoom;
 	m_ProjectionInput.m_LobbyVisible = Valid && Flow == EClientFlow::LOBBY;
 	m_ProjectionInput.m_SpectatorView = Valid && Flow == EClientFlow::SPECTATOR;
+	// The code room is a view of its own, so every other builder starts by
+	// clearing it. A stale challenge pointer here would project another client's
+	// code into a lobby or table snapshot.
+	m_ProjectionInput.m_VerificationVisible = false;
+	m_ProjectionInput.m_pVerification = nullptr;
+	// The watcher list belongs to the spectator view alone; the lobby, the room
+	// and the table clear it so a stale watcher can never be projected there.
+	ClearSpectatorVisuals();
+	if(Valid)
+	{
+		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			m_aSpectatorRouteId[ClientId][Index] = -1;
+			m_aSpectatorRouteSource[ClientId][Index] = -1;
+		}
+	}
 	if(InRoom)
 	{
 		// The list is timed by the server clock, not by the session clock: a client
@@ -1776,6 +2231,9 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	m_ProjectionInput.m_SelectedCount = 0;
 	m_ProjectionInput.m_ViewerActs = false;
 	m_ProjectionInput.m_SeatTogglesEnabled = false;
+	m_ProjectionInput.m_pBottomCards = nullptr;
+	m_ProjectionInput.m_LandlordAssignedTick = -1;
+	m_ProjectionInput.m_TableLeaveEnabled = false;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_ProjectionInput.m_aFreezeStart[Seat] = 0;
@@ -1793,12 +2251,19 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 
 	if(InRoom)
 	{
-		// LOAD is the only action of the room, and it exists only before the list
-		// has started: a second press can neither restart nor skip the reveal.
-		if(m_ResourceRoom.Phase(ClientId) == doudizhu::EResourcePhase::PENDING)
+		// The room's single action depends on its phase: LOAD starts the reveal,
+		// and once the list has settled JOIN is the confirmation that enters the
+		// lobby. During the reveal there is deliberately nothing to press.
+		const doudizhu::EResourcePhase Phase = m_ResourceRoom.Phase(ClientId);
+		if(Phase == doudizhu::EResourcePhase::PENDING)
 		{
 			m_ProjectionInput.m_aButtons[BUTTON_SLOT_1] = true;
 			m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_1] = "Load";
+		}
+		else if(Phase == doudizhu::EResourcePhase::READY)
+		{
+			m_ProjectionInput.m_aButtons[BUTTON_SLOT_1] = true;
+			m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_1] = "Verify";
 		}
 		return;
 	}
@@ -1832,6 +2297,142 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	}
 }
 
+void CGameControllerDouDizhu::UpdateVerificationProjectionInput(int ClientId)
+{
+	// Start from the lobby input so every shared field is cleared the usual way
+	// (resource reveal, watcher row, seat bound values, buttons), then replace the
+	// view with the one the code room uses. That keeps a stale table or lobby
+	// object from surviving in a verification snapshot.
+	UpdateLobbyProjectionInput(-1, ClientId);
+	m_ProjectionInput.m_ResourceRoomVisible = false;
+	m_ProjectionInput.m_LobbyVisible = false;
+	m_ProjectionInput.m_SpectatorView = false;
+	m_ProjectionInput.m_VerificationVisible = true;
+	m_ProjectionInput.m_pVerification = ClientId >= 0 && ClientId < MAX_CLIENTS ? &m_VerificationRoom.Challenge(ClientId) : nullptr;
+	for(int Button = 0; Button < NUM_BUTTON_SLOTS; Button++)
+	{
+		m_ProjectionInput.m_aButtons[Button] = false;
+		m_ProjectionInput.m_apButtonNames[Button] = nullptr;
+	}
+	m_ProjectionInput.m_aButtons[BUTTON_SLOT_1] = true;
+	m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_1] = "Confirm";
+}
+
+// Fills the projection input for a spectator: the public table, every seat as a
+// card back fan, the public play of the current round and the LEAVE button.
+void CGameControllerDouDizhu::ClearSpectatorVisuals()
+{
+	// Every view starts from an empty list. A client that leaves the spectator
+	// view, joins a seat or enters the resource room must not keep the watchers of
+	// the previous frame in the shared input struct.
+	m_ProjectionInput.m_SpectatorCount = 0;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		m_ProjectionInput.m_aSpectators[Index] = doudizhu::CSpectatorVisual{};
+}
+
+void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
+{
+	ClearSpectatorVisuals();
+	// The list is the same for every viewer: real client ids in ascending order,
+	// the lowest five of them. Ordering by the viewer would make two watchers
+	// disagree about who occupies which side position, and a watcher that is
+	// itself sixth would see a different set from a watcher who is first.
+	int aWatchers[MAX_CLIENTS];
+	int aWatcherSource[CVisualId::SPECTATORS_SHOWN];
+	int WatcherCount = 0;
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		if(GameServer()->m_apPlayers[Client] == nullptr)
+			continue;
+		if(m_aFlow[Client] != EClientFlow::SPECTATOR)
+			continue;
+		aWatchers[WatcherCount++] = Client;
+	}
+	m_ProjectionInput.m_SpectatorCount = WatcherCount;
+
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		m_aSpectatorRouteId[ViewerClientId][Index] = -1;
+		aWatcherSource[Index] = -1;
+	}
+
+	const int Listed = std::min(WatcherCount, CVisualId::SPECTATORS_SHOWN);
+	for(int Index = 0; Index < Listed; Index++)
+	{
+		const int Client = aWatchers[Index];
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		doudizhu::CSpectatorVisual &Visual = m_ProjectionInput.m_aSpectators[Index];
+		Visual = doudizhu::CSpectatorVisual{};
+		Visual.m_ClientId = Client;
+
+		doudizhu::CVisualIdentity &Identity = Visual.m_Identity;
+		Identity.m_Valid = true;
+		str_copy(Identity.m_aName, Server()->ClientName(Client), sizeof(Identity.m_aName));
+		str_copy(Identity.m_aClan, Server()->ClientClan(Client), sizeof(Identity.m_aClan));
+		Identity.m_Country = Server()->ClientCountry(Client);
+		const CTeeInfo &Tee = pPlayer->TeeInfos();
+		str_copy(Identity.m_aSkin, Tee.m_aSkinName[0] != '\0' ? Tee.m_aSkinName : "default", sizeof(Identity.m_aSkin));
+		Identity.m_UseCustomColor = Tee.m_UseCustomColor ? 1 : 0;
+		Identity.m_ColorBody = Tee.m_ColorBody;
+		Identity.m_ColorFeet = Tee.m_ColorFeet;
+
+		// The pose comes from the raw input the client already sent, which is
+		// cached before the table neutralises it. Only the direction is taken from
+		// the movement key; the aim target keeps its own vector because the eyes of
+		// the projected tee follow it and the client derives it from the same
+		// fields.
+		const CNetObj_PlayerInput &Input = m_aLastInput[Client];
+		const vec2 Target(static_cast<float>(Input.m_TargetX), static_cast<float>(Input.m_TargetY));
+		const float TargetLength = length(Target);
+		if(TargetLength > 0.001f)
+		{
+			Visual.m_TargetX = Target.x / TargetLength;
+			Visual.m_TargetY = Target.y / TargetLength;
+		}
+		// Which seat the watcher is watching is decided once, from its own cursor.
+		// Every viewer then rebuilds the direction from its own geometry, so the
+		// same watcher reads as facing the same seat on all four screens.
+		Visual.m_LookSeat = doudizhu::ResolveSpectatorLookSeat(Visual.m_TargetX, Visual.m_TargetY, m_Session.SeatCount());
+		Visual.m_Direction = std::clamp(Input.m_Direction, -1, 1);
+
+		// A jump reads as a short window from the last rising edge, not as a level
+		// of the key. The edge is recorded where the raw input arrives, which is
+		// also the only place that sees a packet the table neutralises afterwards.
+		constexpr int JUMP_WINDOW_TICKS = 12;
+		if(m_aSpectatorJumpTick[Client] > 0 && Server()->Tick() - m_aSpectatorJumpTick[Client] < JUMP_WINDOW_TICKS)
+			Visual.m_Jumped = 3;
+
+		CCharacter *pCharacter = pPlayer->GetCharacter();
+		if(pCharacter != nullptr)
+		{
+			// The eye emote is the one the real character would be snapped with, so
+			// a /emote and a HAPPY/PAIN reaction of a watcher are visible on its
+			// projected tee as well.
+			Visual.m_Emote = pCharacter->DetermineEyeEmote();
+			const int ActiveWeapon = pCharacter->GetActiveWeapon();
+			if(ActiveWeapon >= 0 && ActiveWeapon < NUM_WEAPONS)
+				Visual.m_Weapon = ActiveWeapon;
+			Visual.m_AttackTick = pCharacter->GetAttackTick();
+		}
+		if(Visual.m_Emote == 0)
+			Visual.m_Emote = EMOTE_NORMAL;
+
+		const int Slot = CVisualId::Spectator(Index);
+		m_aSpectatorRouteId[ViewerClientId][Index] = m_aVisualId[Slot];
+		aWatcherSource[Index] = Client;
+	}
+
+	// Store the source of every listed position so the emoticon route can answer
+	// which id this receiver renders the speaker as. The overflow position is not
+	// a source: the indicator must never inherit the identity of a hidden watcher.
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		m_aSpectatorRouteSource[ViewerClientId][Index] = aWatcherSource[Index];
+	// The mapping is only usable for a message once this receiver has really been
+	// sent a snapshot that carries it, so the tick of the build is what the route
+	// checks before it trusts a cached id.
+	m_aSpectatorRouteTick[ViewerClientId] = Server()->Tick();
+}
+
 // Fills the projection input for a spectator: the public table, every seat as a
 // card back fan, the public play of the current round and the LEAVE button.
 void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
@@ -1852,6 +2453,12 @@ void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 	m_ProjectionInput.m_LastPlayTick = m_Session.LastPlayTick();
 	m_ProjectionInput.m_SessionTick = m_Session.TickCount();
 	m_ProjectionInput.m_StateStartTick = m_Session.StateStartTick();
+	// The bottom cards are public information once the landlord is known, so the
+	// spectator gets the same list and the same reveal window as a seated
+	// viewer. The projection is what refuses to read them earlier.
+	m_ProjectionInput.m_pBottomCards = &m_Session.BottomCards();
+	m_ProjectionInput.m_LandlordAssignedTick = m_Session.LandlordAssignedTick();
+	m_ProjectionInput.m_TableLeaveEnabled = false;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_ProjectionInput.m_aFreezeStart[Seat] = m_aFreezeStart[Seat];
@@ -1867,6 +2474,11 @@ void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 	}
 	m_ProjectionInput.m_aButtons[BUTTON_SLOT_1] = true;
 	m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_1] = "Leave";
+
+	// The watchers themselves are the last objects of the view. The visual ids are
+	// the ones this viewer's snapshot uses, so both the drawing and the emoticon
+	// route read the same map.
+	UpdateSpectatorVisuals(ClientId);
 }
 
 // Thin dispatch: the lobby, resource and spectator views all press the same
@@ -1876,11 +2488,212 @@ bool CGameControllerDouDizhu::HandleSpectatorInput(int ClientId, CNetObj_PlayerI
 	return HandleLobbyInput(ClientId, pInput);
 }
 
+// Acceptance driver for the code room. It answers the code the room shows with the
+// same three frames a client sends per press, so the two candidate hit tests, the
+// selection toggle, CONFIRM and the submit all run through the real path.
+//
+// The plan is four candidate indices taken from the current challenge, rebuilt
+// only at the start of a fresh press sequence: a challenge the room has already
+// replaced is a new round, and re-reading it mid sequence would aim the remaining
+// frames at cards that are no longer under the cursor. The lowest client id
+// presses the first two candidates in the wrong order once, so the run records a
+// rejected answer and the refreshed challenge before it answers correctly; every
+// other client answers its first challenge directly.
+void CGameControllerDouDizhu::DriveVerificationForTest(int ClientId)
+{
+	constexpr int STEP_COOLDOWN = 8;
+	constexpr int STUCK_TICKS = 400;
+
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	// Anything but an open challenge means the driver has nothing to press. The
+	// pacing is cleared with it, so a client that came back with a fresh
+	// challenge is not held back by a phase of the previous view.
+	if(m_aFlow[ClientId] != EClientFlow::VERIFICATION || !m_VerificationRoom.InRoom(ClientId))
+	{
+		m_aTestVerificationStep[ClientId] = 0;
+		m_aTestLobbyCooldown[ClientId] = 0;
+		return;
+	}
+
+	int &Cooldown = m_aTestLobbyCooldown[ClientId];
+	// The code room has its own phase counter: the VERIFY press that opened this
+	// room leaves the lobby driver's phase midway through its three frames, so
+	// sharing it would fire a candidate click before any plan existed.
+	int &Step = m_aTestVerificationStep[ClientId];
+	if(Cooldown > 0)
+	{
+		Cooldown--;
+		return;
+	}
+
+	const doudizhu::CVerificationChallenge &Challenge = m_VerificationRoom.Challenge(ClientId);
+	const int Round = Challenge.m_Round;
+	int &PickCount = m_aTestVerificationPickCount[ClientId];
+	int &PlannedRound = m_aTestVerificationRound[ClientId];
+	int &AnsweredRound = m_aTestVerificationAnswered[ClientId];
+	// One wrong answer is enough to prove the gate: it is manufactured on the
+	// lowest client id only, so the other clients reach the lobby on their first
+	// challenge and the run stays short.
+	const bool Wrong = ClientId == LowestClientId() && !m_aTestVerificationWrongDone[ClientId];
+
+	if(Step == 0)
+	{
+		// A challenge whose CONFIRM was already sent is left alone until the room
+		// replaces it. This is what makes a rejected answer observable rather than
+		// re-submitted every eight ticks.
+		if(AnsweredRound == Round)
+		{
+			if(Server()->Tick() - m_aTestVerificationLastTick[ClientId] > STUCK_TICKS)
+			{
+				log_info("doudizhu-test", "verification drive stuck; client_id=%d round=%d pick=%d tick=%d", ClientId,
+					Round, PickCount, Server()->Tick());
+				m_aTestVerificationLastTick[ClientId] = Server()->Tick();
+			}
+			Cooldown = STEP_COOLDOWN;
+			return;
+		}
+		// The plan belongs to one challenge. Keeping it across the four clicks is
+		// what lets the sequence accumulate; only a round the room has moved on
+		// from is planned again.
+		if(PlannedRound != Round)
+		{
+			int aPicks[doudizhu::VERIFICATION_CODE_LENGTH] = {};
+			bool Resolved = true;
+			for(int Slot = 0; Slot < doudizhu::VERIFICATION_CODE_LENGTH; Slot++)
+			{
+				aPicks[Slot] = -1;
+				for(int Candidate = 0; Candidate < doudizhu::VERIFICATION_CANDIDATE_COUNT; Candidate++)
+				{
+					if(Challenge.m_aCandidates[Candidate] == Challenge.m_aCode[Slot])
+					{
+						aPicks[Slot] = Candidate;
+						break;
+					}
+				}
+				if(aPicks[Slot] < 0)
+				{
+					Resolved = false;
+					break;
+				}
+			}
+			if(!Resolved)
+			{
+				// The code is drawn from the candidates, so this cannot happen. It
+				// is logged rather than forced, because a plan built from a broken
+				// challenge would press arbitrary cards.
+				log_info("doudizhu-test", "verification drive plan failed; client_id=%d round=%d", ClientId, Round);
+				m_aTestVerificationLastTick[ClientId] = Server()->Tick();
+				Cooldown = STEP_COOLDOWN;
+				return;
+			}
+			if(Wrong)
+			{
+				// The code is free of duplicates, so swapping the first two
+				// positions always names a different sequence while keeping the same
+				// four cards: a wrong answer that is a wrong order, not a wrong set.
+				const int Swap = aPicks[0];
+				aPicks[0] = aPicks[1];
+				aPicks[1] = Swap;
+			}
+			for(int Slot = 0; Slot < doudizhu::VERIFICATION_CODE_LENGTH; Slot++)
+				m_aTestVerificationPicks[ClientId][Slot] = aPicks[Slot];
+			PickCount = 0;
+			PlannedRound = Round;
+		}
+		m_aTestVerificationLastTick[ClientId] = Server()->Tick();
+	}
+	float TargetX = 0.0f, TargetY = 0.0f;
+	int Candidate = -1;
+	if(PickCount < doudizhu::VERIFICATION_CODE_LENGTH)
+	{
+		Candidate = m_aTestVerificationPicks[ClientId][PickCount];
+		// The resting offset is the right target for all three frames: the fire
+		// frame happens before the card is selected, and the release frame does
+		// not toggle anything, so the lift never moves the point being pressed.
+		CLayout::VerificationCandidateOffset(Candidate, false, &TargetX, &TargetY);
+	}
+	else
+	{
+		// CONFIRM is view dependent, so the projection input is refreshed for this
+		// viewer before the position is asked for. Building it is also what a
+		// snapshot would do, so the click lands where the button is drawn.
+		UpdateVisualIds(ClientId);
+		UpdateVerificationProjectionInput(ClientId);
+		ButtonPosition(m_ProjectionInput, 1, &TargetX, &TargetY);
+	}
+
+	// Same correction as the lobby driver: the packet carries a target relative
+	// to the local character, and the server rebuilds the world point as
+	// `character position + target`. In this room the character is pinned to the
+	// region origin, so the term is zero, but it is written the same way so the
+	// two drivers cannot diverge.
+	vec2 CharacterOffset(0.0f, 0.0f);
+	if(CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId])
+	{
+		if(const CCharacter *pCharacter = pPlayer->GetCharacter())
+			CharacterOffset = pCharacter->Core()->m_Pos - ClientOrigin(ClientId);
+	}
+	TargetX -= CharacterOffset.x;
+	TargetY -= CharacterOffset.y;
+
+	CNetObj_PlayerInput Input = {};
+	Input.m_TargetX = round_to_int(TargetX);
+	Input.m_TargetY = round_to_int(TargetY);
+	// The counter has to carry an explicit release, not just "whatever was last
+	// known": SetFlow re-arms the click gate when the code room opens, and the
+	// gate only reopens on a packet whose low bit is clear. Repeating the previous
+	// value kept the gate closed for the whole first card, because the VERIFY press
+	// that opened the room left the counter on an odd value. Clearing the low bit is
+	// a single step (odd -> even), so `CountInput` reads exactly one release and no
+	// press, which is what the gate expects between two clicks.
+	const int PrevFire = m_aLastInput[ClientId].m_Fire;
+	const int ReleasedFire = PrevFire & ~1;
+	Input.m_Fire = Step == 1 ? ReleasedFire + 1 : ReleasedFire;
+	HandleDirectInput(ClientId, &Input);
+
+	// The bookkeeping of a submitted answer belongs to the frame that submitted
+	// it, not to the end of the sequence: CONFIRM is followed by a release frame,
+	// and by the time that frame runs the room may already carry the replacement
+	// challenge of a rejected answer. Recording the round read before the press
+	// keeps the new round unanswered, which is what lets the driver plan it.
+	if(Step == 1 && Candidate < 0)
+	{
+		AnsweredRound = Round;
+		if(Wrong)
+		{
+			// The rejection replaced the challenge. The flag stops this client from
+			// manufacturing a second failure.
+			m_aTestVerificationWrongDone[ClientId] = true;
+			log_info("doudizhu-test", "verification wrong answer sent; client_id=%d round=%d tick=%d", ClientId, Round,
+				Server()->Tick());
+		}
+	}
+
+	log_info("doudizhu-test", "verification drive; client_id=%d round=%d step=%d action=%s index=%d plan_wrong=%d",
+		ClientId, Round, Step, Candidate >= 0 ? "candidate" : "confirm", Candidate, Wrong ? 1 : 0);
+	Step++;
+	if(Step >= 3)
+	{
+		Step = 0;
+		if(PickCount < doudizhu::VERIFICATION_CODE_LENGTH)
+			PickCount++;
+		// The answer changed the view, so the next dump is worth having.
+		m_aTestProjectionLastTick[ClientId + 1] = -1000;
+		m_aTestVerificationLastTick[ClientId] = Server()->Tick();
+	}
+	Cooldown = STEP_COOLDOWN;
+}
+
 // Acceptance driver for the views outside the table. It finds the one button the
 // current view offers and presses it with the same three frames a client would
-// send, so LOAD, JOIN, SPECTATE and LEAVE all go through the real hit test and
-// dispatch. The cooldown is separate from the in-table driver because this one
-// runs while no seat is held.
+// send, so LOAD, VERIFY, JOIN, SPECTATE and LEAVE all go through the real hit test
+// and dispatch. The code room is a sequence of clicks rather than a single button,
+// so it hands over to DriveVerificationForTest and never selects a button here.
+// The cooldown is separate from the in-table driver because this one runs while no
+// seat is held.
 void CGameControllerDouDizhu::DriveLobbyEntryForTest(int ClientId)
 {
 	constexpr int STEP_COOLDOWN = 8;
@@ -1892,6 +2705,28 @@ void CGameControllerDouDizhu::DriveLobbyEntryForTest(int ClientId)
 	if(IsSeatedClient(ClientId))
 	{
 		m_aTestLobbyStep[ClientId] = 0;
+		return;
+	}
+	// The one shot handoff was already performed for this client, so it must not
+	// walk back into the lobby flow and take a seat again: the seat it left is now
+	// driven by the server and the run needs it to stay that way.
+	if(m_aTestHandoffDone[ClientId])
+		return;
+	// The code room has its own sequence: four cards in the order the code names
+	// them, then CONFIRM. Its own driver owns the pacing of that view.
+	if(m_aFlow[ClientId] == EClientFlow::VERIFICATION)
+	{
+		DriveVerificationForTest(ClientId);
+		return;
+	}
+	// A client that has just arrived in the lobby is left alone for a while: the
+	// acceptance run needs a window in which the real client can walk around the
+	// room before the synthetic press takes the seat. The window belongs to the
+	// view, so a flow change restarts it (see SetFlow), and it is counted here
+	// rather than in the cooldown so a frozen press phase cannot stretch it.
+	if(m_aFlow[ClientId] == EClientFlow::LOBBY && m_aTestLobbySeen[ClientId] < LOBBY_ENTRY_WAIT_TICKS)
+	{
+		m_aTestLobbySeen[ClientId]++;
 		return;
 	}
 	// Each client keeps its own press phase. A shared pair meant the client that
@@ -1918,14 +2753,43 @@ void CGameControllerDouDizhu::DriveLobbyEntryForTest(int ClientId)
 	// button that is not offered is skipped rather than forced.
 	const char *pWanted = nullptr;
 	if(Flow == EClientFlow::RESOURCE)
-		pWanted = "Load";
+	{
+		// The room has three steps, and the driver takes them in order: LOAD
+		// starts the reveal, VERIFY opens the card code room, and the JOIN that
+		// follows only exists once the code was answered.
+		const doudizhu::EResourcePhase Phase = m_ResourceRoom.Phase(ClientId);
+		if(Phase == doudizhu::EResourcePhase::PENDING)
+			pWanted = "Load";
+		else if(Phase == doudizhu::EResourcePhase::READY)
+			pWanted = "Verify";
+	}
 	else if(Flow == EClientFlow::LOBBY)
-		pWanted = CanJoinTable() ? "Join" : "Spectate";
+	{
+		// The driver plays exactly one seat: the lowest client id that is still
+		// connected. Every other client this switch drives is a probe, and a probe
+		// is only useful in the spectator view, so it asks for SPECTATE rather
+		// than competing for the single seat the player is meant to hold. Deciding
+		// by client id instead of by seat occupancy keeps the two clients from
+		// racing for the seat in the same tick. This is a boundary of the
+		// acceptance driver, not of the game: a real second client picks JOIN
+		// whenever a seat is free.
+		const bool IsPlayer = ClientId == LowestClientId();
+		pWanted = IsPlayer && CanJoinTable() ? "Join" : "Spectate";
+	}
 	else
+	{
+		// A probe stays in the spectator view. Pressing LEAVE would return it to
+		// the lobby and immediately re-enter, and a view that is left and
+		// re-entered says nothing new about the private information boundary the
+		// probe exists to check. The player's own client never reaches this
+		// branch: it holds a seat or is in the lobby.
+		if(ClientId != LowestClientId())
+			return;
 		pWanted = "Leave";
+	}
 
 	int ButtonSlot = -1;
-	for(int Slot = 0; Slot < NUM_BUTTON_SLOTS; Slot++)
+	for(int Slot = 0; pWanted != nullptr && Slot < NUM_BUTTON_SLOTS; Slot++)
 	{
 		if(!m_ProjectionInput.m_aButtons[Slot] || m_ProjectionInput.m_apButtonNames[Slot] == nullptr)
 			continue;
@@ -1942,12 +2806,40 @@ void CGameControllerDouDizhu::DriveLobbyEntryForTest(int ClientId)
 	}
 
 	float TargetX = 0.0f, TargetY = 0.0f;
-	CLayout::ButtonOffset(ButtonSlot, &TargetX, &TargetY);
+	// The mapping is view dependent: the spectator LEAVE sits in the lower right
+	// corner instead of the central button row, and the driver has to press the
+	// point the projection would draw.
+	ButtonPosition(m_ProjectionInput, ButtonSlot, &TargetX, &TargetY);
+
+	// The button position is expressed in the viewer relative frame of the
+	// projection. The packet field is not: the client aims from its own tee, and
+	// the server rebuilds the world point as `character position + target`
+	// (ViewerRelativeTarget). In the two walkable rooms the tee is not on the
+	// region origin any more, so the raw offset has to be taken out here or the
+	// press lands as far away from the button as the player walked. In the fixed
+	// views the tee is pinned to the origin and the term is zero, which is why
+	// the correction is written without a branch on the flow.
+	vec2 CharacterOffset(0.0f, 0.0f);
+	if(CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId])
+	{
+		if(const CCharacter *pCharacter = pPlayer->GetCharacter())
+			CharacterOffset = pCharacter->Core()->m_Pos - ClientOrigin(ClientId);
+	}
+	TargetX -= CharacterOffset.x;
+	TargetY -= CharacterOffset.y;
 
 	CNetObj_PlayerInput Input = {};
 	Input.m_TargetX = round_to_int(TargetX);
 	Input.m_TargetY = round_to_int(TargetY);
-	Input.m_Fire = Step == 1 ? 1 : 0;
+	// The counter has to move like the client's does: advance by one to the next
+	// odd value for the press, and leave it untouched for the release. Writing a
+	// constant made the counter jump backwards when the real client's own packet
+	// landed in between, and `CountInput` reads such a jump as a burst of presses
+	// (1 -> 0 walks through seven odd values). Basing every frame on the last
+	// known value keeps the transition a single edge whatever arrived meanwhile.
+	const int PrevFire = m_aLastInput[ClientId].m_Fire;
+	const int PressFire = (PrevFire & 1) != 0 ? PrevFire + 2 : PrevFire + 1;
+	Input.m_Fire = Step == 1 ? PressFire : PrevFire;
 	HandleDirectInput(ClientId, &Input);
 
 	log_info("doudizhu-test", "lobby input step=%d client_id=%d flow=%d action=%s button=%d",
@@ -1968,6 +2860,34 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
 	const EClientFlow Flow = m_aFlow[ClientId];
+	if(Flow == EClientFlow::VERIFICATION)
+	{
+		// The code room has exactly two kinds of target: CONFIRM and the eight
+		// candidates. The button is tested first because it is the smaller object,
+		// and the lobby/spectator branches below must not run here: JOIN,
+		// SPECTATE and the AI switch do not exist in this view.
+		UpdateVerificationProjectionInput(ClientId);
+		const int Button = HitTestButton(m_ProjectionInput, ViewerRelativeTarget.x, ViewerRelativeTarget.y);
+		if(Config()->m_SvDdzTestInput)
+			log_info("doudizhu-test", "verification press; client_id=%d target=%.1f,%.1f button=%d", ClientId,
+				ViewerRelativeTarget.x, ViewerRelativeTarget.y, Button);
+		if(Button >= 0)
+		{
+			if(m_ProjectionInput.m_apButtonNames[Button] != nullptr &&
+				str_comp(m_ProjectionInput.m_apButtonNames[Button], "Confirm") == 0)
+				SubmitVerification(ClientId);
+			return true;
+		}
+		const int Candidate = HitTestVerificationCandidate(m_ProjectionInput, ViewerRelativeTarget.x, ViewerRelativeTarget.y);
+		if(Candidate < 0)
+			return false;
+		const bool Changed = m_VerificationRoom.Toggle(ClientId, Candidate);
+		if(Config()->m_SvDdzTestInput)
+			log_info("doudizhu-test", "verification select; client_id=%d candidate=%d changed=%d selected=%d", ClientId,
+				Candidate, Changed ? 1 : 0, m_VerificationRoom.Challenge(ClientId).m_SelectionCount);
+		return Changed;
+	}
+
 	if(Flow == EClientFlow::SPECTATOR)
 		UpdateSpectatorProjectionInput(ClientId);
 	else
@@ -1976,6 +2896,9 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	// The AI switch of the thumbnail sits above a seat, away from the button row,
 	// and is checked first so a press near an avatar never also presses a button.
 	const int ToggledSeat = HitTestLobbyToggle(m_ProjectionInput, m_Session.SeatCount(), ViewerRelativeTarget.x, ViewerRelativeTarget.y);
+	if(Config()->m_SvDdzTestInput)
+		log_info("doudizhu-test", "room press; client_id=%d flow=%d target=%.1f,%.1f toggle=%d", ClientId,
+			static_cast<int>(Flow), ViewerRelativeTarget.x, ViewerRelativeTarget.y, ToggledSeat);
 	if(ToggledSeat >= 0)
 	{
 		ToggleSeatBot(-1, ToggledSeat);
@@ -1983,6 +2906,9 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	}
 
 	const int Button = HitTestButton(m_ProjectionInput, ViewerRelativeTarget.x, ViewerRelativeTarget.y);
+	if(Config()->m_SvDdzTestInput)
+		log_info("doudizhu-test", "room press button=%d label=%s", Button,
+			Button >= 0 && m_ProjectionInput.m_apButtonNames[Button] != nullptr ? m_ProjectionInput.m_apButtonNames[Button] : "none");
 	if(Button < 0)
 		return false;
 	const char *pLabel = m_ProjectionInput.m_apButtonNames[Button];
@@ -1990,8 +2916,21 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 		return false;
 	if(str_comp(pLabel, "Load") == 0)
 		StartResourceLoading(ClientId);
+	else if(str_comp(pLabel, "Verify") == 0)
+		StartVerification(ClientId);
 	else if(str_comp(pLabel, "Join") == 0)
-		TryJoinTable(ClientId);
+	{
+		// JOIN means two different things depending on the view: it confirms the
+		// resource room, and only the lobby's own JOIN takes a seat. Keeping them
+		// apart is what keeps the code room from seating a player who never saw
+		// the lobby table.
+		log_info("doudizhu", "room button; client_id=%d flow=%d button=%s state=%s", ClientId, static_cast<int>(Flow),
+			pLabel, SessionStateName(m_Session.State()));
+		if(Flow == EClientFlow::RESOURCE)
+			ConfirmLobbyEntry(ClientId);
+		else
+			TryJoinTable(ClientId);
+	}
 	else if(str_comp(pLabel, "Spectate") == 0)
 		EnterSpectator(ClientId);
 	else if(str_comp(pLabel, "Leave") == 0)
@@ -2007,10 +2946,10 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	return true;
 }
 
-// The lobby, the resource room and the spectator view have no selectable cards,
-// so the raw input is only a cursor and a fire edge. Jump and movement are
-// dropped on purpose: a client that has not taken a seat must not be able to
-// ready itself, select a card or walk.
+// The resource room and the lobby have no selectable cards and no weapons, but
+// they are places a player walks in: only the action fields are dropped there,
+// so DDNet's own physics moves the tee. The spectator view is a fixed
+// composition, so it loses movement and jump as well.
 bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput *pInput)
 {
 	if(pInput == nullptr)
@@ -2022,17 +2961,52 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 	if(IsSeatedClient(ClientId))
 		return false;
 
+	const bool Walking = FlowAllowsMovement(m_aFlow[ClientId]);
 	if(HasUiFocus(pInput->m_PlayerFlags))
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
+		m_aInputClickGate[ClientId].Observe(*pInput);
+		m_aInputHoldGate[ClientId].Observe(*pInput);
+		// A jump that starts while the interface has focus is not a table action,
+		// but it is still a visible move of the watcher behind the interface.
+		if((m_aLastInput[ClientId].m_Jump & 1) == 0 && (pInput->m_Jump & 1) != 0)
+			m_aSpectatorJumpTick[ClientId] = Server()->Tick();
+		// A menu or the chat must not walk the tee either: the keys belong to the
+		// interface while it has focus.
 		ClearMovementInput(pInput);
 		m_aLastInput[ClientId] = *pInput;
 		return true;
 	}
 
 	const CNetObj_PlayerInput Previous = m_aLastInput[ClientId];
-	const bool FirePressed = CountInput(Previous.m_Fire, pInput->m_Fire).m_Presses > 0;
+	// Movement changes are rare, so only a change is logged. This is the packet
+	// before any filtering, which is what tells a read of the log whether a key
+	// reached the server at all, separately from whether the tee then moved.
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0' &&
+		(Previous.m_Direction != pInput->m_Direction || (Previous.m_Jump & 1) != (pInput->m_Jump & 1)))
+	{
+		log_info("doudizhu-test", "room input; client_id=%d flow=%d direction=%d jump=%d flags=%d walking=%d",
+			ClientId, static_cast<int>(m_aFlow[ClientId]), pInput->m_Direction, pInput->m_Jump & 1,
+			pInput->m_PlayerFlags, Walking ? 1 : 0);
+	}
+	// A held button that crosses a view change completes the old gesture instead of
+	// pressing whatever sits under the cursor in the new view. Observe() records a
+	// release, Pressed() drops everything until that release has arrived.
+	m_aInputClickGate[ClientId].Observe(*pInput);
+	m_aInputHoldGate[ClientId].Observe(*pInput);
+	const bool FirePressed = m_aInputClickGate[ClientId].Pressed(Previous, *pInput);
+	// The spectator projection copies the pose of a watcher, so the jump edge has
+	// to be recorded here: the raw packet is the only frame that still carries it
+	// before the table neutralises movement.
+	if((Previous.m_Jump & 1) == 0 && (pInput->m_Jump & 1) != 0)
+		m_aSpectatorJumpTick[ClientId] = Server()->Tick();
+	// Only the frames that carry a press or a held button are logged: the client
+	// also sends a released packet every tick, and those would bury the evidence.
+	if(Config()->m_SvDdzTestInput && (FirePressed || pInput->m_Fire != 0))
+		log_info("doudizhu-test", "lobby fire; client_id=%d pressed=%d prev_fire=%d cur_fire=%d prev_target=%d,%d cur_target=%d,%d",
+			ClientId, FirePressed ? 1 : 0, Previous.m_Fire, pInput->m_Fire, Previous.m_TargetX, Previous.m_TargetY,
+			pInput->m_TargetX, pInput->m_TargetY);
 	// Cache the raw input before it is neutralised: the cursor position is read
 	// from here, because the player object does not expose its last raw input.
 	m_aLastInput[ClientId] = *pInput;
@@ -2045,7 +3019,10 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
-	ClearMovementInput(pInput);
+	if(Walking)
+		ClearRoomMovementInput(pInput);
+	else
+		ClearMovementInput(pInput);
 	return true;
 }
 
@@ -2197,6 +3174,75 @@ bool CGameControllerDouDizhu::RouteChat(int ChatterClientId, int Team, const cha
 	// The sender's own echo always uses its real id: its own snapshot is not
 	// suppressed, so the client has the matching client info.
 	Server()->SendPackMsg(&Message, MSGFLAG_VITAL | MSGFLAG_NORECORD, ChatterClientId);
+	return true;
+}
+
+// Emoticons of a watcher. The stock message names one client id, so a receiver
+// that renders the speaker as a projected spectator avatar needs the bubble under
+// the id that avatar was snapped with. The route only handles the watchers that
+// are really listed for this receiver: a speaker beyond the fifth position has no
+// avatar of its own, and borrowing the overflow indicator would put one person's
+// bubble over a label that stands for nobody.
+bool CGameControllerDouDizhu::RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId)
+{
+	if(ChatterClientId < 0 || ChatterClientId >= MAX_CLIENTS)
+		return false;
+	if(TargetClientId < 0 || TargetClientId >= MAX_CLIENTS)
+		return false;
+	if(GameServer()->m_apPlayers[TargetClientId] == nullptr)
+		return false;
+	// Only a watcher is projected as a spectator avatar. A seated player, a lobby
+	// visitor and a client in the resource room are still rendered through the
+	// stock player path, so their bubble already names the right id.
+	if(m_aFlow[ChatterClientId] != EClientFlow::SPECTATOR)
+		return false;
+
+	// The speaker's own echo keeps its real id: its own snapshot is not suppressed,
+	// so the client already has the matching client info and the bubble belongs on
+	// the real tee.
+	if(TargetClientId == ChatterClientId)
+		return false;
+
+	// Only a receiver that is itself watching the table has a spectator projection
+	// to attach the bubble to.
+	if(m_aFlow[TargetClientId] != EClientFlow::SPECTATOR)
+		return false;
+	// The cache is the mapping of the last spectator snapshot this receiver was
+	// sent, which is exactly the frame the client has on screen. An emoticon
+	// arrives in a later network packet than the snapshot that built it, so
+	// requiring the same server tick would drop every real message. A negative
+	// tick means no spectator snapshot has been built for the receiver at all, and
+	// then there is no id to name.
+	if(m_aSpectatorRouteTick[TargetClientId] < 0)
+		return true;
+
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		if(m_aSpectatorRouteSource[TargetClientId][Index] != ChatterClientId)
+			continue;
+		const int Id = m_aSpectatorRouteId[TargetClientId][Index];
+		if(Id >= 0)
+		{
+			// The id stands for the speaker in this receiver's snapshot, so the
+			// bubble is drawn over the projected avatar.
+			GameServer()->SendEmoticon(Id, Emoticon, TargetClientId);
+			if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+			{
+				log_info("doudizhu-test", "emoticon routed; sender=%d receiver=%d visual_id=%d tick=%d",
+					ChatterClientId, TargetClientId, Id, Server()->Tick());
+				// Force the next snapshot of this receiver to be dumped, so the
+				// CSV holds the id the bubble was routed to.
+				m_aTestProjectionLastTick[TargetClientId + 1] = -1000;
+			}
+			return true;
+		}
+	}
+	// Watching, but not among the five listed positions of this receiver. There is
+	// no avatar to attach a bubble to, and the overflow indicator stands for
+	// nobody, so the message is dropped for this receiver instead of borrowing it.
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+		log_info("doudizhu-test", "emoticon hidden; sender=%d receiver=%d reason=overflow tick=%d",
+			ChatterClientId, TargetClientId, Server()->Tick());
 	return true;
 }
 
@@ -2386,7 +3432,7 @@ vec2 CGameControllerDouDizhu::ViewerRelativeTarget(int ClientId) const
 	// result has to be a vector relative to that anchor, not an absolute world
 	// position. `ConvertTargetToWorld` adds the position it is given, so passing
 	// the region origin would fold the region offset into the result: in the
-	// resource room that is x=-4096, which the MAX_AIM_DISTANCE clamp then
+	// resource room that is x=1536, which the MAX_AIM_DISTANCE clamp then
 	// collapses to a direction that has nothing to do with where the cursor is,
 	// and every button in that room becomes unclickable. Passing the zero vector
 	// keeps the camera transform (zoom, deadzone, follow factor) and drops the
@@ -2394,7 +3440,17 @@ vec2 CGameControllerDouDizhu::ViewerRelativeTarget(int ClientId) const
 	// Note that CPlayer::CCameraInfo is a public member but its last input is
 	// not, so the controller keeps its own copy of the raw input.
 	const CNetObj_PlayerInput &Input = m_aLastInput[ClientId];
-	vec2 Target = pPlayer->m_CameraInfo.ConvertTargetToWorld(vec2(0.0f, 0.0f), vec2(Input.m_TargetX, Input.m_TargetY));
+	// The camera is centred on the predicted local character, so the world point
+	// under the cursor is the character position plus the camera transform of the
+	// raw target. Subtracting the region origin turns that into the frame
+	// CLayout is written in. In the fixed views the character stands on the
+	// origin and the extra term is zero; in the resource room and the lobby the
+	// player can walk, and without this term every button would drift away from
+	// the cursor by exactly the distance walked.
+	vec2 CharacterOffset(0.0f, 0.0f);
+	if(const CCharacter *pCharacter = pPlayer->GetCharacter())
+		CharacterOffset = pCharacter->Core()->m_Pos - ClientOrigin(ClientId);
+	vec2 Target = CharacterOffset + pPlayer->m_CameraInfo.ConvertTargetToWorld(vec2(0.0f, 0.0f), vec2(Input.m_TargetX, Input.m_TargetY));
 	const float Length = length(Target);
 	if(Length > MAX_AIM_DISTANCE)
 		Target = normalize_pre_length(Target, Length) * MAX_AIM_DISTANCE;
@@ -2460,6 +3516,7 @@ doudizhu::ERegion CGameControllerDouDizhu::RegionForClient(int ClientId) const
 	switch(m_aFlow[ClientId])
 	{
 	case EClientFlow::RESOURCE: return doudizhu::ERegion::RESOURCE;
+	case EClientFlow::VERIFICATION: return doudizhu::ERegion::VERIFICATION;
 	case EClientFlow::LOBBY: return doudizhu::ERegion::LOBBY;
 	case EClientFlow::SPECTATOR:
 	case EClientFlow::SEATED:
@@ -2486,7 +3543,14 @@ EClientFlow CGameControllerDouDizhu::FlowForClient(int ClientId) const
 		return EClientFlow::LOBBY;
 	if(IsSeatedClient(ClientId))
 		return EClientFlow::SEATED;
-	if(g_Config.m_SvDdzResourceRoom && !m_ResourceRoom.IsReady(ClientId))
+	// Answering the code is its own flow and has to be decided before the room
+	// check below: a verifying client has not entered the lobby yet, so the
+	// resource branch would otherwise claim it back every tick and the code room
+	// would be unreachable. The room reports the phase, so this stays a single
+	// source of truth and survives a map reset.
+	if(m_ResourceRoom.IsVerifying(ClientId))
+		return EClientFlow::VERIFICATION;
+	if(g_Config.m_SvDdzResourceRoom && !m_ResourceRoom.HasEnteredLobby(ClientId))
 		return EClientFlow::RESOURCE;
 	if(m_aFlow[ClientId] == EClientFlow::SPECTATOR)
 		return EClientFlow::SPECTATOR;
@@ -2501,6 +3565,16 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 		return;
 	m_aFlow[ClientId] = Flow;
 	m_aRegion[ClientId] = RegionForClient(ClientId);
+	// The lobby entry wait belongs to the view: a client that arrives in the lobby
+	// after loading, or comes back from the table, gets the full window again.
+	m_aTestLobbySeen[ClientId] = 0;
+	// A view change invalidates every gesture that started in the previous one:
+	// the same held button must not press the button that happens to be under the
+	// cursor in the new view.
+	EndDrag(ClientId);
+	m_aFireHeld[ClientId] = false;
+	m_aInputClickGate[ClientId].RequireRelease();
+	m_aInputHoldGate[ClientId].RequireRelease();
 	log_info("doudizhu", "flow change; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(Flow),
 		doudizhu::RegionName(m_aRegion[ClientId]));
 }
@@ -2556,6 +3630,16 @@ void CGameControllerDouDizhu::RefreshSeatIdentity(int Seat)
 	if(Seat < 0 || Seat >= MAX_SEATS)
 		return;
 	doudizhu::CVisualIdentity Identity;
+	// A server driven seat is decided first. `SetBot` clears the client id, and a
+	// handoff keeps `m_aSeatHandoff` even while the old client is still connected,
+	// so checking the client first would keep showing the human who left. The
+	// seat has to read as the AI that actually plays it, in the table as well as
+	// in the lobby thumbnail.
+	if(m_Session.IsBot(Seat) || m_aSeatHandoff[Seat])
+	{
+		m_aSeatIdentity[Seat] = doudizhu::ServerDrivenIdentity(Seat);
+		return;
+	}
 	const int ClientId = m_Session.ClientInSeat(Seat);
 	if(ClientId >= 0 && ClientId < MAX_CLIENTS && GameServer()->m_apPlayers[ClientId] != nullptr)
 	{
@@ -2572,24 +3656,11 @@ void CGameControllerDouDizhu::RefreshSeatIdentity(int Seat)
 		m_aSeatIdentity[Seat] = Identity;
 		return;
 	}
-	// A seat nobody holds still shows who played there, which is what a handoff
-	// needs: the cards stay visible under a stable name until the hand ends.
-	if(m_aSeatIdentity[Seat].m_Valid && (m_aSeatHandoff[Seat] || m_Session.IsBot(Seat)))
-		return;
-	Identity.m_Valid = true;
-	if(m_Session.IsBot(Seat))
-	{
-		char aName[MAX_NAME_LENGTH];
-		str_format(aName, sizeof(aName), "AI %c", 'A' + Seat);
-		str_copy(Identity.m_aName, aName, sizeof(Identity.m_aName));
-		str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
-	}
-	else
-	{
-		// An empty seat reads as a free chair: a neutral skin and no name.
-		Identity.m_Valid = false;
-		str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
-	}
+	// A seat nobody holds and nobody drives reads as a free chair: a neutral skin
+	// and no name. Keeping a former owner's identity here is what made a released
+	// seat look occupied in the lobby.
+	Identity.m_Valid = false;
+	str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
 	m_aSeatIdentity[Seat] = Identity;
 }
 
@@ -2600,7 +3671,9 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 {
 	if(Seat < 0 || Seat >= MAX_SEATS)
 		return;
-	RefreshSeatIdentity(Seat);
+	// The seat is cleared first and the identity is refreshed afterwards: the
+	// refresh reads the seat, so doing it in the other order would write the
+	// identity of a seat that no longer exists back into it.
 	m_Session.ClearSeat(Seat);
 	m_Session.SetBot(Seat, false);
 	m_aSeatIsBot[Seat] = false;
@@ -2608,11 +3681,16 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 	m_aBotChoice[Seat] = -1;
 	m_aLookTargetSeat[Seat] = -1;
 	ClearSelection(Seat);
+	RefreshSeatIdentity(Seat);
 	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
-		m_aLastInput[ClientId] = {};
+		// The raw input is kept as it was: clearing it would turn whatever the
+		// client is still holding into a fresh counter edge. The gate drops that
+		// gesture until one release has been seen, so settlement cannot join.
+		m_aInputClickGate[ClientId].RequireRelease();
+		m_aInputHoldGate[ClientId].RequireRelease();
 		Teams().SetForceCharacterTeam(ClientId, TEAM_FLOCK);
 	}
 	log_info("doudizhu", "seat released; seat=%d client_id=%d", Seat, ClientId);
@@ -2648,6 +3726,13 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 	// rest of the hand. Reaching this point means a hand is running, because a
 	// lobby seat takes the ReleaseSeatToLobby path above.
 	m_aBotLevel[Seat] = ResolveBotLevel(Seat);
+	// The seat now belongs to the server, so its display identity is replaced as
+	// well. The client is still connected at this point, and its name is what the
+	// seat showed until now; refreshing before the bot flag was set would keep
+	// that name on an AI seat.
+	RefreshSeatIdentity(Seat);
+	log_info("doudizhu", "handoff identity; seat=%d name=%s skin=%s", Seat,
+		m_aSeatIdentity[Seat].m_aName, m_aSeatIdentity[Seat].m_aSkin);
 	log_info("doudizhu", "bot handoff; seat=%d client_id=%d level=%s", Seat, ClientId, doudizhu::BotLevelName(m_aBotLevel[Seat]));
 	m_aLookTargetSeat[Seat] = -1;
 	ClearSelection(Seat);
@@ -2659,7 +3744,8 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
-		m_aLastInput[ClientId] = {};
+		m_aInputClickGate[ClientId].RequireRelease();
+		m_aInputHoldGate[ClientId].RequireRelease();
 		Teams().SetForceCharacterTeam(ClientId, TEAM_FLOCK);
 	}
 	log_info("doudizhu", "seat handoff; seat=%d client_id=%d state=%s hand=%d", Seat, ClientId,
@@ -2673,6 +3759,126 @@ void CGameControllerDouDizhu::MoveClientToLobby(int ClientId)
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	SetFlow(ClientId, EClientFlow::LOBBY);
 	PlaceCharacter(ClientId);
+}
+
+// The single exit from a seat. During a hand the cards belong to the running
+// hand, so the seat is handed to the server and the hand continues; in the
+// lobby there is nothing to finish and the seat is released. Both cases return
+// the client to the lobby through MoveClientToLobby, so a click on the table's
+// LEAVE button and the kill key cannot drift apart.
+void CGameControllerDouDizhu::LeaveSeat(int ClientId, int Seat)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(Seat < 0 || Seat >= MAX_SEATS)
+		return;
+	const bool RunningHand = m_Session.State() != ESessionState::LOBBY;
+	HandOffSeat(ClientId, Seat);
+	MoveClientToLobby(ClientId);
+	if(RunningHand)
+		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the seat. The server finishes this hand for you.");
+	else
+		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the seat.");
+	log_info("doudizhu", "seat leave; client_id=%d seat=%d state=%s", ClientId, Seat, SessionStateName(m_Session.State()));
+}
+
+// Confirms the room's JOIN button. It only changes the view: the lobby's own
+// JOIN takes a seat, and the two must not be merged, because the first one
+// exists before the player has seen the lobby table at all.
+void CGameControllerDouDizhu::ConfirmLobbyEntry(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(IsSeatedClient(ClientId))
+		return;
+	// The resource phase already moved the client to VERIFYING when it pressed
+	// VERIFY. Only a client that answered the code may confirm the lobby entry,
+	// so a READY client that never opened the code room is refused here.
+	if(!m_ResourceRoom.ConfirmLobbyEntry(ClientId))
+	{
+		log_info("doudizhu", "lobby entry refused, card code not answered; client_id=%d", ClientId);
+		return;
+	}
+	m_VerificationRoom.Clear(ClientId);
+	MoveClientToLobby(ClientId);
+	GameServer()->SendChatTarget(ClientId, "doudizhu: lobby entered. Click JOIN for a seat, or SPECTATE to watch.");
+	log_info("doudizhu", "lobby entry confirmed; client_id=%d", ClientId);
+}
+
+bool CGameControllerDouDizhu::BeginVerificationChallenge(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return false;
+	// The seed is drawn from the operating system and handed to the room's own
+	// stream. The deal stream of CTableSession is never read or advanced here, so
+	// a client that retries the code cannot influence a hand.
+	uint64_t aSeed[2] = {};
+	secure_random_fill(aSeed, sizeof(aSeed));
+	if(!m_VerificationRoom.Begin(ClientId, aSeed))
+	{
+		log_error("doudizhu", "verification challenge failed; client_id=%d", ClientId);
+		return false;
+	}
+	log_info("doudizhu", "verification challenge; client_id=%d round=%d candidates=%d code=%d", ClientId,
+		m_VerificationRoom.Challenge(ClientId).m_Round, doudizhu::VERIFICATION_CANDIDATE_COUNT, doudizhu::VERIFICATION_CODE_LENGTH);
+	return true;
+}
+
+void CGameControllerDouDizhu::StartVerification(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(IsSeatedClient(ClientId))
+		return;
+	if(Config()->m_SvDdzResourceRoom && m_ResourceRoom.Phase(ClientId) != doudizhu::EResourcePhase::READY)
+		return;
+	// Without the resource room there is nothing to verify: the client went
+	// straight to the lobby on connect and has no VERIFY button.
+	if(!Config()->m_SvDdzResourceRoom)
+		return;
+	// The challenge and the phase are changed together: a client without a code
+	// must never be left in a room that offers CONFIRM but has nothing to compare.
+	if(!BeginVerificationChallenge(ClientId))
+		return;
+	if(!m_ResourceRoom.StartVerification(ClientId))
+	{
+		m_VerificationRoom.Clear(ClientId);
+		return;
+	}
+	SetFlow(ClientId, EClientFlow::VERIFICATION);
+	PlaceCharacter(ClientId);
+	GameServer()->SendChatTarget(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.");
+	log_info("doudizhu", "verification enter; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(m_aFlow[ClientId]),
+		doudizhu::RegionName(m_aRegion[ClientId]));
+}
+
+void CGameControllerDouDizhu::SubmitVerification(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(m_aFlow[ClientId] != EClientFlow::VERIFICATION && !m_ResourceRoom.IsVerifying(ClientId))
+		return;
+	const doudizhu::CVerificationRoom::ESubmitResult Result = m_VerificationRoom.Submit(ClientId);
+	switch(Result)
+	{
+	case doudizhu::CVerificationRoom::ESubmitResult::CORRECT:
+		log_info("doudizhu", "verification accepted; client_id=%d round=%d", ClientId,
+			m_VerificationRoom.Challenge(ClientId).m_Round);
+		GameServer()->SendChatTarget(ClientId, "doudizhu: 验证成功");
+		// Only the accepted answer opens the lobby. ConfirmLobbyEntry also clears
+		// the challenge and moves the character, so this is the one exit.
+		ConfirmLobbyEntry(ClientId);
+		break;
+	case doudizhu::CVerificationRoom::ESubmitResult::WRONG:
+		log_info("doudizhu", "verification rejected; client_id=%d round=%d", ClientId,
+			m_VerificationRoom.Challenge(ClientId).m_Round);
+		GameServer()->SendChatTarget(ClientId, "doudizhu: 验证码错误，已重新洗牌，请重新选择。");
+		break;
+	case doudizhu::CVerificationRoom::ESubmitResult::REJECTED:
+	default:
+		log_info("doudizhu", "verification submit rejected; client_id=%d", ClientId);
+		break;
+	}
 }
 
 void CGameControllerDouDizhu::EnterSpectator(int ClientId)
@@ -2700,6 +3906,52 @@ void CGameControllerDouDizhu::StartResourceLoading(int ClientId)
 		return;
 	GameServer()->SendChatTarget(ClientId, "doudizhu: loading table resources, the list fills up one entry at a time.");
 	log_info("doudizhu", "resource load start; client_id=%d", ClientId);
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+		log_info("doudizhu-test", "resource load start; client_id=%d tick=%d", ClientId, Server()->Tick());
+}
+
+void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(!Config()->m_SvDdzResourceRoom)
+		return;
+	// Only a real connection of the current protocol can be helped. A sixup
+	// client is told at connect time that this table needs the 0.6 client, and a
+	// client without 128 player support is watching rather than loading; neither
+	// should get a skin address it cannot use in the projected flow.
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	if(Server()->IsSixup(ClientId))
+		return;
+	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+		return;
+	if(!m_ResourceRoom.ShouldSendSkinReminder(ClientId, Server()->Tick(), Server()->TickSpeed()))
+		return;
+
+	const char *pUrl = Config()->m_SvDdzSkinDownloadUrl;
+	char aMessage[512];
+	if(pUrl != nullptr && pUrl[0] != '\0')
+	{
+		// The client concatenates the base and the file name directly, so the
+		// address is used exactly as configured, trailing slash included. The
+		// address is never baked into the binary: it is a deployment decision and
+		// the command below is the only place it reaches a client.
+		str_format(aMessage, sizeof(aMessage),
+			"Dou Dizhu skins / 斗地主皮肤: press F1, then enter / 按 F1 后输入:\n"
+			"cl_skin_download_url %s",
+			pUrl);
+	}
+	else
+	{
+		// No format argument here, so this is a plain copy rather than
+		// `str_format`, which asserts when it has nothing to substitute.
+		str_copy(aMessage,
+			"Dou Dizhu skins / 斗地主皮肤: this server did not configure sv_ddz_skin_download_url / 服务器未配置皮肤地址。",
+			sizeof(aMessage));
+	}
+	GameServer()->SendChatTarget(ClientId, aMessage);
+	log_info("doudizhu", "skin reminder; client_id=%d configured=%d tick=%d", ClientId, pUrl != nullptr && pUrl[0] != '\0' ? 1 : 0, Server()->Tick());
 }
 
 // True when the table is still in its lobby and a seat is free, which is exactly
@@ -2911,6 +4163,27 @@ void CGameControllerDouDizhu::UpdateLookTarget(int Seat, const vec2 &ViewerRelat
 	m_aLookTargetSeat[Seat] = (Seat + Offset) % m_Session.SeatCount();
 }
 
+bool CGameControllerDouDizhu::FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput)
+{
+	if(pInput == nullptr)
+		return false;
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return false;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return false;
+
+	const CNetObj_PlayerInput Before = *pInput;
+	// The two branches differ in movement, jump and the player flags. The cursor
+	// (m_TargetX, m_TargetY) is never touched: it is the pointer of every view,
+	// not an action, and the hit tests read it from the controller's own copy.
+	if(FlowAllowsMovement(m_aFlow[ClientId]))
+		NeutralizeRoomInput(pInput);
+	else
+		NeutralizeFixedViewInput(pInput);
+
+	return mem_comp(&Before, pInput, sizeof(Before)) != 0;
+}
+
 bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInput *pInput)
 {
 	if(pInput == nullptr)
@@ -2935,14 +4208,20 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
+		m_aInputClickGate[ClientId].Observe(*pInput);
+		m_aInputHoldGate[ClientId].Observe(*pInput);
 		ClearMovementInput(pInput);
 		m_aLastInput[ClientId] = *pInput;
 		return true;
 	}
 
 	const CNetObj_PlayerInput Previous = m_aLastInput[ClientId];
-	const bool FirePressed = CountInput(Previous.m_Fire, pInput->m_Fire).m_Presses > 0;
-	const bool JumpPressed = CountInput(Previous.m_Jump, pInput->m_Jump).m_Presses > 0;
+	// The gates drop a button that is still held from before a view change; the
+	// first released packet only ends that gesture and never applies an action.
+	m_aInputClickGate[ClientId].Observe(*pInput);
+	m_aInputHoldGate[ClientId].Observe(*pInput);
+	const bool FirePressed = m_aInputClickGate[ClientId].Pressed(Previous, *pInput);
+	const bool JumpPressed = m_aInputHoldGate[ClientId].Pressed(Previous, *pInput);
 	// The client keeps the low bit of m_Fire set while the button is held and
 	// increments the counter every frame, so the low bit is the held state and a
 	// change of the counter is the press edge.
@@ -2957,10 +4236,21 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 
 	if(FirePressed)
 	{
+		// The table's own LEAVE is checked first: it is a full exit from the
+		// seat, so no card, phase button or AI switch may also act on the same
+		// press, and the code below must not keep using a seat that just ended.
+		UpdateProjectionInput(Seat);
+		if(HitTestTableLeave(m_ProjectionInput, ViewerTarget.x, ViewerTarget.y))
+		{
+			LeaveSeat(ClientId, Seat);
+			EndDrag(ClientId);
+			ClearMovementInput(pInput);
+			return true;
+		}
+
 		// The lobby AI switch sits above an empty opponent seat and is a click of
 		// its own: it is checked before the phase buttons and before the hand, so
 		// a press near an opponent never selects a card instead.
-		UpdateProjectionInput(Seat);
 		const int ToggledSeat = HitTestSeatToggle(m_ProjectionInput, Seat, m_Session.SeatCount(), ViewerTarget.x, ViewerTarget.y);
 		if(ToggledSeat >= 0)
 		{
@@ -3009,7 +4299,13 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 	m_aFireHeld[ClientId] = FireDown;
 
 	if(JumpPressed)
-		ApplyInputAction(Seat, true);
+	{
+		// The confirm key is read after the click: leave or a phase transition may
+		// have ended this seat, and applying an action to it then would touch a
+		// seat the client no longer holds.
+		if(IsSeatedClient(ClientId) && m_Session.SeatOfClient(ClientId) == Seat)
+			ApplyInputAction(Seat, true);
+	}
 
 	ClearMovementInput(pInput);
 	return true;
@@ -3049,6 +4345,10 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	else
 		Flow = m_aFlow[SnappingClient];
 	m_ProjectionRegion = doudizhu::ERegion::LOBBY;
+	// The seat identities are refreshed before any input is built: a handoff that
+	// happens in this tick must reach the table and the lobby thumbnail in the same
+	// snapshot, not one snapshot later.
+	UpdateSeatIdentities();
 
 	CProjection Projection;
 	switch(Flow)
@@ -3059,11 +4359,16 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 		m_ProjectionInput.m_ViewerClientId = SnappingClient;
 		Projection = BuildResourceProjection(m_ProjectionInput);
 		break;
+	case EClientFlow::VERIFICATION:
+		m_ProjectionRegion = doudizhu::ERegion::VERIFICATION;
+		UpdateVerificationProjectionInput(SnappingClient);
+		m_ProjectionInput.m_ViewerClientId = SnappingClient;
+		Projection = BuildVerificationProjection(m_ProjectionInput);
+		break;
 	case EClientFlow::LOBBY:
 		m_ProjectionRegion = doudizhu::ERegion::LOBBY;
 		UpdateLobbyProjectionInput(ViewerSeat, SnappingClient);
 		m_ProjectionInput.m_ViewerClientId = SnappingClient;
-		UpdateSeatIdentities();
 		Projection = BuildLobbyProjection(m_ProjectionInput);
 		break;
 	case EClientFlow::SPECTATOR:
@@ -3124,8 +4429,12 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		PlayerInfo.m_Local = 0;
 		PlayerInfo.m_ClientId = Tee.m_Id;
 		// Avatars use the red team so they appear in the player section of the
-		// scoreboard; cards and buttons use blue so they do not.
-		PlayerInfo.m_Team = Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR ? TEAM_RED : TEAM_BLUE;
+		// scoreboard; cards and buttons use blue so they do not. A spectator is a
+		// person of the view but never a seat of the table, so it is listed as a
+		// spectator rather than as a player.
+		const bool IsTablePerson = Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR;
+		const bool IsSpectatorPerson = Tee.m_Role == EVisualRole::SPECTATOR_AVATAR;
+		PlayerInfo.m_Team = IsTablePerson ? TEAM_RED : (IsSpectatorPerson ? TEAM_SPECTATORS : TEAM_BLUE);
 		PlayerInfo.m_Score = Tee.m_Score;
 		PlayerInfo.m_Latency = 0;
 		Server()->SnapNewItem(Tee.m_Id, PlayerInfo);
@@ -3137,8 +4446,11 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Character.m_VelX = 0;
 		Character.m_VelY = 0;
 		Character.m_Angle = round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f);
-		Character.m_Direction = 0;
-		Character.m_Jumped = 0;
+		// Only a spectator carries the pose of the person behind it. Every other
+		// projected tee is a card, a button or a table person and has to stay
+		// neutral, because a moving body or a weapon would cover its own art.
+		Character.m_Direction = IsSpectatorPerson ? Tee.m_Direction : 0;
+		Character.m_Jumped = IsSpectatorPerson ? Tee.m_Jumped : 0;
 		Character.m_HookedPlayer = -1;
 		Character.m_HookState = 0;
 		Character.m_HookTick = 0;
@@ -3151,10 +4463,11 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Character.m_Armor = 0;
 		Character.m_AmmoCount = -1;
 		// A negative weapon makes the client skip the weapon sprite entirely, which
-		// is what keeps a hammer off a card face.
-		Character.m_Weapon = -1;
-		Character.m_Emote = EMOTE_NORMAL;
-		Character.m_AttackTick = 0;
+		// is what keeps a hammer off a card face. Only the spectator avatar may
+		// carry one, and it is the weapon its real character already holds.
+		Character.m_Weapon = IsSpectatorPerson ? Tee.m_Weapon : -1;
+		Character.m_Emote = IsSpectatorPerson ? Tee.m_Emote : EMOTE_NORMAL;
+		Character.m_AttackTick = IsSpectatorPerson ? Tee.m_AttackTick : 0;
 		Server()->SnapNewItem(Tee.m_Id, Character);
 
 		CNetObj_DDNetCharacter DDNetCharacter = {};
@@ -3214,6 +4527,9 @@ void CGameControllerDouDizhu::DumpProjectionForTest(int SnappingClient, const do
 		case EClientFlow::LOBBY:
 			str_format(aName, sizeof(aName), "projection-lobby-client%d", SnappingClient);
 			break;
+		case EClientFlow::VERIFICATION:
+			str_format(aName, sizeof(aName), "projection-verification-client%d", SnappingClient);
+			break;
 		case EClientFlow::SPECTATOR:
 			str_format(aName, sizeof(aName), "projection-spectator-client%d", SnappingClient);
 			break;
@@ -3224,7 +4540,7 @@ void CGameControllerDouDizhu::DumpProjectionForTest(int SnappingClient, const do
 		}
 	}
 
-	WriteProjectionFile(aName, Tick, Projection);
+	WriteProjectionFile(aName, Tick, SnappingClient, Projection);
 
 	// Item 6 has to tell the lifted state apart from the post confirm state, so
 	// every input frame also keeps a numbered snapshot. Only the most recent
@@ -3234,12 +4550,12 @@ void CGameControllerDouDizhu::DumpProjectionForTest(int SnappingClient, const do
 	{
 		char aHistory[96];
 		str_format(aHistory, sizeof(aHistory), "%s-t%d-step%d", aName, Tick, m_TestInputStep);
-		WriteProjectionFile(aHistory, Tick, Projection);
+		WriteProjectionFile(aHistory, Tick, SnappingClient, Projection);
 		m_TestProjectionHistoryCount++;
 	}
 }
 
-void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tick, const doudizhu::CProjection &Projection)
+void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tick, int ViewerClientId, const doudizhu::CProjection &Projection)
 {
 	const int ViewerSeat = Projection.m_ViewerSeat;
 	// Every projected coordinate is viewer relative, so the file carries the
@@ -3261,9 +4577,26 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 	}
 
 	char aBuffer[1024];
-	str_format(aBuffer, sizeof(aBuffer),
-		"tick,role,slot,id,seat,relativeSeat,cardIndex,x,y,targetX,targetY,angle,name,skin,weapon,flags,freezeStart,freezeEnd,jumpedTotal,team,score\n");
+	// A header without substitutions: `str_format` rejects a call with no format
+	// arguments at compile time.
+	str_copy(aBuffer,
+		"tick,role,slot,id,seat,relativeSeat,cardIndex,x,y,targetX,targetY,angle,name,skin,weapon,flags,freezeStart,freezeEnd,jumpedTotal,team,score,direction,jumped,emote,attackTick,verificationRound,selectionCount\n",
+		sizeof(aBuffer));
 	io_write(File, aBuffer, str_length(aBuffer));
+
+	// The code room's own state, copied into every row. A table, lobby or resource
+	// dump carries zeros, so a reader can tell the two apart without guessing
+	// from the roles. The values come from the challenge the viewer is answering,
+	// which is what makes a refreshed round visible in the dump.
+	int VerificationRound = 0;
+	int SelectionCount = 0;
+	if(m_ProjectionRegion == doudizhu::ERegion::VERIFICATION && ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS &&
+		m_VerificationRoom.InRoom(ViewerClientId))
+	{
+		const doudizhu::CVerificationChallenge &Challenge = m_VerificationRoom.Challenge(ViewerClientId);
+		VerificationRound = Challenge.m_Round;
+		SelectionCount = Challenge.m_SelectionCount;
+	}
 
 	for(const CVisualTee &Tee : Projection.m_Tees)
 	{
@@ -3282,28 +4615,31 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			if(LookSeat >= 0)
 				LookDirection(0, RelativeSeat(LookSeat, ViewerSeat, m_Session.SeatCount()), &TargetX, &TargetY);
 			str_format(aBuffer, sizeof(aBuffer),
-				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 				Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
 				round_to_int(Origin.x + Tee.m_X), round_to_int(Origin.y + Tee.m_Y),
 				round_to_int(TargetX * AIM_QUANTIZATION), round_to_int(TargetY * AIM_QUANTIZATION),
 				round_to_int(angle(vec2(TargetX, TargetY)) * 256.0f),
 				Tee.m_aName, Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default", -1,
-				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, TEAM_RED, Tee.m_Score);
+				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, TEAM_RED, Tee.m_Score,
+				0, 0, EMOTE_NORMAL, 0, VerificationRound, SelectionCount);
 			io_write(File, aBuffer, str_length(aBuffer));
 			continue;
 		}
 
+		const bool IsSpectatorPerson = Tee.m_Role == EVisualRole::SPECTATOR_AVATAR;
+		const int Team = IsSpectatorPerson ? TEAM_SPECTATORS :
+			(Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR ? TEAM_RED : TEAM_BLUE);
 		str_format(aBuffer, sizeof(aBuffer),
-			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 			Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
 			round_to_int(Origin.x + Tee.m_X), round_to_int(Origin.y + Tee.m_Y),
 			round_to_int(Tee.m_TargetX * AIM_QUANTIZATION), round_to_int(Tee.m_TargetY * AIM_QUANTIZATION),
 			round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f),
 			RoleShowsName(Tee.m_Role) ? Tee.m_aName : "",
 			Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default",
-			-1, 0, Tee.m_FreezeStart, Tee.m_FreezeEnd, 0,
-			Tee.m_Role == EVisualRole::CHAT_HEAD ? TEAM_SPECTATORS : (Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR ? TEAM_RED : TEAM_BLUE),
-			Tee.m_Score);
+			IsSpectatorPerson ? Tee.m_Weapon : -1, 0, Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
+			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, Tee.m_AttackTick, VerificationRound, SelectionCount);
 		io_write(File, aBuffer, str_length(aBuffer));
 	}
 

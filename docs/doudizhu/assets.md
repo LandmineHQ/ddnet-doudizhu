@@ -1,0 +1,156 @@
+# 地图与材质打包
+
+斗地主需要一副能看清的牌面，而原版 DDNet 的皮肤系统只接受玩家皮肤。这一页说明牌面材质怎么来、地图为什么必须由代码生成，以及构建时如何把两者打成可复现的发布物。
+
+## 一、为什么地图必须生成
+
+牌桌要求所有 tile 填满，角色不能在上面行走。手工维护这样一张地图有三个问题：
+
+- 四个房间的锚点坐标必须与代码里的常量严格一致，手改一次就可能错位。
+- 地图是二进制格式，冲突无法 review，diff 也读不出来。
+- 每次调整房间大小时都要重新导出，容易漏提交。
+
+因此地图只由 `tools/doudizhu/make_map.py` 生成，不手工编辑。CMake 里 `doudizhu_map` 是 custom target 而不是 `add_custom_command(OUTPUT ...)`：前者每次构建都会运行，后者在输出已存在时会被跳过。
+
+```
+game-server   → 依赖 doudizhu_map
+testrunner    → 依赖 doudizhu_map
+doudizhu_assets → 依赖 doudizhu_map
+```
+
+生成器自己会做地图校验（`check_map`），把四个锚点处的 tile 读出来比对，并打印 SHA-256。校验失败会让构建失败，而不是产出一张错位的地图。
+
+当前生成的属性：480×100 tiles、1139 quads、4 个房间，26024 字节，SHA-256 `ebd267bc983c72025a116562d79a6939817f7f7f73feed8333c75513b387c424`。
+
+## 二、牌面材质
+
+79 张 512×256 的 PNG：
+
+| 类别 | 数量 | 说明 |
+| --- | --- | --- |
+| 点数 × 花色 | 52 | `ddz1_<rank><suit>`，rank 为 `3..10,j,q,k,a,2`，suit 为 `s,h,c,d` |
+| 大小王 | 2 | `ddz1_jb`、`ddz1_jr` |
+| 牌背 | 1 | `ddz1_back` |
+| 透明皮肤 | 1 | `ddz1_transparent`，用于承载文字提示 |
+| 空按钮底 | 1 | `ddz1_button` |
+| 按钮图标 | 22 | `ddz1_button_<label>`，label 来自服务端清单 |
+
+这些文件是唯一的规范来源，放在 `data/skins/`。清单本身由 `src/game/server/doudizhu/resources.cpp` 的 `s_apButtonLabels` 决定，脚本从 C++ 源码重新推导期望列表，而不是复制一份常量。
+
+`tools/doudizhu/check_skins.py` 做这件事：读出按钮标签，拼出完整的 79 个名字，与目录里的文件比对。多一张或少一张都报错，不静默过滤。
+
+## 三、确定性打包
+
+`tools/doudizhu/package_assets.py` 把地图与 79 张材质打成一个 ZIP：
+
+- 成员按名字排序，顺序固定。
+- 时间戳固定为 `1980-01-01 00:00:00`。
+- 权限位固定为 `0o100644`，`create_system = 3`。
+- 先写临时文件再 `os.replace`，失败不会留下半个包。
+
+因此同一批输入两次打包得到完全相同的 SHA-256。当前产物 391022 字节、80 个成员（1 张地图 + 79 张材质），SHA-256 `d53e61b4b1c06452e41c9a90c65217492261af9d3edb89ded6e2405cabb6ef6d`。
+
+打包前会逐个校验：
+
+- PNG 签名正确，第一个 chunk 必须是 IHDR 且长度为 13。
+- 画布必须是 512×256。
+- 清单里的每个文件都存在，目录里没有清单之外的文件。
+
+任何一项不满足都直接失败，不会产出"能用但缺牌"的包。
+
+## 四、同时发布为静态站点
+
+`package_assets.py --pages-public-dir docs/public` 会把同一批文件写入文档站的静态目录：
+
+```
+docs/public/skins/ddz1_*.png              79 张，供客户端逐张下载
+docs/public/downloads/doudizhu-assets.zip 完整材质包
+```
+
+清理时只删 `skins/` 下不在清单里的 `ddz1_*.png`，不碰目录中的其他文件。这一步是幂等的，可以反复运行。
+
+这样做的目的是避免再搭一个 Web 服务器：文档站本身就是材质源，客户端按 `cl_skin_download_url` 逐张下载，用户也可以直接下载整包。
+
+`docs/public/skins/` 与 `docs/public/downloads/` 下的副本随仓库提交，不由 Pages 构建阶段单独生成。Pages 因此只需要 `npm ci` 与站点构建就能同时提供文档和材质；克隆仓库后不必先跑 C++ 构建，用任意静态服务器指向 `docs/public/` 即可得到与线上相同的目录结构。CI 的 `docs` 任务仍会调用 `package_assets.py` 重新生成一遍，打包是确定性的，重复生成不改变文件内容。
+
+## 五、官方皮肤镜像
+
+客户端被指向本服务器后，`cl_skin_download_url` 只有一个基址，不会先试这里、失败再回退到 DDNet 官方数据库。玩家的皮肤若只存在于官方库，缺文件时客户端只会画默认 tee。`docs/public/skins/` 因此同时存放官方库的静态镜像，目录结构沿用官方路径，不需要任何重定向：
+
+```
+docs/public/skins/<name>.png     官方 normal 皮肤
+docs/public/skins/uhd/<name>.png 同一张皮肤的 UHD 版本
+```
+
+只镜像目录中 `type` 为 `normal` 的记录。`community` 类型走另一个基址（客户端变量 `cl_skin_community_download_url`，默认关闭，本服务器不下发），客户端不会向本服务器请求这些路径，因此镜像不生成 `docs/public/skins/community/`。
+
+镜像由 `tools/doudizhu/sync_official_skins.py` 生成，数据源是官方站自己的目录 `<https://skins.ddnet.org/skin/skins.json>`。2026-12-12 快照：目录共 2176 条记录，其中 1005 条 `normal`（含 297 条 UHD 变体），镜像产出 1302 个 PNG；1171 条 `community` 记录被跳过。
+
+同步是事务性的：所有新文件先下载并逐张校验（PNG 签名、chunk 链到 IEND、大小上限 20 MiB），全部通过后才落盘。中途任何失败都返回非零并保留上一版镜像，不会发布一个缺牌的目录。重跑时对已有文件发 `If-None-Match` 条件请求，官方返回 304 就不重复下载；上游图片被替换时返回 200 与新字节，脚本据此更新。
+
+`.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 运行一次，也可手动 `workflow_dispatch`。只有检测到变化才提交 `chore: sync DDNet skin mirror`，且只 `git add` 上述两个目录；提交后还有一步断言镜像中只含 `normal` 记录且不存在 `skins/community/`。这次提交会触发普通构建与 Pages 部署，工作流本身不部署。
+
+### 授权
+
+目录中每条被镜像记录的 `creator` 与 `license` 标签被原样写入 `docs/public/mirrors/ddnet-skins/manifest.json` 与该目录下的 `LICENSES.md`。官方库的许可并非统一：实测包含 CC BY、CC BY-SA、CC BY-NC-SA、CC BY-NC-ND、CC0、zlib 与 `unknown`。镜像不改写这些标签，不把 `unknown` 解释为可自由使用，也不代表本仓库对任何皮肤再授权。`source-skins.json` 保留完整的原始目录（含被跳过的 community 记录），便于追溯。
+
+## 六、客户端如何取材质
+
+服务端的 `sv_ddz_skin_download_url` 通过私聊下发给客户端：
+
+```
+cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
+```
+
+客户端把基址与文件名直接拼接，因此结尾的 `/` 必须保留。对应的原始文件地址形如：
+
+```
+https://landminehq.github.io/ddnet-doudizhu/skins/ddz1_back.png
+https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip
+```
+
+这两个地址是部署目标。在本仓库推送并启用 GitHub Pages 之前，它们是未验证的；仓库内的构建只保证生成的静态文件结构正确。
+
+GitHub Pages 的静态文件不需要额外 token，克隆仓库后本地也能用任意静态服务器复现同样的目录结构。
+
+## 七、为什么地址放在配置里
+
+材质地址属于部署决策，不属于代码。写进二进制会导致：
+
+- 换一个托管地址就要重新编译。
+- 分叉仓库必须改源码才能用自己的地址。
+- 无法同时支持公有部署与私有部署。
+
+所以 C++ 里内置值为空字符串，默认值写在 `data/autoexec_server.cfg` 与容器配置中。服务端读取 `Config()->m_SvDdzSkinDownloadUrl`，为空时只告诉客户端"服务器未配置地址"，不会退回某个硬编码域名。
+
+## 八、构建命令
+
+```sh
+# 生成地图
+python tools/doudizhu/make_map.py --out build/data/maps/doudizhu.map
+
+# 打包并同步到文档站
+python tools/doudizhu/package_assets.py \
+  --map build/data/maps/doudizhu.map \
+  --skins-dir data/skins \
+  --output build/data/doudizhu-assets.zip \
+  --pages-public-dir docs/public
+
+# 校验一次构建的三份产物彼此一致
+python tools/doudizhu/check_build_outputs.py \
+  --map build/data/maps/doudizhu.map \
+  --archive build/data/doudizhu-assets.zip
+
+# 刷新官方皮肤镜像（需要网络，约 3000 个文件）
+python tools/doudizhu/sync_official_skins.py
+
+# 只校验现有镜像与清单是否一致，不联网
+python tools/doudizhu/sync_official_skins.py --check-only
+```
+
+`check_build_outputs.py` 会确认包里的地图就是本次构建生成的那一份，而不是源码树里碰巧存在的副本。安装规则与 portable 包都显式用生成的地图覆盖 `data/maps/doudizhu.map`，理由相同。
+
+## 九、相关页面
+
+- 材质在什么位置被画出：[界面、视角与输入](presentation.md)
+- 构建与发布的完整流程：[快速开始](quick-start.md)

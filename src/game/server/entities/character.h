@@ -252,6 +252,10 @@ public:
 
 	// Setters/Getters because i don't want to modify vanilla vars access modifiers
 	int GetLastWeapon() const { return m_LastWeapon; }
+	// Read only view of the attack tick, so the spectator projection can carry the
+	// same attack animation the stock character snapshot would. The value is not
+	// written and no weapon is fired for a projected tee.
+	int GetAttackTick() const { return m_AttackTick; }
 	void SetLastWeapon(int LastWeap) { m_LastWeapon = LastWeap; }
 	int GetActiveWeapon() const { return m_Core.m_ActiveWeapon; }
 	void SetActiveWeapon(int ActiveWeap) { m_Core.m_ActiveWeapon = ActiveWeap; }

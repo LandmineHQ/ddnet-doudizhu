@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the three-region (M2) Dou Dizhu acceptance items against the server dump.
+"""Check the four-region (M2) Dou Dizhu acceptance items against the server dump.
 
 The acceptance desktop cannot read client pixels: `CGraphics_Threaded::ScreenshotDirect`
 returns at the `WindowActive()` gate (src/engine/client/graphics_threaded.cpp:706).
@@ -7,11 +7,18 @@ What remains verifiable is the snapshot the server sends. `sv_ddz_test_projectio
 makes the controller write those values, copied from the assignments in `Snap()`, one
 file per viewer per flow.
 
-The M2 layout has three disjoint world regions (src/game/server/doudizhu/regions.h):
+The M2 layout has four disjoint world regions (src/game/server/doudizhu/regions.h):
 
-  - resource room at (-4096, 0): one LOAD button plus a grid of resource skins;
-  - lobby at (0, 0): three lobby avatars, JOIN/SPECTATE buttons, AI toggles;
-  - table at (4096, 0): the card table, private hand, played cards, seat toggles.
+  - resource room at (1536, 1024): one LOAD/VERIFY button plus a grid of resource skins;
+  - verification room at (13824, 1024): prompt labels, the ordered card code, eight
+    candidates and the CONFIRM button, all on a fully solid floor;
+  - lobby at (5632, 1024): three lobby avatars, JOIN/SPECTATE buttons, AI toggles;
+  - table at (9728, 1024): the card table, private hand, played cards, seat toggles.
+
+Every origin is a positive world coordinate because `CCollision` divides a world
+position by the tile size without an offset (src/game/collision.cpp:311-322), so
+the runtime tile index of a room is `floor(world / 32)`; the generator writes the
+map the same way.
 
 Every projected coordinate is written in world space (region origin + offset), so the
 checks anchor at the region origin rather than at (0, 0).
@@ -38,6 +45,7 @@ from __future__ import annotations
 import argparse
 import csv
 import glob
+import math
 import os
 import re
 import sys
@@ -49,9 +57,10 @@ SEAT_COUNT = 3
 
 # Region origins, regions.h.
 REGION_ORIGIN = {
-    "resource": (-4096.0, 0.0),
-    "lobby": (0.0, 0.0),
-    "table": (4096.0, 0.0),
+    "resource": (1536.0, 1024.0),
+    "lobby": (5632.0, 1024.0),
+    "table": (9728.0, 1024.0),
+    "verification": (13824.0, 1024.0),
 }
 
 # Table and room layout constants, presentation.h CLayout.
@@ -61,6 +70,13 @@ OTHER_Y = -260.0
 BUTTON_Y = 90.0
 TABLE_CENTER_Y = -100.0
 TABLE_CARD_STEP_X = 34.0
+TABLE_LEAVE_X = 300.0
+TABLE_LEAVE_Y = 176.0
+SEAT_LABEL_OFFSET_X = 140.0
+# The plate of the viewer's own seat sits in the lower left corner, opposite the
+# commit hint, because relative seat 0 is the anchor and has no side offset.
+SELF_SEAT_LABEL_X = -300.0
+SELF_SEAT_LABEL_Y = 90.0
 PLAYED_CARD_SLOTS = 20
 # Seat offsets relative to the table origin, presentation.cpp CLayout::SeatOffset.
 SEAT_OFFSET = {
@@ -70,12 +86,32 @@ SEAT_OFFSET = {
 }
 RESOURCE_COLUMNS = 17
 RESOURCE_STEP_X = 52.0
-RESOURCE_STEP_Y = 54.0
+RESOURCE_STEP_Y = 42.0
 RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5
-RESOURCE_FIRST_Y = -336.0
+RESOURCE_FIRST_Y = -320.0
+# The caption of the resource room, presentation.h CLayout::RESOURCE_HINT_Y and
+# RESOURCE_HINT_STEP_X, and CVisualId::RESOURCE_HINTS.
+RESOURCE_HINT_COUNT = 3
+RESOURCE_HINT_Y = -76.0
+RESOURCE_HINT_STEP_X = 140.0
+
+# Verification room, presentation.h CLayout and verification.h.
+VERIFICATION_CANDIDATE_COUNT = 8
+VERIFICATION_CODE_LENGTH = 4
+VERIFICATION_COLUMNS = 4
+VERIFICATION_STEP_X = 84.0
+VERIFICATION_FIRST_X = -(VERIFICATION_COLUMNS - 1) * VERIFICATION_STEP_X * 0.5
+VERIFICATION_CANDIDATE_Y = (116.0, 190.0)
+VERIFICATION_SELECTED_LIFT = 26.0
+VERIFICATION_CODE_Y = -180.0
+VERIFICATION_CODE_STEP_X = 62.0
+VERIFICATION_CONFIRM = (0.0, 300.0)
+# The name field holds 15 bytes of content (MAX_NAME_LENGTH = 16 with its terminator).
+MAX_NAME_BYTES = 15
 
 FACE_SKIN = re.compile(r"^ddz1_(?:(?:[2-9]|10|[jqka2])[shcd]|jb|jr)$")
 BACK_SKIN = "ddz1_back"
+TRANSPARENT_SKIN = "ddz1_transparent"
 
 ROLE_AVATAR = "avatar"
 ROLE_CARD_FACE = "card-face"
@@ -86,9 +122,46 @@ ROLE_RESOURCE = "resource-skin"
 ROLE_HINT = "hint"
 ROLE_CHAT = "chat-head"
 ROLE_LOBBY_AVATAR = "lobby-avatar"
+ROLE_BOTTOM_CARD = "bottom-card"
+ROLE_SEAT_LABEL = "seat-label"
+ROLE_SPECTATOR = "spectator-avatar"
+ROLE_CODE_CARD = "code-card"
 
-# Roles that represent a person, plus the hint, which is meant to be read.
-NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT}
+# Side positions of the spectator view, presentation.cpp CLayout::SpectatorOffset.
+# The watchers stand on an outer arc around the table centre, three on each side;
+# the sixth is the overflow indicator and the seventh is reserved geometry.
+SPECTATOR_LEAVE_X = 300.0
+SPECTATOR_LEAVE_Y = 176.0
+SPECTATOR_ARC_RX = 480.0
+SPECTATOR_ARC_RY = 330.0
+SPECTATOR_ARC_CENTER_Y = -100.0
+SPECTATOR_ARC_ANGLES = (4.0, 21.0, 38.0, 38.0, 21.0, 4.0, 0.0)
+# A watcher is display only and is not hit tested, so it is not bound by the 360
+# unit aiming radius. It is bound by the table: every slot sits outside the wood
+# of the table, which is further out than the straight columns it replaced.
+SPECTATOR_MIN_RADIUS = 360.0
+SPECTATOR_POSITIONS = 7
+SPECTATOR_SLOTS = 6
+SPECTATORS_SHOWN = 5
+SPECTATOR_OVERFLOW = 5
+SPECTATOR_OVERFLOW_TEXT = "超出5个"
+NEUTRAL_EYE_EMOTE = 0
+
+# Two projected watchers sit close enough together that their gaze angles differ by
+# only 4.3 degrees on the widest slot, so a tolerance of 0.02 on a unit vector
+# (about 1.1 degrees) still separates every seat while accepting the 0.01 grid the
+# dump writes. A row that points at no seat at all is a broken row, not a watcher
+# that happens to look at the table.
+GAZE_TOLERANCE = 0.02
+# The dump of each client is throttled, so two views of the same watcher are a few
+# ticks apart rather than one. Inside this window the watcher list and the cursor of
+# every watcher are the same state; outside it a client may have moved or changed
+# flow, and the comparison is reported instead of failed.
+GAZE_PAIR_TICKS = 64
+
+# Roles that represent a person, plus the hint, which is meant to be read, and the
+# seat label, whose whole purpose is the name plate: the tee body is transparent.
+NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT, ROLE_SEAT_LABEL, ROLE_SPECTATOR}
 
 
 def read_text(path: str) -> str:
@@ -120,7 +193,7 @@ def resource_manifest() -> list[str]:
     for suit in suit_keys:
         for rank in rank_keys:
             names.append(f"ddz1_{rank}{suit}")
-    names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_button"]
+    names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
     names += [f"ddz1_button_{label}" for label in label_keys]
     return names
 
@@ -154,6 +227,27 @@ def find_clients(directory: str, flow: str) -> list[int]:
 
 def num(row: dict[str, str], key: str) -> float:
     return float(row[key])
+
+
+def field_int(row: dict[str, str], key: str, default: int = 0) -> int:
+    """Read one optional integer column.
+
+    The pose columns (`direction`, `jumped`, `emote`, `attackTick`) were added with
+    the spectator projection, so a dump written before them simply has no such key
+    or an empty value. Both read as the neutral value instead of crashing the
+    checker on an old run.
+    """
+    value = row.get(key, "")
+    if value is None or str(value).strip() == "":
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def row_tick(row: dict[str, str], default: int = 0) -> int:
+    return field_int(row, "tick", default)
 
 
 # Extreme x a played card can reach once it has landed: the widest row of twenty
@@ -220,6 +314,159 @@ def played_card_landed(row: dict[str, str]) -> bool:
     return abs(num(row, "x") - ox) <= MAX_ROW_X + 1.5
 
 
+def spectator_offset(index: int) -> tuple[float, float]:
+    """Position of one watcher slot on the outer arc, CLayout::SpectatorOffset.
+
+    The arc is an ellipse around the table centre: the angle of a slot is measured
+    upwards from the outward horizontal, the left three slots take the negative x
+    side and the right three the mirror image. The sixth is the overflow indicator
+    and the seventh position is reserved geometry that never carries an object.
+    """
+    if index < 0 or index >= SPECTATOR_POSITIONS:
+        return 0.0, 0.0
+    radians = math.radians(SPECTATOR_ARC_ANGLES[index])
+    outward = SPECTATOR_ARC_RX * math.cos(radians)
+    x = outward if index >= 3 else -outward
+    return x, SPECTATOR_ARC_CENTER_Y - SPECTATOR_ARC_RY * math.sin(radians)
+
+
+def watcher_look_seat(viewer_seat: int, slot: int, target_x: float, target_y: float) -> int | None:
+    """Authoritative seat a drawn watcher gaze names, or -1 for "no seat".
+
+    The projection rebuilds the gaze from the watcher's own arc slot to the seat as
+    this viewer sees it (`SpectatorLookDirection`), so the seat is recoverable from
+    the dump alone: the row has to be a unit vector pointing at one of the three
+    seat positions of this viewer. `None` means it points at nothing, which no
+    correct projection produces. A watcher whose cursor names no seat is drawn with
+    the neutral downward vector and reads as -1 here.
+    """
+    length = math.hypot(target_x, target_y)
+    if length < 0.5:
+        return None
+    unit_x, unit_y = target_x / length, target_y / length
+    from_x, from_y = spectator_offset(slot)
+    matches = []
+    for seat in range(3):
+        relative = seat if viewer_seat < 0 else (seat - viewer_seat) % 3
+        to_x, to_y = SEAT_OFFSET[relative]
+        dx, dy = to_x - from_x, to_y - from_y
+        distance = math.hypot(dx, dy)
+        if distance < 1e-6:
+            continue
+        if math.hypot(unit_x - dx / distance, unit_y - dy / distance) <= GAZE_TOLERANCE:
+            matches.append(seat)
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        return None
+    if math.hypot(unit_x, unit_y - 1.0) <= GAZE_TOLERANCE:
+        return -1
+    return None
+
+
+def watcher_pose_witnessed(directory: str, clients: list[int]) -> bool:
+    """True when any snapshot of any watcher carries a non neutral watcher pose.
+
+    The pose of a watcher is written into the watcher objects, which only the
+    spectator view projects, so only those dumps are searched. History snapshots
+    count: a jump is a twelve tick window and the overwritten dump may hold a
+    later neutral frame.
+    """
+    for client in clients:
+        patterns = [
+            os.path.join(directory, f"projection-spectator-client{client}.csv"),
+            os.path.join(directory, f"projection-spectator-client{client}-t*-step*.csv"),
+        ]
+        for pattern in patterns:
+            for path in glob.glob(pattern):
+                for row in load_csv(path):
+                    if row["role"] != ROLE_SPECTATOR:
+                        continue
+                    if field_int(row, "cardIndex", -1) == SPECTATOR_OVERFLOW:
+                        continue
+                    if field_int(row, "direction", 0) != 0:
+                        return True
+                    if field_int(row, "jumped", 0) != 0:
+                        return True
+                    if field_int(row, "emote", NEUTRAL_EYE_EMOTE) != NEUTRAL_EYE_EMOTE:
+                        return True
+    return False
+
+
+def emoticon_route_visible(directory: str, receiver: int, visual_id: int, tick: int) -> bool:
+    """True when a snapshot of this receiver shows the watcher the bubble was aimed at.
+
+    The bubble names a projected id, and that id only exists in a snapshot the
+    receiver was sent. The dump of the tick the route logged, or the next one that
+    was written, has to carry a watcher object with that id and a readable name: an
+    id that belongs to a card or to the overflow indicator would put the bubble on
+    the wrong object.
+    """
+    candidates = [os.path.join(directory, f"projection-spectator-client{receiver}.csv")]
+    candidates.extend(sorted(glob.glob(os.path.join(directory, f"projection-spectator-client{receiver}-t*-step*.csv"))))
+    for path in candidates:
+        for row in load_csv(path):
+            if row["role"] != ROLE_SPECTATOR:
+                continue
+            if field_int(row, "id", -1) != visual_id:
+                continue
+            if row_tick(row) < tick:
+                continue
+            if field_int(row, "cardIndex", -1) == SPECTATOR_OVERFLOW:
+                continue
+            if not row["name"]:
+                continue
+            return True
+    return False
+
+
+def table_dump_clients(directory: str) -> list[tuple[int, int]]:
+    """`(viewer seat, client)` of every seated table dump."""
+    found: list[tuple[int, int]] = []
+    for path in glob.glob(os.path.join(directory, "projection-viewer*-client*.csv")):
+        match = re.fullmatch(r"projection-viewer(\d+)-client(\d+)\.csv", os.path.basename(path))
+        if match:
+            found.append((int(match.group(1)), int(match.group(2))))
+    return sorted(found)
+
+
+def table_dump_paths(directory: str, entry: tuple[int, int]) -> list[str]:
+    """The bare dump of one seated viewer plus its numbered history snapshots."""
+    seat, client = entry
+    bare = os.path.join(directory, f"projection-viewer{seat}-client{client}.csv")
+    return [bare] + sorted(glob.glob(os.path.join(directory, f"projection-viewer{seat}-client{client}-t*-step*.csv")))
+
+
+def spectator_dump_paths(directory: str) -> list[str]:
+    """Every spectator dump, bare and history.
+
+    A spectator view builds the same table projection as a seated one, with the
+    authoritative seat as the relative seat, so its `avatar` rows are table side
+    evidence. That matters after a handoff: the client that left the table is no
+    longer seated, and no seated dump may exist any more, while every watcher still
+    sees the seat.
+    """
+    paths: list[str] = []
+    for client in find_clients(directory, "spectator"):
+        paths.append(os.path.join(directory, f"projection-spectator-client{client}.csv"))
+        paths.extend(sorted(glob.glob(os.path.join(directory, f"projection-spectator-client{client}-t*-step*.csv"))))
+    return paths
+
+
+def nearest_snapshot(
+    snapshots: list[tuple[int, list[dict[str, str]]]], tick: int
+) -> tuple[int, list[dict[str, str]]] | None:
+    """Closest snapshot to `tick` that is still inside the pairing window."""
+    best = None
+    for snapshot_tick, rows in snapshots:
+        delta = abs(snapshot_tick - tick)
+        if delta > GAZE_PAIR_TICKS:
+            continue
+        if best is None or delta < abs(best[0] - tick):
+            best = (snapshot_tick, rows)
+    return best
+
+
 class Checker:
     def __init__(self, directory: str, server_log: str) -> None:
         self.directory = directory
@@ -232,6 +479,17 @@ class Checker:
 
     def note(self, message: str) -> None:
         self.notes.append(message)
+
+    # ---- log facts --------------------------------------------------------
+    def landlord_seats(self) -> set[int]:
+        """Seats the log recorded as landlord at the end of a hand.
+
+        `hand finished; winner=.. landlord=..` is the only place the settled
+        landlord is written down. Both opponents being farmers is legal exactly
+        when the viewer's own seat is that landlord, so the label check needs
+        this fact rather than an assumption about who won the bidding.
+        """
+        return {int(match.group(1)) for match in re.finditer(r"hand finished; winner=-?\d+ landlord=(\d+)", self.log)}
 
     # ---- shared name rule -------------------------------------------------
     def check_names(self, stage: str, rows: list[dict[str, str]]) -> None:
@@ -272,25 +530,52 @@ class Checker:
         self.check_names(stage, rows)
 
         buttons = [row for row in rows if row["role"] == ROLE_BUTTON]
-        # LOAD exists only while the room is PENDING: the controller withdraws it as
-        # soon as the reveal starts, so a dump taken during LOADING or after READY has
-        # no button at all. That is the intended behaviour, not a missing control.
+        # The room's single action depends on its phase: LOAD while the room is
+        # PENDING, VERIFY once every entry has settled and nothing moves the client
+        # into the lobby, and nothing at all while the reveal is running. The old
+        # JOIN button is gone: the lobby entry is confirmed only from the code room.
         load = [row for row in buttons if row["skin"] == "ddz1_button_load"]
-        if len(load) > 1:
-            self.fail(stage, f"expected at most 1 LOAD button, found {len(load)}")
-        elif not load:
-            self.note(f"{stage}: no LOAD button, it is withdrawn once the reveal starts (PENDING only)")
+        verify = [row for row in buttons if row["skin"] == "ddz1_button_verify"]
+        if len(load) > 1 or len(verify) > 1 or (load and verify):
+            self.fail(stage, f"expected at most one room button, found {len(load)} LOAD and {len(verify)} VERIFY")
+        elif not load and not verify:
+            self.note(f"{stage}: no room button, the reveal is running and offers nothing to press")
         else:
-            button = load[0]
-            if abs(num(button, "y") - (oy + BUTTON_Y)) > 1.5:
-                self.fail(stage, f"LOAD button at y={button['y']}, expected {oy + BUTTON_Y}")
-        # No other control belongs to this room: JOIN, SPECTATE, LEAVE and the AI
-        # switches are lobby or table objects, so one of them here means the flow
-        # leaked into the wrong view.
+            for button in load + verify:
+                if abs(num(button, "y") - (oy + BUTTON_Y)) > 1.5:
+                    self.fail(stage, f"room button at y={button['y']}, expected {oy + BUTTON_Y}")
+        if verify:
+            self.note(f"{stage}: the list has settled and VERIFY is offered, nothing moves the client by itself")
+        # No other control belongs to this room: SPECTATE, LEAVE, CONFIRM and the AI
+        # switches are lobby, code room or table objects, so one of them here means
+        # the flow leaked into the wrong view.
         for row in buttons:
-            if row["skin"] != "ddz1_button_load":
+            if row["skin"] not in ("ddz1_button_load", "ddz1_button_verify"):
                 self.fail(stage, f"resource room carries a foreign button '{row['skin']}'")
                 break
+
+        # The three short hint lines above the room button. Their full text is the
+        # private message the controller repeats, so they only have to name the F1
+        # route; the room itself never carries the URL, because a name field holds
+        # 15 bytes and the address is far longer.
+        hints = sorted((row for row in rows if row["role"] == ROLE_HINT), key=lambda r: int(r["cardIndex"]))
+        if hints:
+            if len(hints) != RESOURCE_HINT_COUNT:
+                self.fail(stage, f"{len(hints)} hint line(s), expected {RESOURCE_HINT_COUNT}")
+            for row in hints:
+                if row["skin"] != TRANSPARENT_SKIN:
+                    self.fail(stage, f"hint skin '{row['skin']}', expected {TRANSPARENT_SKIN}")
+                if len(row["name"].encode("utf-8")) > MAX_NAME_BYTES:
+                    self.fail(
+                        stage,
+                        f"hint '{row['name']}' is {len(row['name'].encode('utf-8'))} UTF-8 bytes, the name field holds {MAX_NAME_BYTES}",
+                    )
+                if abs(num(row, "y") - (oy + RESOURCE_HINT_Y)) > 1.5:
+                    self.fail(stage, f"hint at y={row['y']}, expected {oy + RESOURCE_HINT_Y}")
+            if not any("F1" in row["name"] for row in hints):
+                self.fail(stage, "no hint line names the F1 key, the room gives no visible way to the address")
+        else:
+            self.note(f"{stage}: no hint line, this dump was taken before the room drew its caption")
 
         skins = sorted((row for row in rows if row["role"] == ROLE_RESOURCE), key=lambda r: int(r["cardIndex"]))
         manifest = resource_manifest()
@@ -322,6 +607,167 @@ class Checker:
                 self.note(f"{stage}: resource index {index} is off its grid cell, still flying in")
                 break
 
+    # ---- verification room ------------------------------------------------
+    def check_verification(self, client: int) -> None:
+        stage = f"verification c{client}"
+        rows = load_dump(self.directory, f"projection-verification-client{client}")
+        if not rows:
+            self.fail(stage, "no rows")
+            return
+        ox, oy = REGION_ORIGIN["verification"]
+        # Cards, the button and the code cards must not carry a name, and the four
+        # instruction labels must; check_names only asserts the first half, because
+        # the hint is a named role by design.
+        self.check_names(stage, rows)
+
+        codes = sorted((row for row in rows if row["role"] == ROLE_CODE_CARD), key=lambda r: int(r["cardIndex"]))
+        if len(codes) != VERIFICATION_CODE_LENGTH:
+            self.fail(stage, f"{len(codes)} code cards, expected {VERIFICATION_CODE_LENGTH}")
+        candidates = sorted((row for row in rows if row["role"] == ROLE_CARD_FACE), key=lambda r: int(r["cardIndex"]))
+        if len(candidates) != VERIFICATION_CANDIDATE_COUNT:
+            self.fail(stage, f"{len(candidates)} candidates, expected {VERIFICATION_CANDIDATE_COUNT}")
+
+        confirm = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_confirm"]
+        if len(confirm) != 1:
+            self.fail(stage, f"{len(confirm)} CONFIRM buttons, expected exactly 1")
+        else:
+            want_x, want_y = ox + VERIFICATION_CONFIRM[0], oy + VERIFICATION_CONFIRM[1]
+            if abs(num(confirm[0], "x") - want_x) > 1.5 or abs(num(confirm[0], "y") - want_y) > 1.5:
+                self.fail(
+                    stage,
+                    f"CONFIRM at ({confirm[0]['x']},{confirm[0]['y']}), expected ({want_x:g},{want_y:g})",
+                )
+            if confirm[0]["name"]:
+                self.fail(stage, f"CONFIRM carries name '{confirm[0]['name']}', the label lives in the skin")
+        for row in rows:
+            if row["role"] == ROLE_BUTTON and row["skin"] != "ddz1_button_confirm":
+                self.fail(stage, f"code room carries a foreign button '{row['skin']}'")
+                break
+
+        # The two card rows. Every face has to be a real card skin, the eight
+        # candidates and the four code cards have to be distinct sets, and the code
+        # has to be a subsequence of the candidates, because a card the viewer
+        # cannot click could never be answered.
+        candidate_skins: list[str] = []
+        for index, row in enumerate(candidates):
+            if row["skin"] == BACK_SKIN or not FACE_SKIN.match(row["skin"]):
+                self.fail(stage, f"candidate {index} skin '{row['skin']}' is not a card face")
+            candidate_skins.append(row["skin"])
+            if row["cardIndex"] != str(index):
+                self.fail(stage, f"candidate row {index} carries cardIndex {row['cardIndex']}")
+            want_x = ox + VERIFICATION_FIRST_X + VERIFICATION_STEP_X * (index % VERIFICATION_COLUMNS)
+            want_y = oy + VERIFICATION_CANDIDATE_Y[index // VERIFICATION_COLUMNS]
+            got_x, got_y = num(row, "x"), num(row, "y")
+            if abs(got_x - want_x) > 1.5:
+                self.fail(stage, f"candidate {index} x={row['x']}, expected {want_x:g}")
+            if abs(got_y - want_y) > 1.5 and abs(got_y - (want_y - VERIFICATION_SELECTED_LIFT)) > 1.5:
+                self.fail(
+                    stage,
+                    f"candidate {index} y={row['y']}, expected {want_y:g} or {want_y - VERIFICATION_SELECTED_LIFT:g} when selected",
+                )
+        if len(set(candidate_skins)) != len(candidate_skins):
+            self.fail(stage, "the candidate row repeats a card, a card can be selected only once")
+
+        code_skins: list[str] = []
+        for index, row in enumerate(codes):
+            if not FACE_SKIN.match(row["skin"]):
+                self.fail(stage, f"code card {index} skin '{row['skin']}' is not a card face")
+            code_skins.append(row["skin"])
+            want_x = ox - VERIFICATION_CODE_STEP_X * (VERIFICATION_CODE_LENGTH - 1) * 0.5 + VERIFICATION_CODE_STEP_X * index
+            if abs(num(row, "x") - want_x) > 1.5:
+                self.fail(stage, f"code card {index} x={row['x']}, expected {want_x:g}")
+            if abs(num(row, "y") - (oy + VERIFICATION_CODE_Y)) > 1.5:
+                self.fail(stage, f"code card {index} y={row['y']}, expected {oy + VERIFICATION_CODE_Y:g}")
+        if len(set(code_skins)) != len(code_skins):
+            self.fail(stage, "the code repeats a card, which the click interaction cannot express")
+        for index, skin in enumerate(code_skins):
+            if skin not in candidate_skins:
+                self.fail(stage, f"code card {index} '{skin}' is not among the eight candidates")
+
+        # The four instruction labels: transparent body, readable name, one field.
+        hints = [row for row in rows if row["role"] == ROLE_HINT]
+        if len(hints) != 4:
+            self.fail(stage, f"{len(hints)} instruction labels, expected 4 (three prompt sections and the status)")
+        for index, row in enumerate(hints):
+            if row["skin"] != TRANSPARENT_SKIN:
+                self.fail(stage, f"instruction {index} skin '{row['skin']}', expected {TRANSPARENT_SKIN}")
+            if not row["name"]:
+                self.fail(stage, f"instruction {index} has no text, the transparent tee would show nothing")
+            elif len(row["name"].encode("utf-8")) > MAX_NAME_BYTES:
+                self.fail(
+                    stage,
+                    f"instruction {index} text '{row['name']}' is {len(row['name'].encode('utf-8'))} bytes, "
+                    f"the name field holds {MAX_NAME_BYTES}",
+                )
+
+        # Slot and id are borrowed table slots, so the only requirement is that no
+        # two objects of this frame share one, and that nothing of another view
+        # leaked in.
+        slots = [row["slot"] for row in rows]
+        if len(set(slots)) != len(slots):
+            self.fail(stage, "two objects of the code room share one slot")
+        ids = [row["id"] for row in rows]
+        if len(set(ids)) != len(ids):
+            self.fail(stage, "two objects of the code room share one network id")
+        allowed = {ROLE_CARD_FACE, ROLE_CODE_CARD, ROLE_BUTTON, ROLE_HINT}
+        for row in rows:
+            if row["role"] not in allowed:
+                self.fail(stage, f"code room carries a foreign object '{row['role']}'")
+                break
+
+        self.check_verification_history(stage, client)
+
+    def check_verification_history(self, stage: str, client: int) -> None:
+        """Assert the refresh on the numbered input snapshots when they exist.
+
+        The plain dump is overwritten, so it can only prove the state it was taken in.
+        The controller also keeps `-t<tick>-step<n>` snapshots while the acceptance
+        driver runs; they are the only place where a rejected answer and the challenge
+        that replaced it can be seen one after the other. Without them the refresh is
+        reported, not claimed.
+        """
+        pattern = os.path.join(self.directory, f"projection-verification-client{client}-t*-step*.csv")
+        paths = sorted(glob.glob(pattern))
+        if not paths:
+            self.note(f"{stage}: no code room input snapshots, the refresh after a wrong answer was not asserted")
+            return
+
+        rounds: list[tuple[int, int, int]] = []
+        for path in paths:
+            rows = load_csv(path)
+            if not rows:
+                continue
+            tick = row_tick(rows[0])
+            values = {field_int(row, "verificationRound", 0) for row in rows}
+            selections = {field_int(row, "selectionCount", 0) for row in rows}
+            if len(values) != 1 or len(selections) != 1:
+                self.fail(stage, f"{os.path.basename(path)} mixes round or selection values inside one frame")
+                continue
+            round_index = values.pop()
+            selection = selections.pop()
+            if round_index < 1:
+                self.fail(stage, f"{os.path.basename(path)} carries round {round_index}, expected 1 or more")
+            if selection < 0 or selection > VERIFICATION_CODE_LENGTH:
+                self.fail(
+                    stage,
+                    f"{os.path.basename(path)} carries {selection} selected cards, expected 0..{VERIFICATION_CODE_LENGTH}",
+                )
+            rounds.append((tick, round_index, selection))
+        if len({entry[1] for entry in rounds}) < 2:
+            self.note(f"{stage}: every snapshot of the run carries one round, no refresh happened in it")
+            return
+        rounds.sort()
+        for previous, current in zip(rounds, rounds[1:]):
+            if current[1] == previous[1] + 1:
+                if current[2] != 0:
+                    self.fail(
+                        stage,
+                        f"round {previous[1]} became {current[1]} at tick {current[0]} with {current[2]} cards still selected, "
+                        f"a rejected answer has to clear the selection",
+                    )
+                return
+        self.fail(stage, "the round counter moved without a consecutive step, the refresh cannot be attributed to one rejection")
+
     # ---- lobby ------------------------------------------------------------
     def check_lobby(self, client: int) -> None:
         stage = f"lobby c{client}"
@@ -350,6 +796,60 @@ class Checker:
                 self.fail(stage, "a seat toggle carries no seat")
 
     # ---- spectator --------------------------------------------------------
+    def check_bottom_cards(self, stage: str, rows: list[dict[str, str]], secrets: set[str], viewer_seat: int) -> None:
+        """The three bottom cards: three backs in the middle, then three faces.
+
+        Before the landlord is known the values are private, so a face skin here is a
+        leak. After it they are public and the projection sends the real faces. The
+        cards may be mid flight while they travel into the landlord's hand, so the
+        position is only checked against the centre row while they still sit on it.
+
+        `viewer_seat` is the seat of the viewer, or -1 for a spectator, which uses the
+        authoritative seat as its relative value.
+        """
+        bottom = [row for row in rows if row["role"] == ROLE_BOTTOM_CARD]
+        if not bottom:
+            self.note(f"{stage}: no bottom card row, this dump was taken in the dealing window")
+            return
+        if len(bottom) > 3:
+            self.fail(stage, f"{len(bottom)} bottom card objects, expected at most 3")
+        indices = sorted(int(row["cardIndex"]) for row in bottom)
+        if indices != list(range(len(bottom))):
+            self.fail(stage, f"bottom card indices {indices}, expected a prefix of 0..2")
+
+        ox, oy = REGION_ORIGIN["table"]
+        backs = [row for row in bottom if row["skin"] == BACK_SKIN]
+        for row in backs:
+            if row["name"]:
+                self.fail(stage, "a face down bottom card carries a name")
+            if int(row["seat"]) != -1:
+                self.fail(stage, f"a face down bottom card belongs to seat {row['seat']}, expected none")
+            if abs(num(row, "y") - (oy + TABLE_CENTER_Y)) > 1.5:
+                self.fail(stage, f"face down bottom card at y={row['y']}, expected the table centre {oy + TABLE_CENTER_Y}")
+        if backs and len(backs) != len(bottom):
+            self.fail(stage, "the bottom cards mix face down and face up objects in one snapshot")
+        if backs:
+            self.note(f"{stage}: {len(backs)} bottom card(s) are still face down in the middle")
+            return
+
+        for row in bottom:
+            if not FACE_SKIN.match(row["skin"]):
+                self.fail(stage, f"bottom card skin '{row['skin']}' does not name a face")
+                continue
+            if row["skin"] in secrets:
+                self.note(f"{stage}: a revealed bottom card '{row['skin']}' also appears in a hand")
+            seat = int(row["seat"])
+            if seat < 0 or seat >= SEAT_COUNT:
+                self.fail(stage, f"a revealed bottom card carries seat {seat}, expected 0..{SEAT_COUNT - 1}")
+                continue
+            expected_relative = seat if viewer_seat < 0 else (seat - viewer_seat) % SEAT_COUNT
+            if int(row["relativeSeat"]) != expected_relative:
+                self.fail(
+                    stage,
+                    f"revealed bottom card carries relative seat {row['relativeSeat']}, expected {expected_relative}",
+                )
+        self.note(f"{stage}: {len(bottom)} revealed bottom card(s) are public and owned by the landlord")
+
     def check_spectator(self, client: int) -> None:
         stage = f"spectator c{client}"
         rows = load_dump(self.directory, f"projection-spectator-client{client}")
@@ -374,10 +874,542 @@ class Checker:
         played = [row for row in rows if row["role"] == ROLE_PLAYED_CARD]
         if not played:
             self.note(f"{stage}: no played cards in this dump, no play was witnessed")
+        # A spectator sees the same slide the table does: `BuildProjection` in
+        # src/game/server/doudizhu/presentation.cpp interpolates every viewer from
+        # the owner's seat to the shared centre row with one progress value, so an
+        # intermediate frame is the animation, not a misplaced card. Requiring the
+        # landing row here would fail every dump taken while a card is in flight.
+        # The landing itself is asserted on the seated table series, which is the one
+        # that carries the snapshot history `check_played_card_lands` reads.
         for row in played:
-            if abs(num(row, "y") - (oy + TABLE_CENTER_Y)) > 1.5:
-                self.fail(stage, f"played card at y={row['y']}, expected {oy + TABLE_CENTER_Y}")
+            error = played_card_slide_error(row, ox, oy)
+            if error:
+                self.fail(stage, error)
                 break
+
+        # A spectator must see the same bottom cards as the table does: three
+        # backs before the landlord is known, then the public faces. It never sees
+        # a private hand, which is what makes this a useful cross check.
+        self.check_bottom_cards(stage, rows, set(), -1)
+        # A spectator has no relative side of its own, but the roles of the three
+        # seats are public once the landlord is settled, so the public table view
+        # carries all three plates. Relative seat 0 of that view is authoritative
+        # seat 0, and the plate of the middle seat uses the lower left corner so it
+        # can never cover the centre card backs.
+        labels = [row for row in rows if row["role"] == ROLE_SEAT_LABEL]
+        relative_seats = sorted(int(row["relativeSeat"]) for row in labels)
+        if not labels:
+            self.note(f"{stage}: no seat label, the landlord is not settled in this snapshot")
+        elif relative_seats != [0, 1, 2]:
+            self.fail(stage, f"seat labels on relative seats {relative_seats}, expected [0, 1, 2]")
+        for row in labels:
+            if row["skin"] != TRANSPARENT_SKIN:
+                self.fail(stage, f"spectator seat label skin '{row['skin']}', expected {TRANSPARENT_SKIN}")
+            if row["name"] not in ("LANDLORD", "FARMER"):
+                self.fail(stage, f"spectator seat label name '{row['name']}', expected LANDLORD or FARMER")
+            relative = int(row["relativeSeat"])
+            if int(row["seat"]) != relative:
+                self.fail(stage, f"spectator seat label on relative seat {relative} carries seat {row['seat']}")
+            if relative == 0:
+                if abs(num(row, "x") - (ox + SELF_SEAT_LABEL_X)) > 1.5 or abs(num(row, "y") - (oy + SELF_SEAT_LABEL_Y)) > 1.5:
+                    self.fail(
+                        stage,
+                        f"spectator middle seat label at ({row['x']},{row['y']}), expected "
+                        f"({ox + SELF_SEAT_LABEL_X:g},{oy + SELF_SEAT_LABEL_Y:g})",
+                    )
+        if labels:
+            landlord_rows = [row for row in labels if row["name"] == "LANDLORD"]
+            farmer_rows = [row for row in labels if row["name"] == "FARMER"]
+            if len(landlord_rows) != 1 or len(farmer_rows) != 2:
+                self.fail(
+                    stage,
+                    f"spectator seat labels carry {len(landlord_rows)} LANDLORD and {len(farmer_rows)} FARMER, "
+                    f"expected 1 and 2",
+                )
+        # The table's own LEAVE is a seated button; the spectator's LEAVE is the
+        # single Button(1) object checked above, and it shares the lower right
+        # corner with the table's own one so it can never cover the centre seat's
+        # card backs. Drawing and hit testing use the same constant, so a dump that
+        # places it anywhere else is a real placement bug.
+        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave"]
+        if len(table_leave) != 1:
+            self.fail(stage, f"spectator sees {len(table_leave)} LEAVE buttons, expected exactly 1")
+        else:
+            row = table_leave[0]
+            if abs(num(row, "x") - (ox + SPECTATOR_LEAVE_X)) > 1.5 or abs(num(row, "y") - (oy + SPECTATOR_LEAVE_Y)) > 1.5:
+                self.fail(
+                    stage,
+                    f"spectator LEAVE at ({row['x']},{row['y']}), expected "
+                    f"({ox + SPECTATOR_LEAVE_X:g},{oy + SPECTATOR_LEAVE_Y:g})",
+                )
+
+        self.check_spectator_rows(stage, rows, ox, oy, -1)
+
+    def spectator_rows(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
+        """The watcher objects of one dump, ordered by their slot index."""
+        watchers = [row for row in rows if row["role"] == ROLE_SPECTATOR]
+        return sorted(watchers, key=lambda row: field_int(row, "cardIndex", -1))
+
+    def check_spectator_rows(
+        self, stage: str, rows: list[dict[str, str]], ox: float, oy: float, viewer_seat: int
+    ) -> None:
+        """One watcher row: ids, positions, identity, the overflow indicator and gaze.
+
+        The list is public and identical for every watcher, so this is checked per
+        dump here and compared across viewers by `check_spectator_sequence`. The same
+        rule serves a seated viewer, which is why the viewer seat is a parameter: the
+        gaze of every watcher has to land on a seat of that view.
+        """
+        watchers = self.spectator_rows(rows)
+        if not watchers:
+            self.note(f"{stage}: no watcher avatar in this dump")
+        for row in watchers:
+            index = field_int(row, "cardIndex", -1)
+            if index < 0 or index >= SPECTATOR_SLOTS:
+                self.fail(stage, f"watcher with slot index {index}, expected 0..{SPECTATOR_SLOTS - 1}")
+                continue
+            expected_x, expected_y = spectator_offset(index)
+            if abs(num(row, "x") - (ox + expected_x)) > 1.5 or abs(num(row, "y") - (oy + expected_y)) > 1.5:
+                self.fail(
+                    stage,
+                    f"watcher {index} at ({row['x']},{row['y']}), expected "
+                    f"({ox + expected_x:g},{oy + expected_y:g})",
+                )
+            overflow = index == SPECTATOR_OVERFLOW
+            if overflow:
+                if len(watchers) <= SPECTATORS_SHOWN:
+                    self.fail(stage, "overflow indicator is drawn although at most five watchers exist")
+                if row["skin"] != "default":
+                    self.fail(stage, f"overflow indicator uses skin '{row['skin']}', expected default")
+                if row["name"] != SPECTATOR_OVERFLOW_TEXT:
+                    self.fail(stage, f"overflow indicator name '{row['name']}', expected {SPECTATOR_OVERFLOW_TEXT}")
+                for key, neutral in (
+                    ("direction", 0),
+                    ("jumped", 0),
+                    ("emote", NEUTRAL_EYE_EMOTE),
+                    ("attackTick", 0),
+                    ("weapon", -1),
+                ):
+                    if field_int(row, key, neutral) != neutral:
+                        self.fail(stage, f"overflow indicator carries {key}={row.get(key)!r}, expected neutral")
+                if field_int(row, "seat", -1) != -1:
+                    self.fail(stage, f"overflow indicator claims seat {row['seat']}, it stands for nobody")
+                # The indicator stands for nobody and therefore watches nobody.
+                if math.hypot(num(row, "targetX"), num(row, "targetY") - 100.0) > 1.0:
+                    self.fail(
+                        stage,
+                        f"overflow indicator aims at ({row['targetX']},{row['targetY']}), expected the neutral (0,100)",
+                    )
+            else:
+                if not row["name"]:
+                    self.fail(stage, f"watcher {index} has no name")
+                # The gaze is a rotation of one authoritative decision: it has to
+                # land exactly on a seat of this view, or be the neutral fallback
+                # when the watcher's own cursor names no seat.
+                look = watcher_look_seat(viewer_seat, index, num(row, "targetX"), num(row, "targetY"))
+                if look is None:
+                    self.fail(
+                        stage,
+                        f"watcher {index} aims at ({row['targetX']},{row['targetY']}), which points at "
+                        f"no seat of viewer {viewer_seat}",
+                    )
+
+        real = [row for row in watchers if field_int(row, "cardIndex", -1) != SPECTATOR_OVERFLOW]
+        listed = [field_int(row, "cardIndex", -1) for row in real]
+        if listed != list(range(len(listed))):
+            self.fail(stage, f"watcher slots are {listed}, expected a contiguous run from 0")
+        overflow_rows = [row for row in watchers if field_int(row, "cardIndex", -1) == SPECTATOR_OVERFLOW]
+        if len(overflow_rows) > 1:
+            self.fail(stage, f"{len(overflow_rows)} overflow indicators, expected at most 1")
+
+        ids = [row["id"] for row in rows]
+        if len(ids) != len(set(ids)):
+            duplicates = sorted({value for value in ids if ids.count(value) > 1})
+            self.fail(stage, f"duplicate projected id(s) in one snapshot: {duplicates}")
+
+    def check_spectator_sequence(self) -> None:
+        """Cross viewer checks of the watcher row, plus the handoff specific ones.
+
+        The watcher row is public and both table views build it from one builder, so
+        the seated views and the watcher view have to agree on it in every run. The
+        handoff driver only exists in one of the two acceptance runs, so its identity
+        and emoticon checks stay behind its own marker instead of skipping the whole
+        comparison.
+        """
+        stage = "spectator sequence"
+        clients = find_clients(self.directory, "spectator")
+        handoff_run = "test handoff complete" in self.log
+        if not clients:
+            if handoff_run:
+                self.fail(stage, "the handoff driver ran but no spectator dump was written")
+            else:
+                self.note(f"{stage}: no spectator dump, the watcher row was not observed")
+            return
+
+        orders: dict[int, tuple[tuple[int, str, str], ...]] = {}
+        for client in clients:
+            rows = load_dump(self.directory, f"projection-spectator-client{client}")
+            watchers = self.spectator_rows(rows)
+            # The whole row is public, the overflow indicator included: a viewer that
+            # hides the sixth object is not showing the same list as the others.
+            signature = tuple(
+                (field_int(row, "cardIndex", -1), row["name"], row["skin"]) for row in watchers
+            )
+            orders[client] = signature
+            real = [entry for entry in signature if entry[0] != SPECTATOR_OVERFLOW]
+            if len(real) > SPECTATORS_SHOWN:
+                self.fail(stage, f"client {client} lists {len(real)} watchers, at most {SPECTATORS_SHOWN} may be listed")
+        reference = next(iter(orders.values())) if orders else ()
+        for client, signature in orders.items():
+            if signature != reference:
+                self.fail(
+                    stage,
+                    f"client {client} lists watchers {signature}, another viewer lists {reference}: "
+                    "the list has to be the same for every watcher",
+                )
+        real_reference = [entry for entry in reference if entry[0] != SPECTATOR_OVERFLOW]
+        if len(real_reference) == SPECTATORS_SHOWN:
+            self.note(f"{stage}: every viewer lists the same five watchers, in the same order")
+
+        self.check_watcher_views_agree(stage)
+
+        if not handoff_run:
+            self.note(f"{stage}: no handoff acceptance marker in the log, the handoff checks were skipped")
+            return
+
+        actions = re.findall(r"spectator action driven; client_id=(\d+)", self.log)
+        if actions:
+            if watcher_pose_witnessed(self.directory, clients):
+                self.note(f"{stage}: {len(actions)} watcher pose(s) driven and at least one non neutral pose captured")
+            else:
+                self.fail(
+                    stage,
+                    f"{len(actions)} watcher pose(s) were driven but no snapshot carries a non neutral "
+                    "direction, jump or eye emote",
+                )
+            self.check_driver_gaze(stage)
+
+        routed = re.findall(
+            r"emoticon routed; sender=(\d+) receiver=(\d+) visual_id=(\d+) tick=(-?\d+)", self.log
+        )
+        for sender, receiver, visual_id, tick in routed:
+            if not emoticon_route_visible(self.directory, int(receiver), int(visual_id), int(tick)):
+                self.fail(
+                    stage,
+                    f"emoticon of client {sender} was routed to id {visual_id} for client {receiver} at "
+                    f"tick {tick}, but no snapshot of that receiver carries a watcher with that id",
+                )
+            else:
+                self.note(
+                    f"{stage}: emoticon of client {sender} routed to client {receiver} as id {visual_id} "
+                    "appears in a snapshot"
+                )
+
+        self.check_handoff_identity(stage)
+
+    def check_watcher_views_agree(
+        self, stage: str
+    ) -> None:
+        """A seated view draws the same watchers as a watcher view of the same moment.
+
+        Both views call one builder, so a difference is a real difference in the view
+        selection, not a layout choice. Each seated dump is compared with the closest
+        spectator snapshot, never with the last snapshot of the run: a watcher that
+        entered later, or a player who left the table at a handoff, would otherwise
+        read as a mismatch although both views agreed while that moment lasted.
+        """
+        table_dumps = table_dump_clients(self.directory)
+        if not table_dumps:
+            self.note(f"{stage}: no seated table dump, the seated watcher row was not observed")
+            return
+        snapshots = self.spectator_snapshots()
+        if not snapshots:
+            self.note(f"{stage}: no spectator snapshot, the seated watcher row was not compared")
+            return
+
+        compared = 0
+        full_row = 0
+        for seat, client in table_dumps:
+            rows = load_dump(self.directory, f"projection-viewer{seat}-client{client}")
+            watchers = self.spectator_rows(rows)
+            signature = tuple(
+                (field_int(row, "cardIndex", -1), row["name"], row["skin"]) for row in watchers
+            )
+            seated_tick = max((row_tick(row) for row in rows), default=0)
+            paired = nearest_snapshot(snapshots, seated_tick)
+            if paired is None:
+                self.note(
+                    f"{stage}: no spectator snapshot within {GAZE_PAIR_TICKS} ticks of the seated dump "
+                    f"of seat {seat}, so the two views were not compared"
+                )
+                continue
+            peer_tick, peer_rows = paired
+            peer_signature = tuple(
+                (field_int(row, "cardIndex", -1), row["name"], row["skin"])
+                for row in self.spectator_rows(peer_rows)
+            )
+            compared += 1
+            if signature != peer_signature:
+                self.fail(
+                    stage,
+                    f"at tick {seated_tick} the seated view of seat {seat} lists watchers {signature}, "
+                    f"the spectator view at tick {peer_tick} lists {peer_signature}: both views have to "
+                    f"draw the same watchers in the same order",
+                )
+                continue
+            if len(signature) >= SPECTATORS_SHOWN + 1:
+                full_row += 1
+            # The arc position is the same point in every view, because it is an
+            # offset from the table origin and not a seat relative one.
+            for row in watchers:
+                index = field_int(row, "cardIndex", -1)
+                expected_x, expected_y = spectator_offset(index)
+                ox, oy = REGION_ORIGIN["table"]
+                if abs(num(row, "x") - (ox + expected_x)) > 1.5 or abs(num(row, "y") - (oy + expected_y)) > 1.5:
+                    self.fail(
+                        stage,
+                        f"seat {seat} draws watcher {index} at ({row['x']},{row['y']}), expected "
+                        f"({ox + expected_x:g},{oy + expected_y:g})",
+                    )
+                    break
+            self.check_watcher_gaze_rotation(stage, seat, watchers)
+
+        if full_row:
+            self.note(
+                f"{stage}: {full_row} seated view(s) listed the same {SPECTATORS_SHOWN} watchers and the "
+                f"overflow indicator as the spectator view"
+            )
+        elif compared:
+            self.note(
+                f"{stage}: {compared} seated view(s) matched the spectator view, but none was taken "
+                f"while all {SPECTATORS_SHOWN} watchers and the overflow indicator were listed"
+            )
+
+    def spectator_snapshots(self) -> list[tuple[int, list[dict[str, str]]]]:
+        """Every spectator snapshot of the run as `(tick, rows)`, bare and history."""
+        snapshots = []
+        for path in spectator_dump_paths(self.directory):
+            rows = load_csv(path)
+            if not rows:
+                continue
+            # The watcher objects are the part compared here, and their own column is
+            # the tick that matters. A dump writes one tick for every row, so this is
+            # the snapshot tick; a fixture that stamps only its watchers still reads
+            # as the moment the watcher rows describe.
+            snapshots.append((max(row_tick(row) for row in rows), rows))
+        return sorted(snapshots, key=lambda entry: entry[0])
+
+    def find_paired_spectator(
+        self, tick: int, reference: tuple[tuple[int, str, str], ...]
+    ) -> tuple[int, list[dict[str, str]]] | None:
+        """Closest spectator snapshot holding exactly this watcher list and cursor.
+
+        The dump of each client is throttled, so the two views of one instant can be
+        a few ticks apart, and only a snapshot inside that window describes the same
+        state. Without one there is nothing to compare; a mismatch found against a
+        snapshot from another moment would be noise, not a bug.
+        """
+        best = None
+        for snapshot_tick, rows in self.spectator_snapshots():
+            watchers = self.spectator_rows(rows)
+            signature = tuple(
+                (field_int(row, "cardIndex", -1), row["name"], row["skin"]) for row in watchers
+            )
+            if signature != reference:
+                continue
+            delta = abs(snapshot_tick - tick)
+            if delta > GAZE_PAIR_TICKS:
+                continue
+            if best is None or delta < abs(best[0] - tick):
+                best = (snapshot_tick, rows)
+        return best
+
+    def check_watcher_gaze_rotation(self, stage: str, seat: int, seated_watchers: list[dict[str, str]]) -> None:
+        """The seat a watcher looks at is the same fact in every view.
+
+        The projection decides the watched seat once, from the watcher's own cursor,
+        and every viewer redraws the gaze towards its own picture of that seat. So the
+        seat recovered from a seated dump has to equal the seat recovered from a
+        watcher dump of the same tick window.
+        """
+        if not seated_watchers:
+            return
+        reference = tuple(
+            (field_int(row, "cardIndex", -1), row["name"], row["skin"]) for row in seated_watchers
+        )
+        seated_tick = max(row_tick(row) for row in seated_watchers)
+        paired = self.find_paired_spectator(seated_tick, reference)
+        if paired is None:
+            self.note(
+                f"{stage}: no spectator snapshot within {GAZE_PAIR_TICKS} ticks of the seated dump of "
+                f"seat {seat} lists the same watchers, so the gaze of the two views was not compared"
+            )
+            return
+        peer_tick, peer_rows = paired
+        peer_watchers = self.spectator_rows(peer_rows)
+        compared = 0
+        looked = 0
+        for peer_row in peer_watchers:
+            index = field_int(peer_row, "cardIndex", -1)
+            if index == SPECTATOR_OVERFLOW:
+                continue
+            seated_row = next(
+                (row for row in seated_watchers if field_int(row, "cardIndex", -1) == index), None
+            )
+            if seated_row is None:
+                continue
+            peer_look = watcher_look_seat(-1, index, num(peer_row, "targetX"), num(peer_row, "targetY"))
+            seated_look = watcher_look_seat(seat, index, num(seated_row, "targetX"), num(seated_row, "targetY"))
+            if peer_look is None or seated_look is None:
+                # Already reported by the per dump check; do not report twice.
+                continue
+            compared += 1
+            if peer_look != seated_look:
+                self.fail(
+                    stage,
+                    f"watcher {index} watches seat {peer_look} in the spectator view but seat "
+                    f"{seated_look} in the view of seat {seat}: the gaze has to rotate with the viewer",
+                )
+            elif peer_look >= 0:
+                looked += 1
+        if compared:
+            self.note(
+                f"{stage}: {compared} watcher gaze(s) compared between the spectator view and the "
+                f"seated view of seat {seat} (ticks {peer_tick} and {seated_tick}), {looked} name a seat"
+            )
+
+    def check_driver_gaze(self, stage: str) -> None:
+        """The acceptance driver aims `(80,-60)`, which is a little left of straight up.
+
+        The resolved seat is a decision at the table anchor, so that cursor has to
+        read as seat 1 (the right hand opponent, `OTHER_RIGHT_X` at +160). At least one
+        driven watcher snapshot has to show it: a gaze that names no seat would mean
+        the driver no longer produces a directional pose at all.
+        """
+        for tick, rows in self.spectator_snapshots():
+            for row in self.spectator_rows(rows):
+                index = field_int(row, "cardIndex", -1)
+                if index == SPECTATOR_OVERFLOW:
+                    continue
+                look = watcher_look_seat(-1, index, num(row, "targetX"), num(row, "targetY"))
+                if look == 1:
+                    self.note(
+                        f"{stage}: the driven watcher {index} at tick {tick} points at seat 1, which is "
+                        f"what the driver cursor (80,-60) selects"
+                    )
+                    return
+        self.fail(
+            stage,
+            "no snapshot of a driven watcher carries a gaze at seat 1, so the driver cursor (80,-60) "
+            "is not reflected in the projection",
+        )
+
+    def check_handoff_identity(self, stage: str) -> None:
+        """After a handoff the seat must read as AI, in the table and in the lobby."""
+        handoffs = [int(value) for value in re.findall(r"seat handoff; seat=(\d+)", self.log)]
+        if not handoffs:
+            self.fail(stage, "no 'seat handoff' line although the handoff driver reported completion")
+            return
+        seat = handoffs[-1]
+        # The name is the player facing one and may hold spaces ("AI A", a player
+        # called "two words"), so it is read up to the last ` skin=` on the line.
+        identities = re.findall(r"handoff identity; seat=(\d+) name=(.*) skin=(\S+)\s*$", self.log, re.M)
+        matching = [entry for entry in identities if int(entry[0]) == seat]
+        expected_name = f"AI {chr(ord('A') + seat)}"
+        if not matching:
+            self.fail(stage, f"seat {seat} was handed off without a 'handoff identity' line")
+        else:
+            name, skin = matching[-1][1], matching[-1][2]
+            if name != expected_name or skin != "default":
+                self.fail(stage, f"handoff identity of seat {seat} is '{name}'/'{skin}', expected '{expected_name}'/'default'")
+
+        # A dump taken before the handoff legitimately names the seat after the
+        # human who held it, so only snapshots at or after the handoff can say
+        # anything about the AI identity. `test handoff complete` is the only log
+        # line that records the tick; without it the handoff itself is unproven
+        # and the caller's marker check already reports that.
+        cutoffs = re.findall(r"test handoff complete; client_id=\d+ seat=(\d+) tick=(-?\d+)", self.log)
+        handoff_tick = -1
+        for cut_seat, cut_tick in cutoffs:
+            if int(cut_seat) == seat:
+                handoff_tick = int(cut_tick)
+        if handoff_tick < 0:
+            self.fail(stage, f"seat {seat} was handed off without a 'test handoff complete' line, its tick is unknown")
+            return
+
+        table_clients = table_dump_clients(self.directory)
+        # The table side of the seat: every seated viewer sees the handed off seat
+        # as one of its avatars, whatever relative seat it occupies. A spectator
+        # sees the same avatars, so its dumps count as well: after a handoff the
+        # client that left is not seated any more and a seated dump may not exist.
+        table_seen = []
+        for client in table_clients:
+            for path in table_dump_paths(self.directory, client):
+                for row in load_csv(path):
+                    if row["role"] == ROLE_AVATAR and field_int(row, "seat", -1) == seat:
+                        table_seen.append(row)
+        for path in spectator_dump_paths(self.directory):
+            for row in load_csv(path):
+                if row["role"] == ROLE_AVATAR and field_int(row, "seat", -1) == seat:
+                    table_seen.append(row)
+        table_after = [row for row in table_seen if row_tick(row) >= handoff_tick]
+        if not table_seen:
+            self.fail(stage, f"no table snapshot names seat {seat} at all")
+        elif not table_after:
+            # The run had no seated client after the handoff, so the table side of
+            # the claim was never observed. Reading the newest pre-handoff row
+            # would report the old owner's name as a handoff bug, which it is not.
+            self.fail(
+                stage,
+                f"no table snapshot of seat {seat} at or after the handoff at tick {handoff_tick}, "
+                f"the table side was not observed (newest table row is tick {max(row_tick(row) for row in table_seen)})",
+            )
+        else:
+            latest = max(table_after, key=lambda row: row_tick(row))
+            if latest["name"] != expected_name or latest["skin"] != "default":
+                self.fail(
+                    stage,
+                    f"table avatar of handed off seat {seat} reads '{latest['name']}'/'{latest['skin']}' "
+                    f"at tick {row_tick(latest)}, expected '{expected_name}'/'default'",
+                )
+            else:
+                self.note(f"{stage}: table avatar of seat {seat} reads '{expected_name}'/'default'")
+
+        # The lobby side: the thumbnail of the same seat, for the client that
+        # returned to the lobby. The same cutoff applies: a lobby dump written
+        # while the human still held the seat shows the human.
+        lobby_seen = []
+        for client in find_clients(self.directory, "lobby"):
+            for row in load_dump(self.directory, f"projection-lobby-client{client}"):
+                if row["role"] == ROLE_LOBBY_AVATAR and field_int(row, "seat", -1) == seat:
+                    lobby_seen.append(row)
+        lobby_after = [row for row in lobby_seen if row_tick(row) >= handoff_tick]
+        if not lobby_seen:
+            self.note(f"{stage}: no lobby thumbnail of seat {seat} was written, the lobby side was not asserted")
+        elif not lobby_after:
+            self.fail(
+                stage,
+                f"no lobby snapshot of seat {seat} at or after the handoff at tick {handoff_tick}, "
+                f"the lobby side was not observed",
+            )
+        else:
+            latest = max(lobby_after, key=lambda row: row_tick(row))
+            if latest["name"] != expected_name or latest["skin"] != "default":
+                self.fail(
+                    stage,
+                    f"lobby avatar of handed off seat {seat} reads '{latest['name']}'/'{latest['skin']}', "
+                    f"expected '{expected_name}'/'default'",
+                )
+            else:
+                self.note(f"{stage}: lobby avatar of seat {seat} reads '{expected_name}'/'default'")
+
+        # The seat is played by the server from now on, so the bot has to act.
+        last_handoff = self.log.rfind("seat handoff")
+        after = self.log[last_handoff:]
+        if re.search(rf"bot action; seat={seat} state=", after):
+            self.note(f"{stage}: the handed off seat kept acting through the server bot")
+        else:
+            self.fail(stage, f"the handed off seat {seat} never acted through the server bot")
 
     # ---- seated table -----------------------------------------------------
     def check_table(self, seat: int, client: int) -> None:
@@ -387,6 +1419,9 @@ class Checker:
             self.fail(stage, "no rows")
             return
         ox, oy = REGION_ORIGIN["table"]
+        # A seated viewer sees the watcher row too, on the same arc and with the
+        # same identities as the spectator view: both call one builder.
+        self.check_spectator_rows(stage, rows, ox, oy, seat)
         self.check_names(stage, rows)
 
         avatars = {int(row["relativeSeat"]): row for row in rows if row["role"] == ROLE_AVATAR}
@@ -424,6 +1459,82 @@ class Checker:
                 break
         if played:
             self.check_played_card_lands(f"table seat{seat} c{client}", seat, client)
+
+        # The bottom cards are public only after the landlord exists; the faces the
+        # viewer reads must not be its own private hand repeated.
+        private_skins = {row["skin"] for row in rows if row["role"] == ROLE_CARD_FACE and int(row["seat"]) == seat}
+        self.check_bottom_cards(stage, rows, private_skins, seat)
+
+        # The identity plates of all three seats: fully transparent body, only the
+        # name plate visible, and the label has to name the role of that seat. The
+        # viewer's own seat is labelled as well, because the role of the seat is
+        # public once the landlord is settled.
+        #
+        # They only exist once the landlord is settled: the builder gates them on
+        # the landlord seat, because a role plate before the bidding ends would
+        # state a role nobody has yet. A snapshot of a table that is still waiting
+        # for players therefore carries none, and that is correct.
+        labels = [row for row in rows if row["role"] == ROLE_SEAT_LABEL]
+        relative_seats = sorted(int(row["relativeSeat"]) for row in labels)
+        if not labels:
+            self.note(f"{stage}: no seat label, the landlord is not settled in this snapshot")
+        elif relative_seats != [0, 1, 2]:
+            self.fail(stage, f"seat labels on relative seats {relative_seats}, expected [0, 1, 2]")
+        for row in labels:
+            if row["skin"] != TRANSPARENT_SKIN:
+                self.fail(stage, f"seat label skin '{row['skin']}', expected {TRANSPARENT_SKIN}")
+            if row["name"] not in ("LANDLORD", "FARMER"):
+                self.fail(stage, f"seat label name '{row['name']}', expected LANDLORD or FARMER")
+            relative = int(row["relativeSeat"])
+            expected_seat = (seat + relative) % SEAT_COUNT
+            if int(row["seat"]) != expected_seat:
+                self.fail(stage, f"seat label on relative seat {relative} carries seat {row['seat']}, expected {expected_seat}")
+            # The own plate has no side offset: it sits in the lower left corner,
+            # clear of the hand and opposite the commit hint.
+            if relative == 0:
+                if abs(num(row, "x") - (ox + SELF_SEAT_LABEL_X)) > 1.5 or abs(num(row, "y") - (oy + SELF_SEAT_LABEL_Y)) > 1.5:
+                    self.fail(
+                        stage,
+                        f"own seat label at ({row['x']},{row['y']}), expected "
+                        f"({ox + SELF_SEAT_LABEL_X:g},{oy + SELF_SEAT_LABEL_Y:g})",
+                    )
+        named = {row["name"] for row in labels}
+        if labels:
+            # Every hand has exactly one landlord seat, and all three plates are
+            # drawn from the same session, so the row itself has to be consistent.
+            landlord_rows = [row for row in labels if row["name"] == "LANDLORD"]
+            farmer_rows = [row for row in labels if row["name"] == "FARMER"]
+            if len(landlord_rows) != 1 or len(farmer_rows) != 2:
+                self.fail(
+                    stage,
+                    f"seat labels carry {len(landlord_rows)} LANDLORD and {len(farmer_rows)} FARMER, expected 1 and 2",
+                )
+        if labels:
+            # The landlord plate has to name a seat the log also made the landlord.
+            # The three plates are drawn from one session, so the cross check is a
+            # consistency check between the snapshot and the settlement log, not a
+            # second opinion about the rules.
+            logged = self.landlord_seats()
+            label_seats = {int(row["seat"]) for row in labels if row["name"] == "LANDLORD"}
+            if not logged:
+                self.note(
+                    f"{stage}: no hand settled in this run, so the label seat cannot be cross checked against the log"
+                )
+            elif label_seats and not (label_seats & logged):
+                self.fail(
+                    stage,
+                    f"the LANDLORD label sits on seat(s) {sorted(label_seats)}, the log names {sorted(logged)}",
+                )
+
+        # The table's own LEAVE: one extra button, away from the four phase slots.
+        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave" and int(row["seat"]) < 0]
+        if len(table_leave) != 1:
+            self.fail(stage, f"{len(table_leave)} table LEAVE button(s), expected exactly 1")
+        elif abs(num(table_leave[0], "x") - (ox + TABLE_LEAVE_X)) > 1.5 or abs(num(table_leave[0], "y") - (oy + TABLE_LEAVE_Y)) > 1.5:
+            self.fail(
+                stage,
+                f"table LEAVE at ({table_leave[0]['x']},{table_leave[0]['y']}), expected ({ox + TABLE_LEAVE_X:g},{oy + TABLE_LEAVE_Y:g})",
+            )
 
         self.require_some_named_person(stage, rows)
 
@@ -491,13 +1602,76 @@ class Checker:
             regions = re.findall(r"flow change; client_id=\d+ flow=\d+ region=(\w+)", self.log)
             if regions and "lobby" not in regions:
                 self.fail(stage, "no client ever reached region=lobby after loading resources")
+            # The reveal never moves a client by itself, and the code room is the
+            # only gate: a run that loaded the list has to show an accepted answer
+            # before the lobby entry, and a rejected one must not open the lobby.
+            self.check_verification_gate(stage)
+            if "lobby entry confirmed" not in self.log:
+                self.fail(
+                    stage,
+                    "resources finished loading but no 'lobby entry confirmed' was logged: the room left on its own",
+                )
+            else:
+                self.note("lobby entry was confirmed by an explicit button press")
+        else:
+            # Without the resource room a client goes straight to the lobby, which is
+            # the documented behaviour of `sv_ddz_resource_room 0`. Nothing about the
+            # code gate can be asserted there, and pretending otherwise would fail a
+            # configuration that is working as intended.
+            if "verification enter" in self.log:
+                self.note("the code room was entered without a resource list, the gate was still exercised")
+                self.check_verification_gate(stage)
+
+    def check_verification_gate(self, stage: str) -> None:
+        """The code room has to be answered before the lobby entry, per client.
+
+        The log lines of one client are read in order: `verification enter`,
+        `verification rejected`, `verification accepted` and `lobby entry confirmed`.
+        A rejection therefore cannot be followed by a lobby entry of the same client
+        without an acceptance in between, which is exactly the rule the room exists
+        to enforce. `verification challenge` is only the round counter of a new code
+        and is not treated as an acceptance.
+        """
+        events: dict[int, list[str]] = {}
+        pattern = re.compile(
+            r"doudizhu: (verification enter|verification rejected|verification accepted|lobby entry confirmed); client_id=(\d+)",
+        )
+        for match in pattern.finditer(self.log):
+            events.setdefault(int(match.group(2)), []).append(match.group(1))
+        if not events:
+            self.fail(stage, "no code room event in the log, the lobby entry gate was never exercised")
+            return
+        entered = {client for client, sequence in events.items() if "verification enter" in sequence}
+        if not entered:
+            self.fail(stage, "no code room entry in the log, the lobby entry gate was never exercised")
+            return
+        accepted_any = False
+        for client in sorted(entered):
+            sequence = events[client]
+            pending = False
+            for event in sequence:
+                if event == "verification rejected":
+                    pending = True
+                elif event == "verification accepted":
+                    pending = False
+                    accepted_any = True
+                elif event == "lobby entry confirmed" and pending:
+                    self.fail(
+                        stage,
+                        f"client {client} confirmed the lobby entry after a rejected code and no accepted answer",
+                    )
+                    return
+        if not accepted_any:
+            self.fail(stage, "a code room was entered but no 'verification accepted' was ever logged")
+            return
+        self.note("the code room was answered before the lobby entry of every client")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check M2 three region Dou Dizhu projection dumps")
     parser.add_argument("--dir", required=True, help="run directory holding projection-*.csv and server.log")
     parser.add_argument("--server-log", default=None, help="server log path, default <dir>/server.log")
-    parser.add_argument("--stage", default="auto", choices=["auto", "resource", "lobby", "table", "spectator"])
+    parser.add_argument("--stage", default="auto", choices=["auto", "resource", "verification", "lobby", "table", "spectator"])
     args = parser.parse_args()
 
     directory = os.path.abspath(args.dir)
@@ -514,7 +1688,7 @@ def main() -> int:
         print("resource manifest: could not be parsed from resources.cpp")
 
     checker = Checker(directory, server_log)
-    stages = ["resource", "lobby", "table", "spectator"] if args.stage == "auto" else [args.stage]
+    stages = ["resource", "verification", "lobby", "table", "spectator"] if args.stage == "auto" else [args.stage]
     checked = 0
     for stage in stages:
         if stage == "table":
@@ -532,6 +1706,9 @@ def main() -> int:
         for client in clients:
             checked += 1
             getattr(checker, f"check_{stage}")(client)
+
+    if args.stage in ("auto", "spectator"):
+        checker.check_spectator_sequence()
 
     checker.check_log()
 

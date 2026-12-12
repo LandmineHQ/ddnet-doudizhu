@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import os
 import sys
 import tempfile
@@ -28,13 +29,23 @@ CSV_HEADER = [
     "tick", "role", "slot", "id", "seat", "relativeSeat", "cardIndex", "x", "y",
     "targetX", "targetY", "angle", "name", "skin", "weapon", "flags",
     "freezeStart", "freezeEnd", "jumpedTotal", "team", "score",
+    "direction", "jumped", "emote", "attackTick",
+    "verificationRound", "selectionCount",
 ]
+
+# The header an older server wrote: the four pose columns were added together with
+# the spectator projection. A checker that crashed on such a dump would refuse a
+# run that is otherwise complete.
+LEGACY_HEADER = CSV_HEADER[:21]
 
 # A log that satisfies the controller and think gate checks. Synthetic.
 BASE_LOG = """\
 2026-01-01 I doudizhu: controller initialized; seat_count=3
 2026-01-01 I doudizhu: resource room enter; client_id=0
 2026-01-01 I doudizhu: resource load done; client_id=0
+2026-01-01 I doudizhu: verification enter; client_id=0 flow=4 region=verification
+2026-01-01 I doudizhu: verification accepted; client_id=0 round=1
+2026-01-01 I doudizhu: lobby entry confirmed; client_id=0
 2026-01-01 I doudizhu: flow change; client_id=0 flow=1 region=lobby
 2026-01-01 I doudizhu: seat assigned; client_id=0 seat=0
 2026-01-01 I doudizhu: bot action; seat=1 state=PLAYING think_ticks=50
@@ -60,8 +71,9 @@ def write_dump(directory: str, base: str, rows: list[dict[str, str]]) -> None:
 
 
 def resource_rows(full: bool) -> list[dict[str, str]]:
-    """Resource room rows: the LOAD button plus (optionally) the whole 76 entry grid."""
-    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=0, y=90, skin="ddz1_button_load")]
+    """Resource room rows: the LOAD button plus (optionally) the whole 79 entry grid."""
+    ox, oy = cp.REGION_ORIGIN["resource"]
+    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + 90, skin="ddz1_button_load")]
     if not full:
         return rows
     manifest = cp.resource_manifest()
@@ -92,17 +104,147 @@ def lobby_rows() -> list[dict[str, str]]:
     ]
 
 
+def verification_rows(round_index: int = 1, selection: int = 0, candidates: list[str] | None = None,
+                     code: list[str] | None = None) -> list[dict[str, str]]:
+    """Code room rows: three prompt sections, a status line, four code cards, eight
+    candidates and one CONFIRM button. Synthetic, laid out with the same constants
+    the checker and the server use."""
+    ox, oy = cp.REGION_ORIGIN["verification"]
+    if candidates is None:
+        candidates = ["ddz1_3s", "ddz1_5h", "ddz1_8c", "ddz1_jd", "ddz1_qs", "ddz1_kh", "ddz1_2c", "ddz1_9d"]
+    if code is None:
+        # A subsequence of the candidates, in an order of its own.
+        code = [candidates[0], candidates[4], candidates[2], candidates[6]]
+    extra = {"verificationRound": str(round_index), "selectionCount": str(selection)}
+    rows: list[dict[str, str]] = []
+    prompts = ["请按顺序", "点击以下", "卡牌"]
+    # Slots mirror CVisualId: the prompt is the hint slot, the two status lines borrow
+    # the seat label slots, the status uses the table leave slot, the code cards borrow
+    # the played card slots and CONFIRM takes button slot 1.
+    prompt_slots = [44, 48, 49]
+    for index, text in enumerate(prompts):
+        rows.append(
+            row(
+                role="hint",
+                slot=prompt_slots[index],
+                id=prompt_slots[index],
+                cardIndex=index + 1,
+                x=ox - 120.0 + 120.0 * index,
+                y=oy - 230,
+                name=text,
+                skin=cp.TRANSPARENT_SKIN,
+                **extra,
+            )
+        )
+    rows.append(
+        row(
+            role="hint",
+            slot=50,
+            id=50,
+            cardIndex=4,
+            x=ox + 250,
+            y=oy + 250,
+            name="依次选择",
+            skin=cp.TRANSPARENT_SKIN,
+            **extra,
+        )
+    )
+    for index, skin in enumerate(code):
+        rows.append(
+            row(
+                role="code-card",
+                slot=20 + index,
+                id=20 + index,
+                cardIndex=index,
+                x=ox - cp.VERIFICATION_CODE_STEP_X * 1.5 + cp.VERIFICATION_CODE_STEP_X * index,
+                y=oy + cp.VERIFICATION_CODE_Y,
+                skin=skin,
+                **extra,
+            )
+        )
+    for index, skin in enumerate(candidates):
+        rows.append(
+            row(
+                role="card-face",
+                slot=index,
+                id=index,
+                cardIndex=index,
+                x=ox + cp.VERIFICATION_FIRST_X + cp.VERIFICATION_STEP_X * (index % cp.VERIFICATION_COLUMNS),
+                y=oy + cp.VERIFICATION_CANDIDATE_Y[index // cp.VERIFICATION_COLUMNS],
+                skin=skin,
+                **extra,
+            )
+        )
+    rows.append(
+        row(
+            role="button",
+            slot=41,
+            id=41,
+            cardIndex=1,
+            x=ox + cp.VERIFICATION_CONFIRM[0],
+            y=oy + cp.VERIFICATION_CONFIRM[1],
+            skin="ddz1_button_confirm",
+            **extra,
+        )
+    )
+    return rows
+
+
 def table_rows(seat: int) -> list[dict[str, str]]:
     ox, oy = cp.REGION_ORIGIN["table"]
     return [
         row(role="avatar", id=30, seat=seat, relativeSeat=0, x=ox, y=oy, name="A", skin="default"),
         row(role="avatar", id=31, seat=(seat + 1) % 3, relativeSeat=1, x=ox + 160, y=oy - 260, name="AI B", skin="default"),
         row(role="avatar", id=32, seat=(seat + 2) % 3, relativeSeat=2, x=ox - 160, y=oy - 260, name="AI C", skin="default"),
+        # Identity plates: a transparent body, only the name plate is visible. One
+        # seat is the landlord, the other two are farmers, and the viewer's own
+        # plate sits in the lower left corner because relative seat 0 is the anchor.
+        row(
+            role="seat-label",
+            id=33,
+            seat=(seat + 1) % 3,
+            relativeSeat=1,
+            x=ox + 160 + cp.SEAT_LABEL_OFFSET_X,
+            y=oy - 260,
+            name="LANDLORD",
+            skin="ddz1_transparent",
+        ),
+        row(
+            role="seat-label",
+            id=34,
+            seat=(seat + 2) % 3,
+            relativeSeat=2,
+            x=ox - 160 - cp.SEAT_LABEL_OFFSET_X,
+            y=oy - 260,
+            name="FARMER",
+            skin="ddz1_transparent",
+        ),
+        row(
+            role="seat-label",
+            id=35,
+            seat=seat,
+            relativeSeat=0,
+            x=ox + cp.SELF_SEAT_LABEL_X,
+            y=oy + cp.SELF_SEAT_LABEL_Y,
+            name="FARMER",
+            skin="ddz1_transparent",
+        ),
         row(role="card-face", id=40, seat=seat, cardIndex=0, x=ox, y=oy + 200, skin="ddz1_3s"),
         row(role="card-back", id=41, seat=(seat + 1) % 3, cardIndex=0, x=ox + 160, y=oy - 200, skin="ddz1_back"),
         row(role="played-card", id=42, seat=seat, cardIndex=0, x=ox, y=oy - 100, skin="ddz1_ks"),
         row(role="hint", id=43, slot=9, x=ox + 300, y=oy + 90, name="SPACE / CLICK", skin="default"),
         row(role="button", id=44, slot=1, cardIndex=0, x=ox, y=oy + 90, skin="ddz1_button_play"),
+        # The table's own LEAVE sits away from the four phase slots.
+        row(
+            role="button",
+            id=45,
+            slot=25,
+            cardIndex=0,
+            seat=-1,
+            x=ox + cp.TABLE_LEAVE_X,
+            y=oy + cp.TABLE_LEAVE_Y,
+            skin="ddz1_button_leave",
+        ),
     ]
 
 
@@ -111,8 +253,142 @@ def spectator_rows() -> list[dict[str, str]]:
     return [
         row(role="card-back", id=50, seat=0, cardIndex=0, x=ox, y=oy + 200, skin="ddz1_back"),
         row(role="played-card", id=51, seat=1, cardIndex=0, x=ox, y=oy - 100, skin="ddz1_qh"),
-        row(role="button", id=52, slot=1, cardIndex=0, x=ox, y=oy + 90, skin="ddz1_button_leave"),
+        # The spectator LEAVE shares the table's own lower right corner so it can
+        # never sit on the centre seat's card backs.
+        row(
+            role="button",
+            id=52,
+            slot=1,
+            cardIndex=0,
+            seat=-1,
+            x=ox + cp.SPECTATOR_LEAVE_X,
+            y=oy + cp.SPECTATOR_LEAVE_Y,
+            skin="ddz1_button_leave",
+        ),
     ]
+
+
+def watcher_gaze(slot: int, viewer_seat: int, seat: int) -> tuple[float, float]:
+    """Quantized gaze of a watcher drawn at `slot` looking at authoritative `seat`.
+
+    Mirrors `doudizhu::SpectatorLookDirection` together with the dump's
+    `round_to_int(vector * 100)`: the direction leaves the watcher's own arc slot and
+    lands on the seat as this viewer sees it. Computing the expected value here, from
+    the same geometry the server uses, keeps the fixtures independent of any single
+    hardcoded coordinate.
+    """
+    relative = seat if viewer_seat < 0 else (seat - viewer_seat) % 3
+    from_x, from_y = cp.spectator_offset(slot)
+    to_x, to_y = cp.SEAT_OFFSET[relative]
+    dx, dy = to_x - from_x, to_y - from_y
+    length = math.hypot(dx, dy)
+    return round(dx / length * 100), round(dy / length * 100)
+
+
+def watcher_row(
+    index: int,
+    name: str | None = None,
+    skin: str | None = None,
+    tick: int = 0,
+    viewer_seat: int = -1,
+    look_seat: int = -1,
+) -> dict[str, str]:
+    """One real watcher avatar at its side position, neutral pose."""
+    ox, oy = cp.REGION_ORIGIN["table"]
+    offset_x, offset_y = cp.spectator_offset(index)
+    target_x, target_y = (0, 100) if look_seat < 0 else watcher_gaze(index, viewer_seat, look_seat)
+    return row(
+        tick=tick,
+        role="spectator-avatar",
+        id=60 + index,
+        seat=-1,
+        relativeSeat=-1,
+        cardIndex=index,
+        x=ox + offset_x,
+        y=oy + offset_y,
+        targetX=target_x,
+        targetY=target_y,
+        name=name if name is not None else f"watcher{index}",
+        skin=skin if skin is not None else f"skin{index}",
+        weapon=-1,
+        score=index + 1,
+        direction=0,
+        jumped=0,
+        emote=cp.NEUTRAL_EYE_EMOTE,
+        attackTick=0,
+    )
+
+
+def overflow_row(tick: int = 0) -> dict[str, str]:
+    """The sixth slot: an unnamed-on-the-wire indicator standing for nobody."""
+    ox, oy = cp.REGION_ORIGIN["table"]
+    offset_x, offset_y = cp.spectator_offset(cp.SPECTATOR_OVERFLOW)
+    return row(
+        tick=tick,
+        role="spectator-avatar",
+        id=59,
+        seat=-1,
+        relativeSeat=-1,
+        cardIndex=cp.SPECTATOR_OVERFLOW,
+        x=ox + offset_x,
+        y=oy + offset_y,
+        targetX=0,
+        targetY=100,
+        name=cp.SPECTATOR_OVERFLOW_TEXT,
+        skin="default",
+        weapon=-1,
+        score=cp.SPECTATOR_OVERFLOW + 1,
+        direction=0,
+        jumped=0,
+        emote=cp.NEUTRAL_EYE_EMOTE,
+        attackTick=0,
+    )
+
+
+def spectator_dump(
+    count: int,
+    overflow: bool = False,
+    tick: int = 0,
+    viewer_seat: int = -1,
+    look_seats: dict[int, int] | None = None,
+) -> list[dict[str, str]]:
+    """A full spectator snapshot: the base objects plus `count` watchers."""
+    rows = spectator_rows()
+    seats = look_seats or {}
+    for index in range(count):
+        rows.append(watcher_row(index, tick=tick, viewer_seat=viewer_seat, look_seat=seats.get(index, -1)))
+    if overflow:
+        rows.append(overflow_row(tick=tick))
+    return rows
+
+
+def seated_dump(
+    seat: int,
+    count: int = 5,
+    overflow: bool = True,
+    tick: int = 0,
+    look_seats: dict[int, int] | None = None,
+) -> list[dict[str, str]]:
+    """A seated table snapshot carrying the same watcher row the spectator sees."""
+    rows = table_rows(seat)
+    for entry in rows:
+        entry["tick"] = str(tick)
+    seats = look_seats or {}
+    for index in range(count):
+        rows.append(watcher_row(index, tick=tick, viewer_seat=seat, look_seat=seats.get(index, -1)))
+    if overflow:
+        rows.append(overflow_row(tick=tick))
+    return rows
+
+
+def write_legacy_dump(directory: str, base: str, rows: list[dict[str, str]]) -> None:
+    """Write a dump with the pre spectator header, i.e. without the pose columns."""
+    path = os.path.join(directory, base + ".csv")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=LEGACY_HEADER, extrasaction="ignore")
+        writer.writeheader()
+        for entry in rows:
+            writer.writerow(entry)
 
 
 class CheckerTest(unittest.TestCase):
@@ -130,15 +406,15 @@ class CheckerTest(unittest.TestCase):
         return cp.Checker(self.dir, self.log)
 
     # ---- manifest ---------------------------------------------------------
-    def test_manifest_has_76_unique_entries(self) -> None:
+    def test_manifest_has_79_unique_entries(self) -> None:
         manifest = cp.resource_manifest()
-        self.assertEqual(len(manifest), 76)
-        self.assertEqual(len(set(manifest)), 76)
+        self.assertEqual(len(manifest), 79)
+        self.assertEqual(len(set(manifest)), 79)
         self.assertEqual(manifest[0], "ddz1_3s")
         self.assertEqual(manifest[51], "ddz1_2d")
-        self.assertEqual(manifest[52:56], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_button"])
-        self.assertEqual(manifest[56], "ddz1_button_ready")
-        self.assertEqual(manifest[-1], "ddz1_button_leave")
+        self.assertEqual(manifest[52:57], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"])
+        self.assertEqual(manifest[57], "ddz1_button_ready")
+        self.assertEqual(manifest[-2:], ["ddz1_button_verify", "ddz1_button_confirm"])
 
     # ---- resource room ----------------------------------------------------
     def test_resource_full_grid_passes(self) -> None:
@@ -171,11 +447,37 @@ class CheckerTest(unittest.TestCase):
         checker = self.checker()
         checker.check_resource(0)
         self.assertEqual(checker.failures, [])
-        self.assertTrue(any("PENDING only" in note for note in checker.notes))
+        self.assertTrue(any("offers nothing to press" in note for note in checker.notes))
+
+    def test_resource_ready_offers_verify(self) -> None:
+        # Once the list has settled the room offers VERIFY instead of LOAD: the
+        # reveal never moves the client by itself, and the lobby is entered only
+        # through the code room, so a plain JOIN must not appear here at all.
+        ox, oy = cp.REGION_ORIGIN["resource"]
+        rows = [entry for entry in resource_rows(full=True) if entry["role"] != "button"]
+        rows.append(row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + 90, skin="ddz1_button_verify"))
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("VERIFY is offered" in note for note in checker.notes))
+
+    def test_resource_join_button_is_a_foreign_button(self) -> None:
+        # The room no longer has a JOIN: a dump that still shows one means the old
+        # confirm path is reachable, which is exactly the regression this stage
+        # exists to catch.
+        ox, oy = cp.REGION_ORIGIN["resource"]
+        rows = [entry for entry in resource_rows(full=True) if entry["role"] != "button"]
+        rows.append(row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + 90, skin="ddz1_button_join"))
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("foreign button" in message for message in checker.failures))
 
     def test_resource_foreign_button_fails(self) -> None:
+        ox, oy = cp.REGION_ORIGIN["resource"]
         rows = resource_rows(full=True)
-        rows.append(row(role="button", slot=6, id=11, cardIndex=1, x=-4096, y=90, skin="ddz1_button_join"))
+        rows.append(row(role="button", slot=6, id=11, cardIndex=1, x=ox, y=oy + 90, skin="ddz1_button_spectate"))
         write_dump(self.dir, "projection-resource-client0", rows)
         checker = self.checker()
         checker.check_resource(0)
@@ -188,6 +490,164 @@ class CheckerTest(unittest.TestCase):
         checker = self.checker()
         checker.check_resource(0)
         self.assertTrue(any("hide names" in message for message in checker.failures))
+
+    # ---- verification room ------------------------------------------------
+    def test_verification_passes(self) -> None:
+        write_dump(self.dir, "projection-verification-client0", verification_rows())
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("no code room input snapshots" in note for note in checker.notes))
+
+    def test_verification_selected_candidate_is_lifted(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["role"] == cp.ROLE_CARD_FACE and entry["cardIndex"] == "2":
+                entry["y"] = str(float(entry["y"]) - cp.VERIFICATION_SELECTED_LIFT)
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertEqual(checker.failures, [])
+
+    def test_verification_wrong_candidate_height_fails(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["role"] == cp.ROLE_CARD_FACE and entry["cardIndex"] == "0":
+                entry["y"] = str(float(entry["y"]) - 40)
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("candidate 0 y=" in message for message in checker.failures))
+
+    def test_verification_missing_candidate_fails(self) -> None:
+        rows = [entry for entry in verification_rows() if not (entry["role"] == cp.ROLE_CARD_FACE and entry["cardIndex"] == "7")]
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("7 candidates" in message for message in checker.failures))
+
+    def test_verification_repeated_candidate_fails(self) -> None:
+        rows = verification_rows()
+        faces = [entry for entry in rows if entry["role"] == cp.ROLE_CARD_FACE]
+        faces[1]["skin"] = faces[0]["skin"]
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("candidate row repeats" in message for message in checker.failures))
+
+    def test_verification_code_outside_the_candidates_fails(self) -> None:
+        rows = verification_rows()
+        codes = [entry for entry in rows if entry["role"] == cp.ROLE_CODE_CARD]
+        codes[0]["skin"] = "ddz1_ks"
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("is not among the eight candidates" in message for message in checker.failures))
+
+    def test_verification_repeated_code_card_fails(self) -> None:
+        rows = verification_rows()
+        codes = [entry for entry in rows if entry["role"] == cp.ROLE_CODE_CARD]
+        codes[3]["skin"] = codes[0]["skin"]
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("code repeats a card" in message for message in checker.failures))
+
+    def test_verification_wrong_code_row_fails(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["role"] == cp.ROLE_CODE_CARD and entry["cardIndex"] == "2":
+                entry["x"] = str(float(entry["x"]) + 30)
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("code card 2 x=" in message for message in checker.failures))
+
+    def test_verification_wrong_confirm_position_fails(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["skin"] == "ddz1_button_confirm":
+                entry["y"] = str(float(entry["y"]) - 60)
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("CONFIRM at" in message for message in checker.failures))
+
+    def test_verification_foreign_button_fails(self) -> None:
+        rows = verification_rows()
+        rows.append(row(role="button", slot=9, id=90, cardIndex=2, x=0, y=0, skin="ddz1_button_join"))
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("foreign button" in message for message in checker.failures))
+
+    def test_verification_missing_instruction_fails(self) -> None:
+        rows = [entry for entry in verification_rows() if not (entry["role"] == cp.ROLE_HINT and entry["cardIndex"] == "3")]
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("3 instruction labels" in message for message in checker.failures))
+
+    def test_verification_instruction_too_long_fails(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["role"] == cp.ROLE_HINT and entry["cardIndex"] == "1":
+                entry["name"] = "请按顺序点击以下卡牌"
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("the name field holds" in message for message in checker.failures))
+
+    def test_verification_named_card_fails(self) -> None:
+        rows = verification_rows()
+        for entry in rows:
+            if entry["role"] == cp.ROLE_CODE_CARD:
+                entry["name"] = "3S"
+                break
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("hide names" in message for message in checker.failures))
+
+    def test_verification_foreign_role_fails(self) -> None:
+        rows = verification_rows()
+        rows.append(row(role="avatar", slot=60, id=91, seat=0, relativeSeat=0, x=0, y=0, name="A", skin="default"))
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("foreign object" in message for message in checker.failures))
+
+    def test_verification_duplicate_slot_fails(self) -> None:
+        rows = verification_rows()
+        rows.append(row(role="button", slot="0", id=92, cardIndex=1, x=0, y=300, skin="ddz1_button_confirm"))
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("share one slot" in message or "CONFIRM buttons" in message for message in checker.failures))
+
+    def test_verification_history_proves_the_refresh(self) -> None:
+        write_dump(self.dir, "projection-verification-client0", verification_rows(round_index=2))
+        write_dump(self.dir, "projection-verification-client0-t100-step1", verification_rows(round_index=1, selection=4))
+        write_dump(self.dir, "projection-verification-client0-t200-step1", verification_rows(round_index=2))
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertEqual(checker.failures, [])
+
+    def test_verification_history_refresh_keeping_the_selection_fails(self) -> None:
+        write_dump(self.dir, "projection-verification-client0", verification_rows(round_index=2))
+        write_dump(self.dir, "projection-verification-client0-t100-step1", verification_rows(round_index=1, selection=4))
+        write_dump(self.dir, "projection-verification-client0-t200-step1", verification_rows(round_index=2, selection=2))
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("still selected" in message for message in checker.failures))
+
+    def test_verification_history_without_a_consecutive_round_fails(self) -> None:
+        write_dump(self.dir, "projection-verification-client0", verification_rows(round_index=3))
+        write_dump(self.dir, "projection-verification-client0-t100-step1", verification_rows(round_index=1, selection=4))
+        write_dump(self.dir, "projection-verification-client0-t200-step1", verification_rows(round_index=3))
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertTrue(any("without a consecutive step" in message for message in checker.failures))
 
     # ---- lobby ------------------------------------------------------------
     def test_lobby_passes(self) -> None:
@@ -208,11 +668,12 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(checker.failures, [])
 
     def test_table_all_persons_nameless_fails(self) -> None:
-        # Three avatars with no name at all is not an empty chair: the whole name
-        # layer would be missing, so this direction is asserted.
+        # Every name carrying object without a name is not an empty chair: the whole
+        # name layer would be missing, so this direction is asserted. The identity
+        # plates count as persons for this rule, so they are cleared too.
         rows = table_rows(0)
         for entry in rows:
-            if entry["role"] == "avatar":
+            if entry["role"] in ("avatar", "lobby-avatar", "chat-head", "seat-label"):
                 entry["name"] = ""
         write_dump(self.dir, "projection-viewer0-client0", rows)
         checker = self.checker()
@@ -254,8 +715,9 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(checker.failures, [])
 
     def test_spectator_card_face_fails(self) -> None:
+        ox, oy = cp.REGION_ORIGIN["table"]
         rows = spectator_rows()
-        rows.append(row(role="card-face", id=60, seat=0, x=4096, y=200, skin="ddz1_3s"))
+        rows.append(row(role="card-face", id=60, seat=0, x=ox, y=oy + 200, skin="ddz1_3s"))
         write_dump(self.dir, "projection-spectator-client1", rows)
         checker = self.checker()
         checker.check_spectator(1)
@@ -269,12 +731,563 @@ class CheckerTest(unittest.TestCase):
         self.assertTrue(any("LEAVE" in message for message in checker.failures))
 
     def test_spectator_played_card_off_centre_fails(self) -> None:
+        # A card past the centre row is outside the slide on either rule: the old
+        # exact y check and the segment check both reject it.
         rows = spectator_rows()
         rows[1]["y"] = "-40"
         write_dump(self.dir, "projection-spectator-client1", rows)
         checker = self.checker()
         checker.check_spectator(1)
-        self.assertTrue(any("played card at y" in message for message in checker.failures))
+        self.assertTrue(any("played card" in message for message in checker.failures))
+
+    def test_spectator_played_card_mid_slide_passes(self) -> None:
+        # The spectator view runs the same slide as the table view
+        # (presentation.cpp: one progress value interpolates both axes), so a dump
+        # taken while the card is in flight must not be a failure. The point below
+        # is the halfway mark from relative seat 1 to the single centred slot.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        owner_x, owner_y = cp.SEAT_OFFSET[1]
+        progress = 0.5
+        owner_world_x = ox + owner_x
+        owner_world_y = oy + owner_y
+        target_world_x = ox
+        target_world_y = oy + cp.TABLE_CENTER_Y
+        rows = spectator_rows()
+        played = next(entry for entry in rows if entry["role"] == "played-card")
+        played["relativeSeat"] = "1"
+        played["x"] = str(owner_world_x + (target_world_x - owner_world_x) * progress)
+        played["y"] = str(owner_world_y + (target_world_y - owner_world_y) * progress)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertEqual(checker.failures, [])
+
+    def test_spectator_played_card_off_slide_fails(self) -> None:
+        # Halfway down the slide but 600 units sideways: even the widest legal row
+        # reaches only about 242 units from the axis, so no slot is that far out.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        owner_x, owner_y = cp.SEAT_OFFSET[1]
+        rows = spectator_rows()
+        played = next(entry for entry in rows if entry["role"] == "played-card")
+        played["relativeSeat"] = "1"
+        played["y"] = str(oy + owner_y + ((oy + cp.TABLE_CENTER_Y) - (oy + owner_y)) * 0.5)
+        played["x"] = str(ox + 600.0)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("lies off the slide" in message for message in checker.failures))
+
+    # ---- watcher row ------------------------------------------------------
+    def test_spectator_leave_uses_the_shared_corner(self) -> None:
+        ox, oy = cp.REGION_ORIGIN["table"]
+        self.assertEqual((cp.SPECTATOR_LEAVE_X, cp.SPECTATOR_LEAVE_Y), (cp.TABLE_LEAVE_X, cp.TABLE_LEAVE_Y))
+        rows = spectator_rows()
+        leave = next(entry for entry in rows if entry["skin"] == "ddz1_button_leave")
+        self.assertAlmostEqual(float(leave["x"]), ox + cp.TABLE_LEAVE_X)
+        self.assertAlmostEqual(float(leave["y"]), oy + cp.TABLE_LEAVE_Y)
+
+    def test_spectator_leave_in_the_old_centre_spot_fails(self) -> None:
+        # The defect the user reported: LEAVE drawn where the centre seat's hand is.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = spectator_rows()
+        leave = next(entry for entry in rows if entry["skin"] == "ddz1_button_leave")
+        leave["x"], leave["y"] = str(ox), str(oy + 90)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("spectator LEAVE at" in message for message in checker.failures))
+
+    def test_watcher_counts_pass(self) -> None:
+        # 0 watchers is legal (nobody watches yet); 1 and 5 are the ordinary cases;
+        # a fifth plus the indicator is the crowded case. Six objects never exist:
+        # the sixth slot is the indicator itself.
+        for count, overflow in ((0, False), (1, False), (4, False), (5, False), (5, True)):
+            write_dump(self.dir, "projection-spectator-client1", spectator_dump(count, overflow=overflow))
+            checker = self.checker()
+            checker.check_spectator(1)
+            self.assertEqual(checker.failures, [], f"{count} watchers, overflow={overflow}")
+
+    def test_watcher_positions_are_the_outer_arc(self) -> None:
+        rows = spectator_dump(5, overflow=True)
+        watchers = [entry for entry in rows if entry["role"] == "spectator-avatar"]
+        positions = sorted((float(entry["x"]), float(entry["y"])) for entry in watchers)
+        ox, oy = cp.REGION_ORIGIN["table"]
+        expected = sorted((ox + cp.spectator_offset(index)[0], oy + cp.spectator_offset(index)[1]) for index in range(6))
+        self.assertEqual(positions, expected)
+        # The reserved seventh position never carries an object. It is the point
+        # that closes the arc on the axis, not a slot of its own.
+        self.assertNotIn((ox + cp.SPECTATOR_ARC_RX, oy + cp.SPECTATOR_ARC_CENTER_Y), positions)
+
+    def test_legacy_dump_without_pose_columns_passes(self) -> None:
+        # A dump written before the pose columns existed has no direction/jumped/
+        # emote/attackTick keys; the checker has to read them as neutral.
+        write_legacy_dump(self.dir, "projection-spectator-client1", spectator_dump(5))
+        rows = cp.load_dump(self.dir, "projection-spectator-client1")
+        self.assertNotIn("direction", rows[0])
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertEqual(checker.failures, [])
+
+    def test_overflow_with_a_real_name_fails(self) -> None:
+        rows = spectator_dump(5, overflow=True)
+        next(entry for entry in rows if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW))["name"] = "watcher6"
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("overflow indicator name" in message for message in checker.failures))
+
+    def test_overflow_with_a_real_skin_fails(self) -> None:
+        rows = spectator_dump(5, overflow=True)
+        next(entry for entry in rows if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW))["skin"] = "ddz1_default"
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("overflow indicator uses skin" in message for message in checker.failures))
+
+    def test_overflow_carrying_a_pose_fails(self) -> None:
+        for key, value in (("emote", "2"), ("direction", "-1"), ("jumped", "1")):
+            rows = spectator_dump(5, overflow=True)
+            next(entry for entry in rows if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW))[key] = value
+            write_dump(self.dir, "projection-spectator-client1", rows)
+            checker = self.checker()
+            checker.check_spectator(1)
+            self.assertTrue(
+                any(f"overflow indicator carries {key}" in message for message in checker.failures), f"key {key}"
+            )
+
+    def test_two_overflow_indicators_fail(self) -> None:
+        rows = spectator_dump(5, overflow=True)
+        twin = dict(overflow_row())
+        twin["id"] = "58"  # distinct id, so only the duplicate indicator rule can fire
+        rows.append(twin)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("overflow indicator" in message and "expected at most 1" in message for message in checker.failures))
+
+    def test_overflow_without_crowd_fails(self) -> None:
+        # Four watchers and an indicator: nobody was pushed out, so nothing may say so.
+        rows = spectator_dump(4, overflow=True)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("at most five watchers exist" in message for message in checker.failures))
+
+    def test_watcher_slot_beyond_the_row_fails(self) -> None:
+        rows = spectator_dump(5)
+        extra = watcher_row(0)
+        extra.update({"id": "70", "cardIndex": "6"})
+        rows.append(extra)
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("slot index 6" in message for message in checker.failures))
+
+    def test_watcher_slot_gap_fails(self) -> None:
+        # Slots 0 and 2 without 1 would leave a hole in the side column.
+        rows = spectator_rows()
+        rows.append(watcher_row(0))
+        rows.append(watcher_row(2))
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("contiguous run" in message for message in checker.failures))
+
+    def test_duplicate_projected_id_fails(self) -> None:
+        rows = spectator_dump(5)
+        next(entry for entry in rows if entry["cardIndex"] == "1")["id"] = "60"
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("duplicate projected id" in message for message in checker.failures))
+
+    def test_watcher_offsets_follow_the_source(self) -> None:
+        # An outer arc around the table centre, not two straight columns: the left
+        # three slots take the negative x side and the right three are the mirror
+        # image. Checking the formula rather than a literal table keeps the checker
+        # and presentation.cpp (CLayout::SpectatorOffset) in step.
+        for index in range(cp.SPECTATOR_POSITIONS):
+            radians = math.radians(cp.SPECTATOR_ARC_ANGLES[index])
+            outward = cp.SPECTATOR_ARC_RX * math.cos(radians)
+            x = outward if index >= 3 else -outward
+            y = cp.SPECTATOR_ARC_CENTER_Y - cp.SPECTATOR_ARC_RY * math.sin(radians)
+            self.assertEqual(cp.spectator_offset(index), (x, y))
+        # The left arc is left of the axis, the right arc right of it.
+        self.assertLess(cp.spectator_offset(0)[0], 0.0)
+        self.assertLess(cp.spectator_offset(2)[0], 0.0)
+        self.assertGreater(cp.spectator_offset(3)[0], 0.0)
+        self.assertGreater(cp.spectator_offset(cp.SPECTATOR_OVERFLOW)[0], 0.0)
+        # Mirror images, and every real slot further from the table centre than the
+        # wood of the table (360 units).
+        for index in range(3):
+            x, y = cp.spectator_offset(index)
+            mirror_x, mirror_y = cp.spectator_offset(5 - index)
+            self.assertAlmostEqual(x, -mirror_x, places=6)
+            self.assertAlmostEqual(y, mirror_y, places=6)
+            distance = math.hypot(x, y - cp.SPECTATOR_ARC_CENTER_Y)
+            self.assertGreater(distance, cp.SPECTATOR_MIN_RADIUS)
+        # The reserved seventh position closes the arc on the axis and out of range
+        # reads as the origin.
+        self.assertEqual(cp.spectator_offset(cp.SPECTATOR_POSITIONS - 1), (cp.SPECTATOR_ARC_RX, cp.SPECTATOR_ARC_CENTER_Y))
+        self.assertEqual(cp.spectator_offset(cp.SPECTATOR_POSITIONS), (0.0, 0.0))
+        self.assertEqual(cp.spectator_offset(-1), (0.0, 0.0))
+
+    # ---- watcher row across viewers and the handoff ------------------------
+    def write_log(self, text: str) -> None:
+        with open(self.log, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def handoff_log(self, *, with_handoff: bool = True, name: str = "AI A", bot_action: bool = True) -> str:
+        lines = [
+            "doudizhu: controller initialized; seat_count=3",
+            "doudizhu: resource room enter; client_id=0",
+            "doudizhu: resource load done; client_id=0",
+            "doudizhu: lobby entry confirmed; client_id=0",
+            "doudizhu: flow change; client_id=0 flow=1 region=lobby",
+            "doudizhu: seat assigned; client_id=0 seat=0",
+        ]
+        if with_handoff:
+            lines.append("doudizhu: seat handoff; seat=0 client_id=0 state=PLAYING hand=17")
+            lines.append(f"doudizhu: handoff identity; seat=0 name={name} skin=default")
+        lines.append("doudizhu-test: test handoff complete; client_id=0 seat=0 tick=1200")
+        if bot_action:
+            lines.append("doudizhu: bot action; seat=0 state=PLAYING think_ticks=50 level=advanced type=play")
+        lines.append("doudizhu-test: spectator action driven; client_id=1 direction=1 jump=0 tick=1300")
+        lines.append("doudizhu-test: emoticon routed; sender=1 receiver=2 visual_id=61 tick=1400")
+        return "\n".join(lines) + "\n"
+
+    def handoff_dumps(
+        self,
+        *,
+        table_name: str = "AI A",
+        lobby_name: str = "AI A",
+        pose: bool = True,
+        table_tick: int = 1500,
+        lobby_tick: int = 1300,
+        look_seats: dict[int, int] | None = None,
+    ) -> None:
+        seats = {0: 1, 1: 2, 2: 0, 3: 1, 4: 2} if look_seats is None else look_seats
+        seat_rows = table_rows(0)
+        own_avatar = next(entry for entry in seat_rows if entry["role"] == "avatar" and entry["seat"] == "0")
+        own_avatar["name"] = table_name
+        # The identity rule only speaks about snapshots at or after the handoff, so
+        # the fixture row has to be stamped with a tick past it.
+        own_avatar["tick"] = str(table_tick)
+        # A seated view carries the same watcher row as a watcher view: same five
+        # identities, same arc, and the same authoritative watched seat drawn from
+        # this viewer's own angle.
+        for index in range(cp.SPECTATORS_SHOWN):
+            seat_rows.append(
+                watcher_row(index, tick=table_tick, viewer_seat=0, look_seat=seats.get(index, -1))
+            )
+        seat_rows.append(overflow_row(tick=table_tick))
+        write_dump(self.dir, "projection-viewer0-client0", seat_rows)
+        lobby = lobby_rows()
+        own_thumb = next(entry for entry in lobby if entry["role"] == "lobby-avatar" and entry["seat"] == "0")
+        own_thumb["name"] = lobby_name
+        own_thumb["tick"] = str(lobby_tick)
+        write_dump(self.dir, "projection-lobby-client0", lobby)
+        watchers = spectator_dump(5, overflow=True, tick=table_tick, look_seats=seats)
+        if pose:
+            # Only the watcher object carries the pose; the card and button rows keep
+            # their own neutral columns.
+            next(
+                entry
+                for entry in watchers
+                if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "0"
+            )["direction"] = "1"
+        write_dump(self.dir, "projection-spectator-client1", watchers)
+        # The second viewer sees the same list in the same order.
+        write_dump(self.dir, "projection-spectator-client2", [dict(entry) for entry in watchers])
+
+    def test_table_rows_before_the_handoff_are_not_read_as_the_ai_identity(self) -> None:
+        # The real failure this rule was written for: a run whose only table dump
+        # predates the handoff must say the table side was not observed, not that
+        # the AI identity is wrong.
+        self.write_log(self.handoff_log())
+        os.remove(self.log)
+        self.write_log(self.handoff_log())
+        self.handoff_dumps(table_name="player0", table_tick=800, look_seats={})
+        # Every watcher dump is stamped before the handoff too, so nothing in the
+        # run observed the table after the seat changed hands.
+        write_dump(self.dir, "projection-spectator-client1", [entry for entry in spectator_dump(5, tick=700)])
+        write_dump(self.dir, "projection-spectator-client2", [entry for entry in spectator_dump(5, tick=700)])
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(
+            any("the table side was not observed" in message for message in checker.failures),
+            checker.failures,
+        )
+        self.assertFalse(any("table avatar of handed off seat 0 reads" in message for message in checker.failures))
+
+    def test_spectator_dump_carries_the_table_side_after_the_handoff(self) -> None:
+        # The run the fix was written for: the human left at the handoff, so no
+        # seated dump exists afterwards, but every watcher dump still holds the
+        # table avatars. Those rows are the table side evidence.
+        self.write_log(self.handoff_log())
+        watchers = spectator_dump(5, tick=1500, look_seats={0: 1, 1: 2, 2: 0, 3: 1, 4: 2})
+        # A pose the driver reported has to be visible somewhere, and the pose lives
+        # on the watcher objects, so the first watcher is turned to the right.
+        next(
+            entry for entry in watchers if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "0"
+        )["direction"] = "1"
+        ox, oy = cp.REGION_ORIGIN["table"]
+        table_group = [
+            row(role="avatar", tick=1500, id=40, seat=0, relativeSeat=0, x=ox, y=oy, name="AI A", skin="default"),
+            row(role="avatar", tick=1500, id=41, seat=1, relativeSeat=1, x=ox + 160, y=oy - 260, name="AI B", skin="default"),
+            row(role="avatar", tick=1500, id=42, seat=2, relativeSeat=2, x=ox - 160, y=oy - 260, name="AI C", skin="default"),
+        ]
+        write_dump(self.dir, "projection-spectator-client1", watchers + table_group)
+        write_dump(self.dir, "projection-spectator-client2", [dict(entry) for entry in watchers + table_group])
+        lobby = lobby_rows()
+        own_thumb = next(entry for entry in lobby if entry["role"] == "lobby-avatar" and entry["seat"] == "0")
+        own_thumb["name"] = "AI A"
+        own_thumb["tick"] = "1500"
+        write_dump(self.dir, "projection-lobby-client0", lobby)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("table avatar of seat 0 reads 'AI A'" in note for note in checker.notes))
+
+    def test_pre_handoff_player_name_does_not_mask_a_correct_post_handoff_row(self) -> None:
+        # An old row naming the human is legal: only the rows at or after the
+        # handoff are the claim.
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        old = table_rows(0)
+        next(entry for entry in old if entry["role"] == "avatar" and entry["seat"] == "0")["name"] = "player0"
+        write_dump(self.dir, "projection-viewer0-client0-t800-step1", old)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("table avatar of seat 0 reads 'AI A'" in note for note in checker.notes))
+
+    def test_handoff_without_completion_tick_fails(self) -> None:
+        self.write_log(self.handoff_log().replace(
+            "doudizhu-test: test handoff complete; client_id=0 seat=0 tick=1200\n", ""
+        ))
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_handoff_identity("spectator sequence")
+        self.assertTrue(any("its tick is unknown" in message for message in checker.failures))
+
+    def test_handoff_and_watcher_sequence_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+
+    def test_handoff_only_checks_are_skipped_without_the_marker(self) -> None:
+        # The watcher row is compared in every run, because both table views build
+        # it. Only the handoff specific checks need the driver's marker.
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(3))
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, count=3, overflow=False, tick=0))
+        checker = self.checker()  # BASE_LOG has no marker
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("handoff checks were skipped" in note for note in checker.notes))
+        self.assertTrue(any("seated view of seat 0" in note and "watcher gaze(s) compared" in note for note in checker.notes))
+
+    def test_seated_empty_watcher_row_fails_against_a_spectator_row(self) -> None:
+        # A seated view that draws nobody while a watcher view of the same moment
+        # draws the public row is the bug this whole check exists for.
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=0))
+        write_dump(self.dir, "projection-viewer0-client0", table_rows(0))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(
+            any("both views have to draw the same watchers" in message for message in checker.failures),
+            checker.failures,
+        )
+
+    def test_watcher_row_signature_mismatch_fails(self) -> None:
+        # The overflow indicator is part of the public row: dropping it in one view
+        # is a mismatch, not a shorter list that still passes.
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=0))
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, overflow=False, tick=0))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("both views have to draw the same watchers" in message for message in checker.failures))
+
+    def test_seated_watcher_row_is_accepted_and_matches_the_spectator_arc(self) -> None:
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=0))
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, tick=0))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(
+            any("1 seated view(s) listed the same 5 watchers" in note for note in checker.notes), checker.notes
+        )
+
+    def test_seated_pairing_uses_the_same_moment_not_the_last_dump(self) -> None:
+        # The real run this was written for: the player left the table at the handoff
+        # while only one watcher had entered, and the bare spectator dumps were later
+        # overwritten with all six. Comparing one against the other would report a
+        # mismatch that never existed at any single tick.
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, count=1, overflow=False, tick=1094))
+        write_dump(self.dir, "projection-spectator-client1-t1088-step0", spectator_dump(1, tick=1088))
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=4004))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [], checker.failures)
+
+    def test_seated_pairing_still_fails_at_the_same_moment(self) -> None:
+        # The same layout, but the mismatch is inside the pairing window: then it is
+        # real and has to be reported.
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, count=1, overflow=False, tick=1094))
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=1090))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("both views have to draw the same watchers" in message for message in checker.failures))
+
+    def test_seated_watcher_gaze_rotates_with_the_viewer(self) -> None:
+        # One authoritative decision: every watcher looks at seat 1. Each viewer has
+        # to redraw that at its own angle, which the checker recovers from the row.
+        seats = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1}
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=1500, look_seats=seats))
+        for seat in range(3):
+            write_dump(self.dir, f"projection-viewer{seat}-client{seat}", seated_dump(seat, tick=1500, look_seats=seats))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        for seat in range(3):
+            self.assertTrue(
+                any(f"seated view of seat {seat}" in note and "watcher gaze(s) compared" in note for note in checker.notes),
+                checker.notes,
+            )
+
+    def test_seated_watcher_gaze_at_another_seat_fails(self) -> None:
+        # Seat 0 sees the same five watchers, but its row says they look at seat 2
+        # while the spectator view says seat 1: the rotation is wrong.
+        seats = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1}
+        rotated = {0: 2, 1: 2, 2: 2, 3: 2, 4: 2}
+        write_dump(self.dir, "projection-spectator-client1", spectator_dump(5, overflow=True, tick=1500, look_seats=seats))
+        write_dump(self.dir, "projection-viewer0-client0", seated_dump(0, tick=1500, look_seats=rotated))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("the gaze has to rotate with the viewer" in message for message in checker.failures))
+
+    def test_seated_watcher_aiming_at_no_seat_fails(self) -> None:
+        rows = seated_dump(0, tick=1500)
+        next(
+            entry for entry in rows if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "0"
+        ).update({"targetX": "50", "targetY": "50"})
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertTrue(any("points at no seat" in message for message in checker.failures))
+
+    def test_sequence_needs_a_spectator_dump(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        os.remove(os.path.join(self.dir, "projection-spectator-client1.csv"))
+        os.remove(os.path.join(self.dir, "projection-spectator-client2.csv"))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no spectator dump was written" in message for message in checker.failures))
+
+    def test_viewer_order_mismatch_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        other = spectator_dump(5, tick=1500)
+        first, second = other[3], other[4]
+        first["name"], second["name"] = second["name"], first["name"]
+        write_dump(self.dir, "projection-spectator-client2", other)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("another viewer lists" in message for message in checker.failures))
+
+    def test_viewer_with_a_shorter_list_fails(self) -> None:
+        # The fifth slot is public data: a viewer that shows four while another
+        # shows five is out of step with the server, whatever the reason.
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        write_dump(self.dir, "projection-spectator-client2", spectator_dump(4, tick=1500))
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("another viewer lists" in message for message in checker.failures))
+    def test_missing_seat_handoff_line_fails(self) -> None:
+        self.write_log(self.handoff_log(with_handoff=False))
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no 'seat handoff' line" in message for message in checker.failures))
+
+    def test_handoff_identity_naming_the_player_fails(self) -> None:
+        self.write_log(self.handoff_log(name="player0"))
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("handoff identity of seat 0" in message for message in checker.failures))
+
+    def test_table_avatar_keeping_the_player_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps(table_name="player0")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("table avatar of handed off seat 0" in message for message in checker.failures))
+
+    def test_lobby_avatar_keeping_the_player_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps(lobby_name="player0")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("lobby avatar of handed off seat 0" in message for message in checker.failures))
+
+    def test_handoff_without_bot_action_fails(self) -> None:
+        self.write_log(self.handoff_log(bot_action=False))
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("never acted through the server bot" in message for message in checker.failures))
+
+    def test_driven_pose_that_stays_neutral_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps(pose=False)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no snapshot carries a non neutral" in message for message in checker.failures))
+
+    def test_driven_pose_seen_in_history_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps(pose=False)
+        moved = spectator_dump(5, tick=1400)
+        next(
+            entry for entry in moved if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "2"
+        )["jumped"] = "1"
+        write_dump(self.dir, "projection-spectator-client1-t1400-step3", moved)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+
+    def test_emoticon_for_an_unknown_id_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write("doudizhu-test: emoticon routed; sender=1 receiver=2 visual_id=999 tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no snapshot of that receiver carries a watcher" in message for message in checker.failures))
+
+    def test_emoticon_for_the_overflow_row_fails(self) -> None:
+        # 59 is the indicator's id: a bubble aimed at it would land on "超出5个".
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        rows = spectator_dump(5, overflow=True, tick=1500)
+        write_dump(self.dir, "projection-spectator-client2", rows)
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write("doudizhu-test: emoticon routed; sender=1 receiver=2 visual_id=59 tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no snapshot of that receiver carries a watcher" in message for message in checker.failures))
+
+    def test_emoticon_routed_before_the_snapshot_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("routed to client 2 as id 61" in note for note in checker.notes))
 
     # ---- seated table -----------------------------------------------------
     def test_table_each_seat_passes(self) -> None:
@@ -286,7 +1299,7 @@ class CheckerTest(unittest.TestCase):
 
     def test_table_own_avatar_not_at_table_origin_fails(self) -> None:
         rows = table_rows(0)
-        rows[0]["x"] = "0"  # the lobby origin, the classic M1 leftover
+        rows[0]["x"] = str(cp.REGION_ORIGIN["lobby"][0])  # the lobby origin, the classic M1 leftover
         write_dump(self.dir, "projection-viewer0-client0", rows)
         checker = self.checker()
         checker.check_table(0, 0)
@@ -302,7 +1315,7 @@ class CheckerTest(unittest.TestCase):
 
     def test_table_foreign_card_face_fails(self) -> None:
         rows = table_rows(0)
-        rows[3]["seat"] = "2"
+        next(entry for entry in rows if entry["role"] == "card-face")["seat"] = "2"
         write_dump(self.dir, "projection-viewer0-client0", rows)
         checker = self.checker()
         checker.check_table(0, 0)
@@ -432,6 +1445,7 @@ class CheckerTest(unittest.TestCase):
 
     def test_full_synthetic_run_passes(self) -> None:
         write_dump(self.dir, "projection-resource-client0", resource_rows(full=True))
+        write_dump(self.dir, "projection-verification-client0", verification_rows())
         write_dump(self.dir, "projection-lobby-client0", lobby_rows())
         write_dump(self.dir, "projection-viewer0-client0", table_rows(0))
         write_dump(self.dir, "projection-spectator-client1", spectator_rows())
@@ -441,6 +1455,184 @@ class CheckerTest(unittest.TestCase):
             self.assertEqual(cp.main(), 0)
         finally:
             sys.argv = saved
+
+
+class LogGateTest(unittest.TestCase):
+    """The code room gate, read from a server log.
+
+    These fixtures are SYNTHETIC log text, not server output. They exist because the
+    gate is a property of the event order of one client, which a single projection
+    dump cannot show.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        self.log = os.path.join(self.dir, "server.log")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def write_log(self, text: str) -> None:
+        with open(self.log, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+
+    def checker(self) -> cp.Checker:
+        return cp.Checker(self.dir, self.log)
+
+    def test_accepted_answer_before_the_lobby_entry_passes(self) -> None:
+        self.write_log(BASE_LOG)
+        checker = self.checker()
+        checker.check_log()
+        self.assertEqual(checker.failures, [], checker.failures)
+
+    def test_rejection_then_lobby_entry_without_acceptance_fails(self) -> None:
+        text = BASE_LOG.replace(
+            "2026-01-01 I doudizhu: verification accepted; client_id=0 round=1\n",
+            "2026-01-01 I doudizhu: verification rejected; client_id=0 round=2\n",
+        )
+        self.write_log(text)
+        checker = self.checker()
+        checker.check_log()
+        self.assertTrue(any("after a rejected code" in message for message in checker.failures), checker.failures)
+
+    def test_rejection_then_acceptance_passes(self) -> None:
+        text = BASE_LOG.replace(
+            "2026-01-01 I doudizhu: verification accepted; client_id=0 round=1\n",
+            "2026-01-01 I doudizhu: verification rejected; client_id=0 round=2\n"
+            "2026-01-01 I doudizhu: verification accepted; client_id=0 round=2\n",
+        )
+        self.write_log(text)
+        checker = self.checker()
+        checker.check_log()
+        self.assertEqual(checker.failures, [], checker.failures)
+
+    def test_resource_load_without_any_code_room_fails(self) -> None:
+        text = BASE_LOG.replace(
+            "2026-01-01 I doudizhu: verification enter; client_id=0 flow=4 region=verification\n",
+            "",
+        ).replace("2026-01-01 I doudizhu: verification accepted; client_id=0 round=1\n", "")
+        self.write_log(text)
+        checker = self.checker()
+        checker.check_log()
+        self.assertTrue(
+            any("the lobby entry gate was never exercised" in message for message in checker.failures),
+            checker.failures,
+        )
+
+    def test_resource_room_disabled_run_is_not_failed(self) -> None:
+        # Without the resource room a client goes straight to the lobby, which is the
+        # documented behaviour of `sv_ddz_resource_room 0`.
+        self.write_log(
+            "2026-01-01 I doudizhu: controller initialized; seat_count=3\n"
+            "2026-01-01 I doudizhu: lobby entry confirmed; client_id=0\n"
+            "2026-01-01 I doudizhu: flow change; client_id=0 flow=1 region=lobby\n",
+        )
+        checker = self.checker()
+        checker.check_log()
+        self.assertEqual(checker.failures, [], checker.failures)
+
+
+class MapGeometryTest(unittest.TestCase):
+    """The generator has to agree with the way `CCollision` reads the world.
+
+    These assertions are about the *source* of the map and the two runtime lookups,
+    not about client pixels. They exist because the previous room set placed its
+    anchors at negative world x while `CCollision::GetTile` divides by the tile size
+    without an offset, so every room read the tile of column 0 and a character could
+    not walk at all. A checker that only read the generator's own mapping could not
+    see that defect.
+    """
+
+    def setUp(self) -> None:
+        import make_map as mm
+
+        self.mm = mm
+
+    def test_regions_match_the_server_origins(self) -> None:
+        expected = {
+            "resource": (1536.0, 1024.0),
+            "lobby": (5632.0, 1024.0),
+            "table": (9728.0, 1024.0),
+            "verification": (13824.0, 1024.0),
+        }
+        self.assertEqual({region["name"]: region["origin"] for region in self.mm.REGIONS}, expected)
+        self.assertEqual(cp.REGION_ORIGIN, expected)
+        for name, origin in expected.items():
+            self.assertGreater(origin[0] - self.mm.ROOM_HALF_WIDTH, 0.0, f"{name} reaches the world origin")
+
+    def test_generator_and_runtime_lookups_agree(self) -> None:
+        mm = self.mm
+        for region in mm.REGIONS:
+            origin_x, origin_y = region["origin"]
+            expected = mm.tile_of(origin_x, origin_y)
+            runtime = (int(origin_x) // mm.TILE_SIZE, int(origin_y) // mm.TILE_SIZE)
+            rounded = (math.floor(origin_x + 0.5) // mm.TILE_SIZE, math.floor(origin_y + 0.5) // mm.TILE_SIZE)
+            self.assertEqual(runtime, expected, f"{region['name']} GetTile")
+            self.assertEqual(rounded, expected, f"{region['name']} GetPureMapIndex")
+
+    def test_room_tiles_are_the_expected_rectangles(self) -> None:
+        mm = self.mm
+        expected = {
+            "resource": (10, 1, 85, 98),
+            "lobby": (138, 1, 213, 98),
+            "table": (266, 1, 341, 98),
+            "verification": (394, 1, 469, 98),
+        }
+        for region in mm.REGIONS:
+            rect = mm.room_tiles(region["half_width"], region["origin"][0])
+            self.assertEqual(rect, expected[region["name"]], region["name"])
+            self.assertGreater(rect[2], rect[0])
+            self.assertGreater(rect[3], rect[1])
+
+    def test_generated_tiles_pin_rooms_the_way_the_controller_assumes(self) -> None:
+        mm = self.mm
+        tiles = mm.pack_tiles(mm.MAP_WIDTH, mm.MAP_HEIGHT)
+
+        def tile_at(world_x: float, world_y: float) -> int:
+            x = max(0, min(mm.MAP_WIDTH - 1, int(world_x) // mm.TILE_SIZE))
+            y = max(0, min(mm.MAP_HEIGHT - 1, int(world_y) // mm.TILE_SIZE))
+            return tiles[(y * mm.MAP_WIDTH + x) * 4]
+
+        for region in mm.REGIONS:
+            origin_x, origin_y = region["origin"]
+            if region["name"] in ("table", "verification"):
+                self.assertEqual(tile_at(origin_x, origin_y), mm.TILE_SOLID, f"{region['name']} anchor")
+                for offset_x in (-region["half_width"], 0.0, region["half_width"] - 1.0):
+                    for offset_y in (mm.WALL_TOP, mm.TABLE_CY, mm.FLOOR_BOTTOM):
+                        self.assertEqual(
+                            tile_at(origin_x + offset_x, origin_y + offset_y),
+                            mm.TILE_SOLID,
+                            f"{region['name']} area {offset_x},{offset_y}",
+                        )
+                continue
+            self.assertNotEqual(tile_at(origin_x, origin_y), mm.TILE_SOLID, f"{region['name']} anchor")
+            self.assertEqual(
+                tile_at(origin_x, origin_y + mm.FLOOR_OFFSET),
+                mm.TILE_SOLID,
+                f"{region['name']} floor",
+            )
+            # Air all the way up from the anchor to the ceiling: a jump has to fit.
+            for step in range(1, 8):
+                self.assertNotEqual(
+                    tile_at(origin_x, origin_y - mm.TILE_SIZE * step),
+                    mm.TILE_SOLID,
+                    f"{region['name']} column {step} above the anchor",
+                )
+
+    def test_wall_top_is_the_tile_ceiling(self) -> None:
+        mm = self.mm
+        for region in mm.REGIONS:
+            self.assertEqual(region["origin"][1] + mm.WALL_TOP, mm.ROOM_TOP, region["name"])
+
+    def test_generated_map_decompresses_to_the_same_tiles(self) -> None:
+        # The bytes on disk have to be the tiles the checks above reasoned about: a
+        # generator that writes a different array than `pack_tiles` describes would
+        # pass every geometry test and still ship the broken map.
+        mm = self.mm
+        blob = mm.build_map()
+        mm.check_map(blob)
+
 
 
 if __name__ == "__main__":

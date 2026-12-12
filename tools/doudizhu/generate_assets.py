@@ -187,12 +187,19 @@ BUTTON_LABELS = (
 	"load",
 	"spectate",
 	"leave",
+	# Verification room: VERIFY sits where JOIN used to, CONFIRM submits the
+	# ordered card selection.
+	"verify",
+	"confirm",
 )
 
-# The server's manifest is the source of truth: 54 card faces, the back, the
-# empty frame, then one labelled button per label above. Kept here so a mismatch
-# fails loudly instead of silently shipping a card the client cannot load.
-RESOURCE_SKIN_COUNT = 54 + 1 + 1 + len(BUTTON_LABELS)
+# The server's manifest is the source of truth: 54 card faces, the back, the fully
+# transparent label skin, the empty frame, then one labelled button per label
+# above. Kept here so a mismatch fails loudly instead of silently shipping a card
+# the client cannot load.
+RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + len(BUTTON_LABELS)
+
+assert RESOURCE_SKIN_COUNT == 79, "resources.h RESOURCE_SKIN_COUNT must match this list"
 
 
 def draw_button(label: str = "") -> Image.Image:
@@ -237,6 +244,10 @@ def main() -> int:
 	written = []
 
 	written.append(write_skin(target, "ddz1_back", draw_card_back()))
+	# The identity plate of an opponent is drawn with a fully transparent skin: the
+	# tee body must not cover the table, so only the name plate is visible. It is
+	# the same 512x256 atlas with an empty alpha channel.
+	written.append(write_skin(target, "ddz1_transparent", blank_atlas()))
 	written.append(write_skin(target, "ddz1_button", draw_button()))
 	for label in BUTTON_LABELS:
 		written.append(write_skin(target, f"ddz1_button_{label}", draw_button(label)))

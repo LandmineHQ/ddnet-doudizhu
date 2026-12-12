@@ -197,6 +197,11 @@ public:
 	int CurrentMultiplier() const;
 	// Landlord of the current or last hand, or -1.
 	int LandlordSeat() const { return m_LandlordSeat; }
+	// Session tick at which the landlord was determined and the bottom cards
+	// were added to its hand, or -1 before that moment. The presentation layer
+	// animates the three bottom cards from the table into the landlord seat
+	// from this tick on; nothing about the cards is public before it.
+	int LandlordAssignedTick() const { return m_LandlordAssignedTick; }
 
 	const CPlay &LastPlay() const { return m_LastPlay; }
 	int LastPlaySeat() const { return m_LastPlaySeat; }
@@ -299,6 +304,7 @@ private:
 	int m_RobTurns = 0;
 
 	int m_LandlordSeat = -1;
+	int m_LandlordAssignedTick = -1;
 	bool m_Revealed = false;
 
 	CPlay m_LastPlay;

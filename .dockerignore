@@ -1,0 +1,14 @@
+# Keep the build context small and reproducible. The container image consumes a
+# package the CI already built, so nothing of the source tree is needed except
+# the two files the release workflow copies in.
+.git
+.gitignore
+.github
+bohrium
+build
+build-*
+docs/node_modules
+docs/.vitepress/cache
+docs/.vitepress/dist
+**/*.log
+**/*.dmp
