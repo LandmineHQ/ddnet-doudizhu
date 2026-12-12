@@ -15,16 +15,12 @@ docs/node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 
-# Local Dou Dizhu launchers, acceptance evidence and isolated client profiles.
-# These hold server logs, demos, crash dumps, generated projection CSVs and a
-# throwaway client profile; the launchers recreate them on demand. The published
-# run path uses data/autoexec_server.cfg instead.
-bohrium/doudizhu_ai/
-bohrium/doudizhu_ci_docs_20261212/
-bohrium/doudizhu_m1/
-bohrium/doudizhu_m2/
-bohrium/play-client/
-bohrium/screenshots/
+# Local Dou Dizhu working directory: launchers, acceptance evidence and
+# isolated client profiles. It holds server logs, demos, crash dumps, generated
+# projection CSVs and a throwaway client profile; the launchers recreate them on
+# demand. The published run path uses data/autoexec_server.cfg instead, and the
+# documentation pages quote the measurements, not the raw files.
+bohrium/
 
 bundle/
 !/other/bundle/
