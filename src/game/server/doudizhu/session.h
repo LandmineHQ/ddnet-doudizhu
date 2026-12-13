@@ -4,6 +4,7 @@
 #include "cards.h"
 #include "rules.h"
 
+#include <climits>
 #include <cstdint>
 
 namespace doudizhu
@@ -73,8 +74,10 @@ struct CConfig
 	// Only a three seat table is implemented. Two and four seat tables need
 	// their own dealing counts and scoring rules and are rejected by Init.
 	int m_SeatCount = 3;
-	// Base score of a hand, before any multiplier.
-	int m_BaseScore = 1;
+	// Base score of a hand, before any multiplier. 10 is the shipped default; the
+	// controller overrides it from sv_ddz_base_score so an operator can change
+	// the stake without a rebuild.
+	int m_BaseScore = 10;
 	// Ticks allowed per phase. The server tick rate is 50 Hz. Dealing is long
 	// enough to show a shuffle and a card by card deal before the first bid.
 	int m_DealTicks = 75;
@@ -91,9 +94,36 @@ struct CConfig
 	int m_RevealMultiplier = 2;
 	// A farmer doubling doubles only that farmer's own stake.
 	bool m_FarmerDoubleEnabled = true;
-	// Safety cap so absurd sequences of bombs cannot overflow the score.
-	int m_MaxMultiplier = 1 << 20;
+	// Safety cap of the combined multiplier. Bomb and rob factors grow as powers
+	// of two, so an absurd sequence would otherwise overflow the score. 64 is the
+	// shipped default; the controller overrides it from sv_ddz_max_multiplier.
+	int m_MaxMultiplier = 64;
 };
+
+// Signed saturating addition, for the per seat running total (int) and the long
+// lived per player total (int64_t). Overflow in either direction clamps to the
+// representable extreme instead of wrapping, so a score can never flip sign
+// because it grew too large. Both overloads are required to take the same
+// width: a mixed call does not compile, which is preferable to a silent
+// narrowing at the call site.
+inline int SaturatingAdd(int A, int B)
+{
+	if(B > 0 && A > INT_MAX - B)
+		return INT_MAX;
+	if(B < 0 && A < INT_MIN - B)
+		return INT_MIN;
+	return A + B;
+}
+
+inline int64_t SaturatingAdd(int64_t A, int64_t B)
+{
+	if(B > 0 && A > INT64_MAX - B)
+		return INT64_MAX;
+	if(B < 0 && A < INT64_MIN - B)
+		return INT64_MIN;
+	return A + B;
+}
+
 
 // One action that was actually applied. The list is the public record of the
 // hand: every entry is a fact every seat could see, which is what a bot is
@@ -268,6 +298,12 @@ public:
 
 	// Returns to the lobby, keeping accumulated scores.
 	void ResetToLobby();
+
+	// Applies the stake configuration of the deployment. Only a lobby may change
+	// the stake: a running hand already promised its multipliers, so a change is
+	// rejected there and applied by the next lobby instead. Returns true when a
+	// value actually changed.
+	bool SetStakeConfig(int BaseScore, int MaxMultiplier);
 
 	// Pure scoring function, exposed so the exact formula is testable without
 	// driving a full hand. All hands of one seat transfer to or from the

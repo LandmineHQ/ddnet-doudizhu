@@ -268,6 +268,14 @@ public:
 	 */
 	virtual int SnapPlayerScore(int SnappingClient, CPlayer *pPlayer) { return 0; }
 
+	/**
+	 * Whether the score of this game type is a race time. The game info of every
+	 * game type sets GAMEINFOFLAG_TIMESCORE by default, and the client renders a
+	 * score as a time when that flag is set. A game type whose score is a plain
+	 * number overrides this to withhold the flag.
+	 */
+	virtual bool ScoreUsesTime() const { return true; }
+
 	class CFinishTime
 	{
 	public:

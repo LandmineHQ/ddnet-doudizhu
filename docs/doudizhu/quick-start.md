@@ -129,6 +129,18 @@ sv_ddz_bots 1
 - `sv_ddz_resource_room 1` 让客户端先进入材质加载房间，而不是直接进大厅。
 - `sv_ddz_bots 1` 用服务端 AI 填满空座位，这样一个客户端也能打完一手牌。
 
+积分相关的两项（默认值即为推荐值，只在大厅生效；手牌进行中修改会被忽略并沿用下一局）：
+
+```
+sv_ddz_base_score 10
+sv_ddz_max_multiplier 64
+```
+
+- `sv_ddz_base_score`：一个农民底注的底分。
+- `sv_ddz_max_multiplier`：叫分、炸弹、抢地主、明牌与春天的组合倍率上限；农民的单独加倍不在这个上限内。
+
+积分存在模组自己的表里，与 `sv_sqlite_file` 指向的跑图排名库互不影响。没有可用的数据库连接时，牌局仍能发牌、结算与显示，但积分只在本局内存中有效，重连后从 0 开始。
+
 ## 四、材质地址
 
 客户端用 `cl_skin_download_url` 下载牌面材质，这个地址由服务端配置 `sv_ddz_skin_download_url` 下发。二进制内置值为空，默认部署值写在 `data/autoexec_server.cfg` 和容器配置里：
@@ -145,7 +157,7 @@ sv_ddz_skin_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/"
 
 ### 私聊下发的三条消息
 
-服务端在私聊里分三条独立消息下发。开启了 community 皮肤下载的客户端只用 `cl_skin_community_download_url`，不回退到 `cl_skin_download_url`，所以两条命令都要设：
+服务端用收到私聊（客户端高亮并带提示音）分三条独立消息下发，发送人名称随收件人语言显示为 `系统` 或 `system`。开启了 community 皮肤下载的客户端只用 `cl_skin_community_download_url`，不回退到 `cl_skin_download_url`，所以两条命令都要设：
 
 ```
 cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
@@ -165,6 +177,8 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 如果验证码一直没通过，服务端每 10 秒会私聊一次材质下载指引，直到进入大厅为止。
 
+积分的增减同样用收到私聊提示，例如「你获得了 20 欢乐豆」。这类提示的发送人是服务端构造的系统身份，不是任何真实玩家；普通流程提示（上桌、准备、阶段状态）仍走普通服务器消息。
+
 不上桌而选 SPECTATE 时，自己的 tee 会在旁观视角里换成透明皮肤：牌桌和手牌区就在那个位置，实体 tee 会挡住它们。这只改本地看到的自己，其他玩家看到的仍是玩家设置的皮肤；旁观列表里的头像同理保留原皮肤。
 
 ## 六、界面语言
@@ -179,7 +193,13 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 /lang auto    恢复按上报地区自动选择
 ```
 
-`/lang` 不受禁言与刷屏检查影响，被禁言的玩家也能切换。进服 MOTD 里写明了这条命令。
+`/lang` 不受禁言与刷屏检查影响，被禁言的玩家也能切换。进服 MOTD 里写明了这两条命令。
+
+积分相关：
+
+```
+/points       查询自己的精确积分与排名
+```
 
 不翻译的内容：皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称与 AI 名字、自由聊天。这些是资源标识或玩家数据，翻译后反而对不上文件与人物。牌桌上的 `LANDLORD` / `FARMER` 身份牌属于模组文字，中文读者看到的是「地主」/「农民」。
 

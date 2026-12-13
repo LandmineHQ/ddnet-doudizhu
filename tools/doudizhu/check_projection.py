@@ -106,7 +106,9 @@ RESOURCE_FIRST_Y = -320.0
 # sit directly above LOAD; the button is still the only hit target.
 RESOURCE_HINT_COUNT = 3
 RESOURCE_HINT_Y = BUTTON_Y
-RESOURCE_HINT_STEP_X = 140.0
+# The three caption positions are -260, 0 and +260: a 140 unit step keeps the
+# invisible tee bodies apart but still overlaps the text of the plates.
+RESOURCE_HINT_STEP_X = 260.0
 
 # Verification room, presentation.h CLayout and verification.h.
 VERIFICATION_CANDIDATE_COUNT = 8
@@ -572,12 +574,14 @@ class Checker:
         # The three short hint lines above the room button. Their full text is the
         # private message the controller repeats, so they only have to name the F1
         # route; the room itself never carries the URL, because a name field holds
-        # 15 bytes and the address is far longer.
+        # 15 bytes and the address is far longer. The captions share the button row
+        # but sit at -260, 0 and +260: a tee-sized pitch leaves the invisible bodies
+        # apart while still overlapping their text.
         hints = sorted((row for row in rows if row["role"] == ROLE_HINT), key=lambda r: int(r["cardIndex"]))
         if hints:
             if len(hints) != RESOURCE_HINT_COUNT:
                 self.fail(stage, f"{len(hints)} hint line(s), expected {RESOURCE_HINT_COUNT}")
-            for row in hints:
+            for index, row in enumerate(hints):
                 if row["skin"] != TRANSPARENT_SKIN:
                     self.fail(stage, f"hint skin '{row['skin']}', expected {TRANSPARENT_SKIN}")
                 if len(row["name"].encode("utf-8")) > MAX_NAME_BYTES:
@@ -587,6 +591,9 @@ class Checker:
                     )
                 if abs(num(row, "y") - (oy + RESOURCE_HINT_Y)) > 1.5:
                     self.fail(stage, f"hint at y={row['y']}, expected {oy + RESOURCE_HINT_Y}")
+                expected_x = ox + (index - 1) * RESOURCE_HINT_STEP_X
+                if len(hints) == RESOURCE_HINT_COUNT and abs(num(row, "x") - expected_x) > 1.5:
+                    self.fail(stage, f"hint {index} at x={row['x']}, expected {expected_x}")
             if not any("F1" in row["name"] for row in hints):
                 self.fail(stage, "no hint line names the F1 key, the room gives no visible way to the address")
         else:

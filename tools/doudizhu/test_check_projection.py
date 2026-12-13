@@ -542,14 +542,18 @@ class CheckerTest(unittest.TestCase):
     def test_resource_hints_share_the_button_row(self) -> None:
         # The caption lines are drawn on the button's row, so their bodies and the
         # name plates above them read as one block instead of covering the grid.
+        # They sit at -260, 0 and +260: a tee-sized pitch would overlap the text.
         write_dump(self.dir, "projection-resource-client0", resource_rows(full=True))
         checker = self.checker()
         checker.check_resource(0)
         self.assertEqual(checker.failures, [])
+        ox, oy = cp.REGION_ORIGIN["resource"]
+        self.assertGreaterEqual(cp.RESOURCE_HINT_STEP_X, 240.0)
         hints = [entry for entry in resource_rows(full=True) if entry["role"] == "hint"]
         self.assertEqual(len(hints), cp.RESOURCE_HINT_COUNT)
-        for entry in hints:
-            self.assertEqual(float(entry["y"]), cp.REGION_ORIGIN["resource"][1] + cp.BUTTON_Y)
+        for index, entry in enumerate(hints):
+            self.assertEqual(float(entry["x"]), ox + (index - 1) * cp.RESOURCE_HINT_STEP_X)
+            self.assertEqual(float(entry["y"]), oy + cp.BUTTON_Y)
         self.assertEqual(cp.RESOURCE_HINT_Y, cp.BUTTON_Y)
 
     def test_resource_hint_above_the_button_fails(self) -> None:
@@ -565,6 +569,7 @@ class CheckerTest(unittest.TestCase):
     def test_resource_hints_pass_in_either_language(self) -> None:
         # The three lines are written by the mod, so a Chinese viewer reads the
         # Chinese form in the same three slots and at the same row.
+        ox, oy = cp.REGION_ORIGIN["resource"]
         for language in ("en", "zh"):
             rows = resource_rows(full=True, language=language)
             write_dump(self.dir, "projection-resource-client0", rows)
@@ -573,8 +578,24 @@ class CheckerTest(unittest.TestCase):
             self.assertEqual(checker.failures, [], f"language {language}")
             hints = [entry for entry in rows if entry["role"] == "hint"]
             self.assertTrue(any("F1" in entry["name"] for entry in hints), f"language {language}")
-            for entry in hints:
+            for index, entry in enumerate(hints):
                 self.assertLessEqual(len(entry["name"].encode("utf-8")), cp.MAX_NAME_BYTES)
+                self.assertEqual(float(entry["x"]), ox + (index - 1) * cp.RESOURCE_HINT_STEP_X, f"language {language}")
+                self.assertEqual(float(entry["y"]), oy + cp.BUTTON_Y, f"language {language}")
+
+    def test_resource_hint_too_close_fails(self) -> None:
+        # A tee-sized pitch is the regression the wider constant exists for: the
+        # invisible bodies separate, the caption text still overlaps.
+        rows = resource_rows(full=True)
+        ox, oy = cp.REGION_ORIGIN["resource"]
+        for entry in rows:
+            if entry["role"] == "hint" and int(entry["cardIndex"]) == 2:
+                entry["x"] = str(ox + 220.0)
+                break
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("hint" in message and "at x=" in message for message in checker.failures))
 
     def test_resource_hint_too_long_fails(self) -> None:
         rows = resource_rows(full=True, language="zh")

@@ -546,6 +546,12 @@ MACRO_CONFIG_INT(SvDdzResourceRoom, sv_ddz_resource_room, 0, 0, 1, CFGFLAG_SERVE
 // configurations carry the default and an operator can override it without a
 // rebuild.
 MACRO_CONFIG_STR(SvDdzSkinDownloadUrl, sv_ddz_skin_download_url, 256, "", CFGFLAG_SERVER, "Dou Dizhu only: base URL of the skin files, with a trailing slash; clients receive it as cl_skin_download_url")
+// Stake of one hand. The base score is multiplied by the bidding level, every
+// bomb and rob, the landlord reveal and spring, and then capped, so the cap is
+// what bounds the score of a single hand. Both only affect the doudizhu game
+// type and are read when the table is created.
+MACRO_CONFIG_INT(SvDdzBaseScore, sv_ddz_base_score, 10, 1, 1000, CFGFLAG_SERVER, "Dou Dizhu only: base score of one hand before any multiplier")
+MACRO_CONFIG_INT(SvDdzMaxMultiplier, sv_ddz_max_multiplier, 64, 1, 1024, CFGFLAG_SERVER, "Dou Dizhu only: cap of the combined stake multiplier")
 MACRO_CONFIG_INT(SvHighBandwidth, sv_high_bandwidth, 0, 0, 1, CFGFLAG_SERVER, "Use high bandwidth mode. Doubles the bandwidth required for the server. LAN use only")
 MACRO_CONFIG_INT(SvPreInput, sv_preinput, 1, 0, 1, CFGFLAG_SERVER, "Sends client inputs to other clients before their correct tick. Increases the bandwidth required for the server")
 MACRO_CONFIG_INT(SvMaxPreInputsPerTick, sv_max_preinputs_per_tick, 8, 0, 1000, CFGFLAG_SERVER, "Maximum number of inputs per tick and client that are sent on to the other clients as preinput (0 for no limit)")

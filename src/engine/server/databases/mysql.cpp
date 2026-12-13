@@ -106,6 +106,10 @@ public:
 
 	bool AddPoints(const char *pPlayer, int Points, char *pError, int ErrorSize) override;
 
+	bool BeginTransaction(char *pError, int ErrorSize) override;
+	bool CommitTransaction(char *pError, int ErrorSize) override;
+	bool RollbackTransaction(char *pError, int ErrorSize) override;
+
 private:
 	class CStmtDeleter
 	{
@@ -337,17 +341,26 @@ bool CMysqlConnection::ConnectImpl()
 		char aCreateMaps[1024];
 		char aCreateSaves[1024];
 		char aCreatePoints[1024];
+		char aCreateDDZPoints[1024];
+		char aCreateDDZHands[1024];
+		char aCreateDDZHandsBackup[1024];
 		FormatCreateRace(aCreateRace, sizeof(aCreateRace), /* Backup */ false);
 		FormatCreateTeamrace(aCreateTeamrace, sizeof(aCreateTeamrace), "VARBINARY(16)", /* Backup */ false);
 		FormatCreateMaps(aCreateMaps, sizeof(aCreateMaps));
 		FormatCreateSaves(aCreateSaves, sizeof(aCreateSaves), /* Backup */ false);
 		FormatCreatePoints(aCreatePoints, sizeof(aCreatePoints));
+		FormatCreateDouDizhuPoints(aCreateDDZPoints, sizeof(aCreateDDZPoints));
+		FormatCreateDouDizhuHands(aCreateDDZHands, sizeof(aCreateDDZHands), /* Backup */ false);
+		FormatCreateDouDizhuHands(aCreateDDZHandsBackup, sizeof(aCreateDDZHandsBackup), /* Backup */ true);
 
 		if(!PrepareAndExecuteStatement(aCreateRace) ||
 			!PrepareAndExecuteStatement(aCreateTeamrace) ||
 			!PrepareAndExecuteStatement(aCreateMaps) ||
 			!PrepareAndExecuteStatement(aCreateSaves) ||
-			!PrepareAndExecuteStatement(aCreatePoints))
+			!PrepareAndExecuteStatement(aCreatePoints) ||
+			!PrepareAndExecuteStatement(aCreateDDZPoints) ||
+			!PrepareAndExecuteStatement(aCreateDDZHands) ||
+			!PrepareAndExecuteStatement(aCreateDDZHandsBackup))
 		{
 			return false;
 		}
@@ -707,6 +720,42 @@ bool CMysqlConnection::AddPoints(const char *pPlayer, int Points, char *pError, 
 	BindInt(3, Points);
 	int NumUpdated;
 	return ExecuteUpdate(&NumUpdated, pError, ErrorSize);
+}
+
+// MySQL DDL statements are not transactional, so BEGIN/COMMIT only bracket the
+// ledger and points writes. The tables are created through the connection setup
+// and through the Dou Dizhu worker's own CREATE TABLE IF NOT EXISTS fallback.
+bool CMysqlConnection::BeginTransaction(char *pError, int ErrorSize)
+{
+	if(mysql_query(&m_Mysql, "START TRANSACTION"))
+	{
+		StoreErrorMysql("start_transaction");
+		str_copy(pError, m_aErrorDetail, ErrorSize);
+		return false;
+	}
+	return true;
+}
+
+bool CMysqlConnection::CommitTransaction(char *pError, int ErrorSize)
+{
+	if(mysql_commit(&m_Mysql))
+	{
+		StoreErrorMysql("commit");
+		str_copy(pError, m_aErrorDetail, ErrorSize);
+		return false;
+	}
+	return true;
+}
+
+bool CMysqlConnection::RollbackTransaction(char *pError, int ErrorSize)
+{
+	if(mysql_rollback(&m_Mysql))
+	{
+		StoreErrorMysql("rollback");
+		str_copy(pError, m_aErrorDetail, ErrorSize);
+		return false;
+	}
+	return true;
 }
 
 std::unique_ptr<IDbConnection> CreateMysqlConnection(CMysqlConfig Config)

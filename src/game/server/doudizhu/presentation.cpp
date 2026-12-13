@@ -1,5 +1,7 @@
 #include "presentation.h"
 
+#include "points.h"
+
 #include <base/log.h>
 #include <base/str.h>
 #include <base/vmath.h>
@@ -262,6 +264,58 @@ bool RoleShowsName(EVisualRole Role)
 	default:
 		return false;
 	}
+}
+
+bool IsSystemWhisperTeam(int Team)
+{
+	// TEAM_WHISPER_RECV is the value the stock client renders as a received
+	// private message. The controller uses it for the server authored lines, and
+	// only those lines are exempt from the DND and whisper preferences of the
+	// receiver: they are guidance of this game type, not chat between players.
+	return Team == TEAM_WHISPER_RECV;
+}
+
+CVisualIdentity SystemAuthorIdentity(ELanguage Language)
+{
+	CVisualIdentity Identity;
+	Identity.m_Valid = true;
+	str_copy(Identity.m_aName, Text(Language, "system", "系统"));
+	str_copy(Identity.m_aSkin, "default");
+	Identity.m_Country = -1;
+	return Identity;
+}
+
+int SystemAuthorSlot(const CProjection &Projection, const int *pVisualId, bool ResourceRoom)
+{
+	if(pVisualId == nullptr)
+		return -1;
+	if(!ResourceRoom)
+		return SYSTEM_AUTHOR_SLOT;
+
+	// The resource room draws its 79 entries from borrowed table slots, so the
+	// ordinary chat slot can already carry a skin picture. Scan backwards over the
+	// logical slots and take the first one the list did not reach in this frame:
+	// a mapped id has to exist, and no projected object may already own it. The
+	// scan starts at the end because the entries fill the slot order from the
+	// front, so the tail is the part of the range the list reaches last, and a
+	// crowded server that leaves the tail unmapped is handled by the id check.
+	for(int Slot = CVisualId::COUNT - 1; Slot >= 0; Slot--)
+	{
+		if(pVisualId[Slot] < 0)
+			continue;
+		bool Used = false;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Id == pVisualId[Slot])
+			{
+				Used = true;
+				break;
+			}
+		}
+		if(!Used)
+			return Slot;
+	}
+	return -1;
 }
 
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)
@@ -671,7 +725,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			ApplyIdentity(Tee, Input.m_pSeatIdentity[Seat]);
 		if(Tee.m_aSkin[0] == '\0')
 			SetSkin(Tee, "default");
-		Tee.m_Score = Session.Seat(Seat).m_Score;
+		Tee.m_Score = Input.m_pSeatPoints != nullptr ? ClampPointsForDisplay(Input.m_pSeatPoints[Seat]) : Session.Seat(Seat).m_Score;
 
 		// Eyes: the authoritative look target is a seat, projected through the
 		// same rotation, so "A looks at B" stays "A looks at B" for every viewer.
@@ -1125,7 +1179,7 @@ void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, in
 		// never became valid must not leave an empty name plate behind.
 		if(!Spectator.m_Identity.m_Valid)
 			ClearName(Tee);
-		Tee.m_Score = Index + 1;
+		Tee.m_Score = ClampPointsForDisplay(Spectator.m_Points);
 		Projection.m_Tees.push_back(Tee);
 	}
 
@@ -1299,6 +1353,7 @@ CProjection BuildLobbyProjection(const CProjectionInput &Input)
 			SetSkin(Tee, "default");
 		if(!Identity.m_Valid)
 			Tee.m_aName[0] = '\0';
+		Tee.m_Score = Input.m_pSeatPoints != nullptr ? ClampPointsForDisplay(Input.m_pSeatPoints[Seat]) : 0;
 		Projection.m_Tees.push_back(Tee);
 	}
 

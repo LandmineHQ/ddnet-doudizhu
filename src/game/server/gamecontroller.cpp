@@ -617,7 +617,6 @@ void IGameController::Snap(int SnappingClient)
 
 	CNetObj_GameInfoEx GameInfoEx = {};
 	GameInfoEx.m_Flags =
-		GAMEINFOFLAG_TIMESCORE |
 		GAMEINFOFLAG_GAMETYPE_RACE |
 		GAMEINFOFLAG_GAMETYPE_DDRACE |
 		GAMEINFOFLAG_GAMETYPE_DDNET |
@@ -634,6 +633,11 @@ void IGameController::Snap(int SnappingClient)
 		GAMEINFOFLAG_ENTITIES_DDRACE |
 		GAMEINFOFLAG_ENTITIES_RACE |
 		GAMEINFOFLAG_RACE;
+	// The time score is the default, but a game type whose score is a plain
+	// number has to withhold the flag: the client renders every score as a race
+	// time when it is set.
+	if(ScoreUsesTime())
+		GameInfoEx.m_Flags |= GAMEINFOFLAG_TIMESCORE;
 	GameInfoEx.m_Flags2 = GAMEINFOFLAG2_HUD_DDRACE |
 			      GAMEINFOFLAG2_DDRACE_TEAM |
 			      GAMEINFOFLAG2_PREDICT_EVENTS;

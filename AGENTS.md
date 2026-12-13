@@ -100,6 +100,7 @@ python tools/doudizhu/render_docs_art.py --check
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
 - 原因：客户端 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`（`src/game/client/components/skins.cpp` 里是二选一的三目表达式），只发布一份会让这些玩家看到默认 tee。
 - 私聊里分三条独立消息下发：一条操作说明（按 F1 后依次输入下面两条配置），一条只含 `cl_skin_download_url <base>`，一条只含 `cl_skin_community_download_url <base>community/`。community 基址由配置基址补 `community/` 得到，缺尾斜杠时先补齐。
+- 这些私聊走「收到私聊」通道 `TEAM_WHISPER_RECV`（客户端会高亮并带提示音），不用 `SendChatTarget`；发送人是服务端为该快照构造的系统身份，中文客户端显示 `系统`，其余显示 `system`，不借用任何真实玩家 id。普通流程提示（上座、准备、阶段状态、错误原因）仍走 `SayLang` 的普通服务器消息。
 - 官方镜像覆盖 `normal` 与 `community` 两类记录，布局为 `skins/<name>.png`、`skins/uhd/<name>.png`、`skins/community/<name>.png`、`skins/community/uhd/<name>.png`。同步是事务性的：先全量下载并校验，再落盘；失败保留上一版。
 - 镜像已经完整时不要重跑联网同步去"确认"。用 `--check-only`。重复下载既慢又会让上游变更混进无关改动。
 - 材质地址只存在于配置与 `version.h` 的对外 URL，不在别处硬编码域名；换托管地址是部署决策，不是代码改动。
@@ -107,16 +108,28 @@ python tools/doudizhu/render_docs_art.py --check
 ## 六、投影与布局
 
 - 几何常量集中在 `src/game/server/doudizhu/presentation.h` 的 `CLayout`。改坐标请改常量，不要在绘制与命中测试两处各写一份。
-- 资源房间三条提示与 LOAD 按钮同行：`RESOURCE_HINT_Y = BUTTON_Y`，`RESOURCE_HINT_STEP_X = 140`，中间那条在 x = 0。提示只做展示，房间的点击判定仍只回答按钮本身。
+- 资源房间三条提示与 LOAD 按钮同行：`RESOURCE_HINT_Y = BUTTON_Y`，`RESOURCE_HINT_STEP_X = 260`，三条分别在 x = −260、0、+260。间距按默认字号下名称牌的文本宽度取，140 只能分开透明身体、文字仍重叠；提示只做展示，房间的点击判定仍只回答按钮本身。
 - 旁观者自身的 tee 会被锚在牌桌中心，压在手牌区上。旁观时只把**该收件人自己快照副本**里的 `m_aSkin` 换成 `ddz1_transparent`（`ModifyClientInfoSnapshot`），条件是该收件人就是本人且流程为 `SPECTATOR`。
 - 不要为此写 `TeeInfos`：其他玩家看到的皮肤、旁观列表里的头像都来自 `TeeInfos`，写了会一起被改。也不要在快照里清空本人的 `m_aName` —— 客户端把该字段同时用于计分板与聊天，清空会让本人在这些位置显示为空。本人名称牌由客户端选项 `cl_nameplates_own` 控制，默认关闭。
 - `ddz1_transparent` 是 512×256 全透明图集，身体、脚、轮廓与眼睛都取自它，所以自定颜色相乘后仍全透明，不需要额外清 `m_UseCustomColor`。
 - 对手两家坐在 `OTHER_LEFT_X = -180`、`OTHER_RIGHT_X = 180`、`OTHER_Y = -260`，牌组每行 10 张、步长 24、两行，组半宽 140，中央净距 80，左右外缘 ±320 仍落在 `FELT_RX = 330` 内。地图座垫由 `tools/doudizhu/make_map.py` 的 `TABLE_OPPONENT_SEAT_X = 180` 同步。
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
+
+## 七、积分
+
+- 积分使用模组自己的三张表 `%s_ddz_points` / `%s_ddz_hands` / `%s_ddz_hands_backup`，DDL 在 `IDbConnection::FormatCreateDouDizhu*`。不得读写跑图积分（`record_points` / `%s_points`），也不得把 `CSeatState::m_Score` 当作长期积分 —— 它只是本张桌子的累计值。
+- 按精确玩家名保存（`BINARY` / `utf8mb4_bin` 比较），重连后按名字恢复。同名继承不是身份认证，文档与提示里不能写成防冒名。
+- 写入以 `(HandId, Name)` 为幂等键：同一手重复提交不得重复计分，同一键不同 delta 视为冲突并整体回滚，总分饱和而非回绕。主库失败时保留备份行，不自动回搬，需人工核查。
+- 积分用客户端整数分数栏显示：`ScoreUsesTime()` 返回 `false`，不显示时间，不写 clan。显示值截断在 `[POINTS_DISPLAY_MIN, POINTS_DISPLAY_MAX]`，即 `[-999, 99999]`；精确值与排名由 `/points` 给出。
+- 负分合法：不阻止上桌、准备或继续扣分，没有破产判定。
+- `sv_ddz_base_score`（默认 10）与 `sv_ddz_max_multiplier`（默认 64）只在 `LOBBY` 生效；手牌进行中调用 `SetStakeConfig` 必须返回 `false` 且不改变当前配置。农民的单独加倍作用在自己那份底注上，位于封顶之外；三家增减始终零和。
+- 积分增减用系统私聊（`TEAM_WHISPER_RECV`，作者 `系统`/`system`），正文不重复发送人名；入服时的积分说明用普通消息。
+- `/points` 与 `/lang` 共用控制器 `HandleChatCommand`，调用点在 `OnSayNetMessage` 的斜杠命令分支（`gamecontext.cpp`）。该调用在普通聊天的广播、禁言与刷屏检查之前，也先于斜杠消息按长度计算的刷屏检查；因此禁言玩家仍能查分与切语言。移动调用点会同时改变这两条命令的可用性。
+- 表结构与四阶段写入的说明在 `docs/DATABASE.md`。
 - 投影检查器 `tools/doudizhu/check_projection.py` 里的常量必须与 C++ 侧一致；改了几何就同步改检查器与其单测，否则验收会在错误的坐标上通过。
 
-## 七、变更纪律
+## 八、变更纪律
 
 - 只改与任务相关的文件，不做顺手重构、全文件格式化或换行风格统一。
 - 改完至少跑一次受影响的最小集合：动了 C++ 就编译 `game-server`（必要时加 `testrunner`）；动了 Python 检查器就跑对应单测；动了文档就跑站点构建与两个站点检查器。
@@ -126,7 +139,7 @@ python tools/doudizhu/render_docs_art.py --check
 - 提交前用 `git diff --check` 与 `git status --short` 复核。`git diff --check` 对既有 CRLF 文件会报行尾空白，这是换行风格导致的，先确认是否本轮引入再处理。
 - 代码风格由 `scripts/fix_style.py --dry-run`（clang-format）、`ruff format --check`、`ruff check`、`shellcheck`、`shfmt -d` 约束；`.clang-format`、`.clang-tidy`、`ruff.toml`、`.editorconfig` 是权威配置。
 
-## 八、不要把机器信息写进仓库
+## 九、不要把机器信息写进仓库
 
 以下内容一律不进入被跟踪的文件，也不写进提交信息、日志片段或文档示例：
 
@@ -137,7 +150,7 @@ python tools/doudizhu/render_docs_art.py --check
 
 需要记录机器相关的设置时，放在不入库的本地文件里（例如 `data/myServerconfig.cfg` 用于部署侧的配置覆盖，它本来就被入口与 `autoexec_server.cfg` 的 `exec` 读取）。文档与示例中一律使用仓库相对路径。
 
-## 九、相关文档
+## 十、相关文档
 
 - 规则与房间流程：`docs/doudizhu/gameplay.md`
 - 架构与投影机制：`docs/doudizhu/architecture.md`

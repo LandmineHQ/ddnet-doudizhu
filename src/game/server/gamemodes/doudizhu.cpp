@@ -15,6 +15,7 @@
 #include <base/vmath.h>
 
 #include <engine/message.h>
+#include <engine/server/server.h>
 #include <engine/shared/config.h>
 #include <engine/shared/protocol.h>
 #include <engine/storage.h>
@@ -203,18 +204,26 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 
 	doudizhu::CConfig TableConfig;
 	TableConfig.m_SeatCount = 3;
-	TableConfig.m_BaseScore = 1;
+	// The stake is a deployment decision, so it comes from the configuration
+	// instead of a constant. The session validates both values and the controller
+	// only applies a change while the table is in its lobby.
+	TableConfig.m_BaseScore = Config()->m_SvDdzBaseScore;
+	TableConfig.m_MaxMultiplier = Config()->m_SvDdzMaxMultiplier;
 	m_Session.Init(TableConfig);
+	m_Points = std::make_unique<doudizhu::CPoints>(((CServer *)Server())->DbPool());
 
 	m_ProjectionInput.m_pLookTargetSeat = m_aLookTargetSeat;
 	m_ProjectionInput.m_pSelected = nullptr;
 	m_ProjectionInput.m_VisibleHandCards = VISIBLE_HAND_CARDS;
 	m_ProjectionInput.m_pSeatIdentity = m_aSeatIdentity;
+	m_ProjectionInput.m_pSeatPoints = m_aSeatPoints;
 
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_aLookTargetSeat[Seat] = -1;
 		m_aSeatIsBot[Seat] = false;
+		m_aSeatOwnerClient[Seat] = -1;
+		m_aSeatPoints[Seat] = 0;
 	}
 	m_ProjectionInput.m_pSeatIsBot = m_aSeatIsBot;
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
@@ -226,6 +235,8 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 		m_aRegion[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectateReturn[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectatorRouteTick[Client] = -1;
+		m_aSystemAuthorId[Client] = -1;
+		m_aSystemAuthorTick[Client] = -1;
 		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
 		{
 			m_aSpectatorRouteId[Client][Index] = -1;
@@ -270,7 +281,17 @@ void CGameControllerDouDizhu::OnReset()
 		ClearSelection(Seat);
 		m_aSeatHandoff[Seat] = false;
 		m_aSeatIdentity[Seat] = doudizhu::CVisualIdentity{};
+		m_aSeatOwnerName[Seat][0] = '\0';
+		m_aSeatOwnerClient[Seat] = -1;
+		m_aSeatPoints[Seat] = 0;
 	}
+	// The hand of the previous map cannot be settled any more: its deltas belonged
+	// to a session that no longer exists. The bean cache and the write queue of
+	// m_Points survive the reset, so nothing already queued is lost.
+	m_aHandId[0] = '\0';
+	m_aSubmittedHandId[0] = '\0';
+	m_HandSettled = false;
+	m_HandSettle = doudizhu::CSettleResult{};
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
 	m_TestInputCooldown = 0;
@@ -296,6 +317,8 @@ void CGameControllerDouDizhu::OnReset()
 		m_aTestSpectatorActionCooldown[Client] = 0;
 		m_aSpectatorJumpTick[Client] = 0;
 		m_aSpectatorRouteTick[Client] = -1;
+		m_aSystemAuthorId[Client] = -1;
+		m_aSystemAuthorTick[Client] = -1;
 		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
 		{
 			m_aSpectatorRouteId[Client][Index] = -1;
@@ -1378,8 +1401,43 @@ void CGameControllerDouDizhu::DriveInputForTest()
 void CGameControllerDouDizhu::Tick()
 {
 	IGameController::Tick();
+	// The stake is read from the configuration on every tick; the session only
+	// accepts it between hands, so a running hand keeps the stake it announced.
+	m_Session.SetStakeConfig(Config()->m_SvDdzBaseScore, Config()->m_SvDdzMaxMultiplier);
+	if(m_Points != nullptr)
+	{
+		const int NowTick = Server()->Tick();
+		m_Points->Tick(NowTick);
+		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		{
+			if(GameServer()->m_apPlayers[Client] == nullptr)
+				continue;
+			// The beans belong to the name, so a rename has to rebind the cache:
+			// otherwise the new name would inherit the total of the old one.
+			const char *pName = Server()->ClientName(Client);
+			if(str_comp(m_Points->BoundName(Client), pName) != 0)
+				m_Points->Load(Client, pName, NowTick);
+		}
+		// Answers of `/points` are plain server lines: they are a reply the player
+		// asked for, not guidance of the game type.
+		while(true)
+		{
+			int MsgClient = -1;
+			char aEnglish[256];
+			char aChinese[256];
+			if(!m_Points->TakeMessage(&MsgClient, aEnglish, sizeof(aEnglish), aChinese, sizeof(aChinese)))
+				break;
+			if(MsgClient < 0 || MsgClient >= MAX_CLIENTS || GameServer()->m_apPlayers[MsgClient] == nullptr)
+				continue;
+			SayLang(MsgClient, aEnglish, aChinese);
+		}
+	}
 	const doudizhu::ESessionState PreviousState = m_Session.State();
 	m_Session.Tick();
+	// A player action can deal the next hand without a controller tick in between,
+	// so the owners are captured right after the session moved. The second call
+	// below the drivers is idempotent.
+	CaptureHandOwners();
 
 	// Resource room. A client that presses LOAD watches the list fill. When the
 	// last entry has settled the room is done, but the client stays in it and is
@@ -1510,6 +1568,16 @@ void CGameControllerDouDizhu::Tick()
 		RefreshFlow(Client);
 	}
 	UpdateSeatIdentities();
+	// A hand that settled in this tick is queued before the flows are reconciled:
+	// the settlement does not depend on a view, and a client that is moved back to
+	// the lobby in this tick must already have its own delta queued.
+	FlushPointsSettlement();
+	// The hand identity is only forgotten after the write queue accepted it. A
+	// hand that could not be queued keeps its id, so the next tick retries
+	// instead of losing the deltas.
+	if(m_Session.State() == ESessionState::LOBBY && m_aSubmittedHandId[0] != '\0' &&
+		str_comp(m_aSubmittedHandId, m_aHandId) == 0)
+		m_aHandId[0] = '\0';
 
 	// Chat stand-ins: a line waits until every receiver has had the identity of
 	// its stand-in snapped, which SnapChatHeads records.
@@ -1822,6 +1890,13 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 		m_aQueuedChat[Index].m_aPending[ClientId] = false;
 		m_aQueuedChat[Index].m_aSent[ClientId] = true;
 	}
+	// The beans belong to the exact name, so the cache is bound here and the read
+	// runs in the database thread. A new connection on a reused client id starts
+	// from its own name, never from the total of the previous occupant.
+	m_aSystemAuthorId[ClientId] = -1;
+	m_aSystemAuthorTick[ClientId] = -1;
+	if(m_Points != nullptr)
+		m_Points->Load(ClientId, Server()->ClientName(ClientId), Server()->Tick());
 
 	if(Server()->IsSixup(ClientId))
 	{
@@ -1865,6 +1940,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 		m_ResourceRoom.ForceReady(ClientId);
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
+		SayBeansIntro(ClientId);
 		TryJoinTable(ClientId);
 		return;
 	}
@@ -1875,6 +1951,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 		"斗地主：点 LOAD 加载全部桌面资源，再点 VERIFY 回答验证码。");
 	SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
 		"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
+	SayBeansIntro(ClientId);
 	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
 
@@ -1893,6 +1970,14 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	const int Seat = m_Session.SeatOfClient(ClientId);
 	if(Seat >= 0)
 		HandOffSeat(ClientId, Seat);
+
+	// The cache binding belongs to the connection: a later occupant of this client
+	// id must not inherit the beans of the previous name. A settlement that is
+	// already queued keeps running in the write queue of m_Points.
+	if(m_Points != nullptr)
+		m_Points->Disconnect(ClientId);
+	m_aSystemAuthorId[ClientId] = -1;
+	m_aSystemAuthorTick[ClientId] = -1;
 
 	// The loading state and the flow belong to the connection.
 	m_ResourceRoom.Clear(ClientId);
@@ -2063,12 +2148,12 @@ bool CGameControllerDouDizhu::CanJoinTeam(int Team, int NotThisId, char *pErrorR
 int CGameControllerDouDizhu::SnapPlayerScore(int SnappingClient, CPlayer *pPlayer)
 {
 	(void)SnappingClient;
-	if(pPlayer == nullptr)
+	if(pPlayer == nullptr || m_Points == nullptr)
 		return 0;
-	const int Seat = m_Session.SeatOfClient(pPlayer->GetCid());
-	if(Seat < 0)
-		return 0;
-	return m_Session.Seat(Seat).m_Score;
+	// The scoreboard shows the long lived beans of the player, not the running
+	// result of this table: the table score is the same value while the player
+	// sits, and only this one survives the visit.
+	return doudizhu::ClampPointsForDisplay(m_Points->Score(pPlayer->GetCid()));
 }
 
 bool CGameControllerDouDizhu::SnapPlayer(int SnappingClient, CPlayer *pPlayer) const
@@ -2157,10 +2242,162 @@ void CGameControllerDouDizhu::SayLang(int ClientId, const char *pEnglish, const 
 	GameServer()->SendChatTarget(ClientId, doudizhu::Text(LanguageFor(ClientId), pEnglish, pChinese));
 }
 
+// Called on every tick and idempotent: the first call of a hand captures the
+// owners and assigns the hand id, every later call of that hand does nothing. A
+// hand is recognized by leaving the lobby, so a redeal inside the same hand keeps
+// its id: the redeal is not a settled hand and pays nothing.
+void CGameControllerDouDizhu::CaptureHandOwners()
+{
+	if(m_Session.State() == ESessionState::LOBBY || m_aHandId[0] != '\0')
+		return;
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		const int ClientId = Seat < m_Session.SeatCount() ? m_Session.ClientInSeat(Seat) : -1;
+		if(ClientId >= 0 && !m_Session.IsBot(Seat))
+		{
+			str_copy(m_aSeatOwnerName[Seat], Server()->ClientName(ClientId), sizeof(m_aSeatOwnerName[Seat]));
+			m_aSeatOwnerClient[Seat] = ClientId;
+		}
+		else
+		{
+			m_aSeatOwnerName[Seat][0] = '\0';
+			m_aSeatOwnerClient[Seat] = -1;
+		}
+	}
+	// 16 random bytes as lower case hex. The id has to be unique across servers
+	// that share one database, so a counter or the hand index of the session is
+	// not enough.
+	unsigned char aRandom[16];
+	secure_random_fill(aRandom, sizeof(aRandom));
+	static const char s_aHex[] = "0123456789abcdef";
+	for(int Index = 0; Index < 16; Index++)
+	{
+		m_aHandId[Index * 2] = s_aHex[aRandom[Index] >> 4];
+		m_aHandId[Index * 2 + 1] = s_aHex[aRandom[Index] & 0x0f];
+	}
+	m_aHandId[32] = '\0';
+	m_aSubmittedHandId[0] = '\0';
+	m_HandSettled = false;
+	m_HandSettle = doudizhu::CSettleResult{};
+	log_info("doudizhu", "hand identified; hand=%s", m_aHandId);
+}
+
+// Queues the settlement of the hand exactly once. The write queue owns the retry,
+// so a failed database write is retried there and this only has to avoid
+// enqueueing the same hand twice. A settlement that could not be enqueued at all
+// (queue full) is retried on the next tick.
+void CGameControllerDouDizhu::FlushPointsSettlement()
+{
+	if(!m_HandSettled && m_Session.SettleResult().m_Valid && m_aHandId[0] != '\0')
+	{
+		// The session holds the deltas only until the next hand is dealt, so they
+		// are copied here. After this the submission below does not depend on
+		// which phase the session is in.
+		m_HandSettle = m_Session.SettleResult();
+		m_HandSettled = true;
+	}
+	if(!m_HandSettled || m_aHandId[0] == '\0' || str_comp(m_aSubmittedHandId, m_aHandId) == 0)
+		return;
+	const doudizhu::CSettleResult &Settle = m_HandSettle;
+
+	doudizhu::CPointsSettlement Settlement;
+	str_copy(Settlement.m_aHandId, m_aHandId, sizeof(Settlement.m_aHandId));
+	for(int Seat = 0; Seat < m_Session.SeatCount() && Seat < MAX_SEATS; Seat++)
+	{
+		if(m_aSeatOwnerName[Seat][0] == '\0')
+			continue;
+		doudizhu::CPointsSettlementEntry &Entry = Settlement.m_aEntries[Settlement.m_Count];
+		str_copy(Entry.m_aName, m_aSeatOwnerName[Seat], sizeof(Entry.m_aName));
+		Entry.m_Delta = Settle.m_aDelta[Seat];
+		Settlement.m_Count++;
+	}
+	if(Settlement.m_Count == 0)
+	{
+		// A table of server driven seats only: nothing to store, and the hand must
+		// still be marked so a later lobby does not try again.
+		str_copy(m_aSubmittedHandId, m_aHandId, sizeof(m_aSubmittedHandId));
+		return;
+	}
+	if(m_Points == nullptr)
+		return;
+	if(!m_Points->SubmitSettlement(Settlement, Server()->Tick()))
+	{
+		log_error("doudizhu", "points settlement not queued; hand=%s", m_aHandId);
+		return;
+	}
+	str_copy(m_aSubmittedHandId, m_aHandId, sizeof(m_aSubmittedHandId));
+	log_info("doudizhu", "points settlement queued; hand=%s entries=%d", m_aHandId, Settlement.m_Count);
+
+	// The delta is announced as the change of this hand, not as the stored total:
+	// the database may still fail, in which case the retained backup is what an
+	// operator has to look at.
+	for(int Index = 0; Index < Settlement.m_Count; Index++)
+	{
+		const doudizhu::CPointsSettlementEntry &Entry = Settlement.m_aEntries[Index];
+		if(Entry.m_Delta == 0)
+			continue;
+		int ClientId = -1;
+		for(int Seat = 0; Seat < m_Session.SeatCount() && Seat < MAX_SEATS; Seat++)
+		{
+			if(str_comp(m_aSeatOwnerName[Seat], Entry.m_aName) == 0 && m_aSeatOwnerClient[Seat] >= 0)
+			{
+				ClientId = m_aSeatOwnerClient[Seat];
+				break;
+			}
+		}
+		if(ClientId < 0 || GameServer()->m_apPlayers[ClientId] == nullptr)
+			continue;
+		// A client id can be reused after a reconnect; the delta belongs to the
+		// name, so it is only announced to the connection that still carries it.
+		if(str_comp(Server()->ClientName(ClientId), Entry.m_aName) != 0)
+			continue;
+		SendPointsDelta(ClientId, Entry.m_Delta);
+	}
+}
+
+void CGameControllerDouDizhu::SayBeansIntro(int ClientId)
+{
+	// Negative beans are legal: the total is a running score, not a balance that
+	// gates a seat. Saying it once keeps a player from assuming they were locked
+	// out after a bad run.
+	SayLang(ClientId,
+		"doudizhu: /points shows your beans and rank. Negative beans are allowed and never block joining or playing.",
+		"斗地主：/points 查询欢乐豆与排名。负分也可以继续游玩，不阻止入座，并会继续扣减。");
+}
+
+void CGameControllerDouDizhu::SendPointsDelta(int ClientId, int Delta)
+{
+	if(Delta == 0)
+		return;
+	char aEnglish[128];
+	char aChinese[128];
+	if(Delta > 0)
+	{
+		str_format(aEnglish, sizeof(aEnglish), "You gained %d beans", Delta);
+		str_format(aChinese, sizeof(aChinese), "你获得了 %d 欢乐豆", Delta);
+	}
+	else
+	{
+		// A negative delta reads as "lost" rather than as "gained -20".
+		str_format(aEnglish, sizeof(aEnglish), "You lost %lld beans", -static_cast<long long>(Delta));
+		str_format(aChinese, sizeof(aChinese), "你失去了 %lld 欢乐豆", -static_cast<long long>(Delta));
+	}
+	QueueSystemWhisper(ClientId, aEnglish, aChinese);
+}
+
 bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS || pText == nullptr)
 		return false;
+	// Only `points` alone or with one argument belongs to this game type.
+	// `/pointsfoo` and `/pointslist` fall through to the stock path.
+	if(str_comp_nocase(pText, "points") == 0 || str_startswith_nocase(pText, "points ") != nullptr)
+	{
+		if(m_Points == nullptr || !m_Points->Query(ClientId, Server()->Tick()))
+			SayLang(ClientId, "/points is cooling down or unavailable, try again shortly.",
+				"/points 正在冷却或暂不可用，请稍后再试。");
+		return true;
+	}
 	// Only the word `lang`, alone or followed by one argument, belongs to this
 	// game type. `/langfoo` and `/languages` fall through to the stock path, so a
 	// server that defines such a command keeps it.
@@ -2593,6 +2830,10 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 		Identity.m_UseCustomColor = Tee.m_UseCustomColor ? 1 : 0;
 		Identity.m_ColorBody = Tee.m_ColorBody;
 		Identity.m_ColorFeet = Tee.m_ColorFeet;
+
+		// A watcher is a person in this list, so it shows the long lived beans of
+		// that person. The position is not a score and is not used for it.
+		Visual.m_Points = m_Points != nullptr ? m_Points->Score(Client) : 0;
 
 		// The pose comes from the raw input the client already sent, which is
 		// cached before the table neutralises it. Only the direction is taken from
@@ -3314,7 +3555,8 @@ bool CGameControllerDouDizhu::QueueChat(int ChatterClientId, int Team, const cha
 	Message.m_Team = Team;
 	Message.m_VersionFlags = VersionFlags;
 	Message.m_QueuedTick = Server()->Tick();
-	Message.m_Slot = Message.m_Sequence % doudizhu::CVisualId::CHAT_HEADS;
+	Message.m_Slot = doudizhu::FIRST_CHAT_PROXY_SLOT +
+		Message.m_Sequence % (doudizhu::CVisualId::CHAT_HEADS - doudizhu::FIRST_CHAT_PROXY_SLOT);
 	str_copy(Message.m_aText, pText, sizeof(Message.m_aText));
 	CaptureMessageIdentity(Message);
 
@@ -3335,6 +3577,54 @@ bool CGameControllerDouDizhu::QueueChat(int ChatterClientId, int Team, const cha
 		log_info("doudizhu-test", "chat queued; sender=%d slot=%d seq=%d proxies=%d",
 			ChatterClientId, Message.m_Slot, Message.m_Sequence, Proxies);
 	}
+	return true;
+}
+
+// Queues one server written line for a single receiver. It is not chat between
+// players: the client renders it as a received private message, whose author is
+// the projected "system" identity of SnapChatHeads rather than a real client.
+// No identity is captured, because the author does not belong to a connection.
+bool CGameControllerDouDizhu::QueueSystemWhisper(int ClientId, const char *pEnglish, const char *pChinese)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return false;
+	int Entry = -1;
+	for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
+	{
+		if(!m_aQueuedChat[Index].m_Active)
+		{
+			Entry = Index;
+			break;
+		}
+	}
+	if(Entry < 0)
+	{
+		// Losing guidance is better than dropping a private line of a player or
+		// reusing a slot whose identity a receiver is still about to see, so the
+		// caller is told and the message is not queued at all.
+		log_error("doudizhu", "system whisper queue full; client_id=%d", ClientId);
+		return false;
+	}
+
+	CQueuedChat &Message = m_aQueuedChat[Entry];
+	Message = CQueuedChat{};
+	Message.m_Active = true;
+	Message.m_SystemMessage = true;
+	Message.m_Sequence = m_QueuedChatSequence++;
+	Message.m_SpeakerClientId = -1;
+	Message.m_Team = TEAM_WHISPER_RECV;
+	Message.m_VersionFlags = CGameContext::FLAG_SIX;
+	Message.m_QueuedTick = Server()->Tick();
+	Message.m_Slot = doudizhu::SYSTEM_AUTHOR_SLOT;
+	str_copy(Message.m_aText, doudizhu::Text(LanguageFor(ClientId), pEnglish, pChinese), sizeof(Message.m_aText));
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		Message.m_aPending[Client] = Client == ClientId;
+		Message.m_aSent[Client] = Client != ClientId;
+	}
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+		log_info("doudizhu-test", "system chat queued; slot=%d seq=%d receiver=%d",
+			Message.m_Slot, Message.m_Sequence, ClientId);
 	return true;
 }
 
@@ -3494,16 +3784,43 @@ void CGameControllerDouDizhu::SnapChatIdentity(int Id, const doudizhu::CVisualId
 // Projects the stand-in of the oldest unfinished line of every slot for this
 // viewer. The identity is re-sent on every snapshot while the message waits,
 // because the client drops a name it no longer receives a player info for.
-void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick)
+//
+// The first slot belongs to the "system" author of the server written private
+// messages and is never used by a player line. Outside the resource room it is
+// free in every projection; the resource room borrows most slots for its list,
+// so SystemAuthorSlot moves the author to a slot the list did not reach.
+void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick, const doudizhu::CProjection &Projection)
 {
 	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
 		return;
-	// The resource room borrows the chat slots for its 76 entries, so a stand-in
-	// with the same id would overwrite a resource picture. Lines wait instead.
-	if(m_aFlow[ViewerClientId] == EClientFlow::RESOURCE)
+
+	const bool ResourceRoom = m_aFlow[ViewerClientId] == EClientFlow::RESOURCE;
+	const int AuthorSlot = doudizhu::SystemAuthorSlot(Projection, m_aVisualId, ResourceRoom);
+	const int AuthorId = AuthorSlot >= 0 ? m_aVisualId[AuthorSlot] : -1;
+	if(m_aSystemAuthorId[ViewerClientId] != AuthorId)
+	{
+		// The view now maps another id to the author. The identity the receiver was
+		// shown belongs to the old id, so the waiting window restarts.
+		m_aSystemAuthorId[ViewerClientId] = AuthorId;
+		m_aSystemAuthorTick[ViewerClientId] = -1;
+	}
+	if(AuthorId >= 0)
+	{
+		// Snapped on every frame rather than only while a line waits: the client
+		// drops a client info it stops receiving, and the identity has to be on the
+		// wire before the message that names it.
+		SnapChatIdentity(AuthorId, doudizhu::SystemAuthorIdentity(LanguageFor(ViewerClientId)));
+		if(m_aSystemAuthorTick[ViewerClientId] < 0)
+			m_aSystemAuthorTick[ViewerClientId] = ServerTick;
+	}
+
+	// The resource room borrows the remaining chat slots for its 79 entries, so a
+	// stand-in with the same id would overwrite a resource picture. Only the
+	// system author above is projected there; player lines wait instead.
+	if(ResourceRoom)
 		return;
 
-	for(int Slot = 0; Slot < doudizhu::CVisualId::CHAT_HEADS; Slot++)
+	for(int Slot = doudizhu::FIRST_CHAT_PROXY_SLOT; Slot < doudizhu::CVisualId::CHAT_HEADS; Slot++)
 	{
 		int Oldest = -1;
 		for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
@@ -3554,6 +3871,39 @@ void CGameControllerDouDizhu::FlushQueuedChat(int ServerTick)
 		{
 			if(!Message.m_aPending[Client])
 				continue;
+			if(Message.m_SystemMessage)
+			{
+				// Guidance of this game type: it must reach the receiver even with
+				// DND or whispers turned off, but it still needs a live 0.6 client
+				// that the projected author id belongs to.
+				if(Expired || GameServer()->m_apPlayers[Client] == nullptr || Server()->IsSixup(Client))
+				{
+					log_warn("doudizhu", "system chat dropped; slot=%d seq=%d receiver=%d reason=%s",
+						Message.m_Slot, Message.m_Sequence, Client,
+						Expired ? "expired" : (GameServer()->m_apPlayers[Client] == nullptr ? "left" : "sixup"));
+					Message.m_aPending[Client] = false;
+					Message.m_aSent[Client] = true;
+					continue;
+				}
+				const int AuthorId = m_aSystemAuthorId[Client];
+				const int AuthorTick = m_aSystemAuthorTick[Client];
+				if(AuthorId < 0 || AuthorTick < 0 || ServerTick <= AuthorTick + 2)
+				{
+					AnyPending = true;
+					continue;
+				}
+				CNetMsg_Sv_Chat Out;
+				Out.m_Team = TEAM_WHISPER_RECV;
+				Out.m_ClientId = AuthorId;
+				Out.m_pMessage = Message.m_aText;
+				Server()->SendPackMsg(&Out, MSGFLAG_VITAL | MSGFLAG_NORECORD, Client);
+				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+					log_info("doudizhu-test", "system chat delivered; slot=%d seq=%d author_id=%d receiver=%d",
+						Message.m_Slot, Message.m_Sequence, AuthorId, Client);
+				Message.m_aPending[Client] = false;
+				Message.m_aSent[Client] = true;
+				continue;
+			}
 			const bool Dropping = Expired || GameServer()->m_apPlayers[Client] == nullptr ||
 				!ReceivesChat(Client, Message.m_Team, Message.m_VersionFlags);
 			if(Dropping)
@@ -3847,6 +4197,36 @@ void CGameControllerDouDizhu::UpdateSeatIdentities()
 {
 	for(int Seat = 0; Seat < m_Session.SeatCount(); Seat++)
 		RefreshSeatIdentity(Seat);
+}
+
+// The score the projection shows per seat. A seat held by a client shows that
+// client's beans; a seat the server finished for a player who left keeps the
+// total the departed name earned, because the delta of the hand was earned under
+// that name and the database stores it there. A seat that never had a human
+// owner shows nothing.
+void CGameControllerDouDizhu::UpdateSeatPoints()
+{
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		if(Seat >= m_Session.SeatCount())
+		{
+			m_aSeatPoints[Seat] = 0;
+			continue;
+		}
+		const int ClientId = m_Session.ClientInSeat(Seat);
+		if(ClientId >= 0 && !m_Session.IsBot(Seat))
+		{
+			m_aSeatPoints[Seat] = m_Points != nullptr ? m_Points->Score(ClientId) : 0;
+			continue;
+		}
+		int64_t Points = 0;
+		if(m_aSeatOwnerName[Seat][0] != '\0' && m_Points != nullptr && m_Points->ScoreForName(m_aSeatOwnerName[Seat], &Points))
+		{
+			m_aSeatPoints[Seat] = Points;
+			continue;
+		}
+		m_aSeatPoints[Seat] = 0;
+	}
 }
 
 void CGameControllerDouDizhu::RefreshSeatIdentity(int Seat)
@@ -4181,26 +4561,28 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 		//
 		// Three separate messages: the localized instruction, then the plain base,
 		// then the community base. Both bases are needed because a client with
-		// community downloads reads only the community one.
-		GameServer()->SendChatTarget(ClientId,
-			doudizhu::Text(LanguageFor(ClientId),
-				"Dou Dizhu skins: press F1, then enter the configuration below.",
-				"斗地主皮肤：按 F1 后依次输入下面两条配置。"));
+		// community downloads reads only the community one. They go through the
+		// private message channel of the "system" author, which is what the client
+		// shows most prominently and what the connection instructions refer to.
+		QueueSystemWhisper(ClientId,
+			"Dou Dizhu skins: press F1, then enter the configuration below.",
+			"斗地主皮肤：按 F1 后依次输入下面两条配置。");
 		char aPlain[512];
 		str_format(aPlain, sizeof(aPlain), "cl_skin_download_url %s", aBase);
-		GameServer()->SendChatTarget(ClientId, aPlain);
+		// A command line is copied verbatim in both languages: translating it would
+		// change the text the player has to type.
+		QueueSystemWhisper(ClientId, aPlain, aPlain);
 		char aCommunityLine[512];
 		str_format(aCommunityLine, sizeof(aCommunityLine), "cl_skin_community_download_url %s", aCommunity);
-		GameServer()->SendChatTarget(ClientId, aCommunityLine);
+		QueueSystemWhisper(ClientId, aCommunityLine, aCommunityLine);
 	}
 	else
 	{
 		// No format argument here, so this is a plain copy rather than
 		// `str_format`, which asserts when it has nothing to substitute.
-		GameServer()->SendChatTarget(ClientId,
-			doudizhu::Text(LanguageFor(ClientId),
-				"Dou Dizhu skins: this server did not configure sv_ddz_skin_download_url.",
-				"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url。"));
+		QueueSystemWhisper(ClientId,
+			"Dou Dizhu skins: this server did not configure sv_ddz_skin_download_url.",
+			"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url。");
 	}
 	log_info("doudizhu", "skin reminder; client_id=%d configured=%d tick=%d", ClientId, pUrl != nullptr && pUrl[0] != '\0' ? 1 : 0, Server()->Tick());
 }
@@ -4585,6 +4967,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	// it is set once before any builder reads the shared input. A demo client has
 	// no country and reads English.
 	m_ProjectionInput.m_Language = LanguageFor(SnappingClient);
+	UpdateSeatPoints();
 	UpdateVisualIds(SnappingClient);
 	UpdateFreezeWindows(ServerTick);
 	// The projection input is built for one client, and which view a client gets
@@ -4646,7 +5029,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	// Chat stand-ins are snapped in the same tick as the rest of the view, so a
 	// queued line can be delivered once the receiver has had the identity.
 	if(SnappingClient >= 0)
-		SnapChatHeads(SnappingClient, ServerTick);
+		SnapChatHeads(SnappingClient, ServerTick, Projection);
 
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		DumpProjectionForTest(SnappingClient, Projection);

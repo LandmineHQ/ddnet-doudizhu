@@ -4,12 +4,15 @@
 #include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/input.h>
+#include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
 #include <game/server/doudizhu/regions.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/session.h>
 #include <game/server/doudizhu/verification.h>
 #include <game/server/gamecontroller.h>
+
+#include <memory>
 
 class CGameContext;
 class CPlayer;
@@ -63,6 +66,10 @@ public:
 	void ModifyCharacterSnapshot(int SnappingClient, CCharacter *pCharacter, CNetObj_Character *pStock, CNetObj_DDNetCharacter *pDDNet) override;
 	void ModifyClientInfoSnapshot(int SnappingClient, CPlayer *pPlayer, CNetObj_ClientInfo *pInfo) override;
 	int GameInfoFlags2() const override;
+	// The score board of this game type shows beans, not a race time. The stock
+	// game info always sets GAMEINFOFLAG_TIMESCORE, which makes the client render
+	// every score as a time, so the flag has to be withheld here.
+	bool ScoreUsesTime() const override { return false; }
 	// Real names are part of the composition now: avatars and the chat stand-ins
 	// carry them, so the cached client info must stay in sync like in any other
 	// game type.
@@ -138,6 +145,29 @@ private:
 
 	// Client the current projection input is being built for.
 	int m_ProjectionClientId = -1;
+	// Server side bean points of every player, keyed by the exact name the server
+	// reported. The table score is the live total of this cache; the database is
+	// only read for a new binding and written once per settled hand.
+	std::unique_ptr<doudizhu::CPoints> m_Points;
+	// Owner of each seat at the moment its hand was dealt. A seat can be handed to
+	// the server or taken by another client before the hand settles, so the name
+	// that earned the delta has to be captured when the hand starts.
+	char m_aSeatOwnerName[doudizhu::MAX_SEATS][MAX_NAME_LENGTH] = {};
+	int m_aSeatOwnerClient[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
+	// Beans of each seat as the projection shows them, refreshed before every
+	// snapshot. A seat whose owner is gone keeps the value of that name.
+	int64_t m_aSeatPoints[doudizhu::MAX_SEATS] = {};
+	// Identity of the current hand, assigned when it is dealt and kept until it was
+	// submitted. `m_aSubmittedHandId` names the hand the write queue already holds,
+	// so a settlement is never enqueued twice.
+	char m_aHandId[65] = "";
+	char m_aSubmittedHandId[65] = "";
+	// Copy of the settlement of the hand named by `m_aHandId`. The session keeps
+	// its own settle result only until the next hand is dealt, so reading the
+	// session again after a lobby that already started the next hand would
+	// silently lose a hand the write queue had not accepted yet.
+	bool m_HandSettled = false;
+	doudizhu::CSettleResult m_HandSettle;
 	doudizhu::ERegion m_ProjectionRegion = doudizhu::ERegion::LOBBY;
 	// Per seat aim target seat, or -1 when looking at own cards.
 	int m_aLookTargetSeat[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
@@ -177,6 +207,12 @@ private:
 	// lines, so the tick above is only valid for this sequence: a newer line has
 	// to be snapped again before its message may use the slot.
 	int m_aChatHeadSequence[MAX_CLIENTS][doudizhu::CVisualId::CHAT_HEADS] = {};
+	// Projected author id of the server written private messages per viewer, and
+	// the tick that identity was last snapped at. -1 while the view has no free
+	// slot for it, which makes a waiting system line keep its place in the queue
+	// instead of borrowing an id that already carries a card or an avatar.
+	int m_aSystemAuthorId[MAX_CLIENTS];
+	int m_aSystemAuthorTick[MAX_CLIENTS] = {};
 	// Freeze countdown window per seat, in server ticks.
 	int m_aFreezeStart[doudizhu::MAX_SEATS] = {};
 	int m_aFreezeEnd[doudizhu::MAX_SEATS] = {};
@@ -204,6 +240,10 @@ private:
 		int m_Slot = 0;
 		char m_aText[256] = "";
 		doudizhu::CVisualIdentity m_Identity;
+		// A line the server wrote as the "system" author. It uses the private
+		// message team, carries no captured player identity and is addressed to a
+		// single receiver.
+		bool m_SystemMessage = false;
 		// Per receiver: still to send, or already served.
 		bool m_aPending[MAX_CLIENTS] = {};
 		bool m_aSent[MAX_CLIENTS] = {};
@@ -221,8 +261,10 @@ private:
 	bool ReceivesChat(int ReceiverClientId, int Team, int VersionFlags) const;
 	void FlushQueuedChat(int ServerTick);
 	// Snaps the stand-in of every line that still has a pending receiver for this
-	// viewer, and records the tick it did so at.
-	void SnapChatHeads(int ViewerClientId, int ServerTick);
+	// viewer, and records the tick it did so at. `Projection` is the view of this
+	// snapshot: the resource room hides the ordinary chat slots, so the system
+	// author is placed on a slot that the list did not take.
+	void SnapChatHeads(int ViewerClientId, int ServerTick, const doudizhu::CProjection &Projection);
 	// Client info and player info only: the chat avatar needs a name and a skin,
 	// and a tee in the world would be drawn over the table.
 	void SnapChatIdentity(int Id, const doudizhu::CVisualIdentity &Identity);
@@ -230,6 +272,11 @@ private:
 	// delivered under the name and skin it was written with even if the speaker
 	// changes them or disconnects before the message is due.
 	void CaptureMessageIdentity(CQueuedChat &Message);
+	// Queues one line of the "system" author for a single receiver. The text is
+	// localized here, the author identity is projected by SnapChatHeads, and the
+	// line is sent as a received private message so the client shows it the way
+	// it shows `/msg` traffic.
+	bool QueueSystemWhisper(int ClientId, const char *pEnglish, const char *pChinese);
 
 	// Local acceptance scaffolding.
 	int m_TestAutoCooldown = 0;
@@ -413,6 +460,24 @@ private:
 	vec2 ViewerRelativeTarget(int ClientId) const;
 	void SendStatus(int ClientId);
 	bool IsSeatedClient(int ClientId) const;
+	// Fills the per seat score the projection shows: the bean total of the current
+	// owner, or the total of the name that earned the last hand of that seat. A
+	// seat that never had a human owner shows 0.
+	void UpdateSeatPoints();
+	// Captures the seat owners and the hand id when a hand is dealt. A hand that
+	// is already captured keeps its names: a later handoff must not move the
+	// earned delta to the client id that finished the hand.
+	void CaptureHandOwners();
+	// Queues the settlement of the current hand once, after the session settled
+	// it. Idempotent across ticks: the hand id is remembered after the request was
+	// accepted by the write queue.
+	void FlushPointsSettlement();
+	// Tells one player the delta of the hand they just played. Sent as a private
+	// message of the "system" author.
+	void SendPointsDelta(int ClientId, int Delta);
+	// One line that explains the bean score and the negative balance rule. Sent to
+	// every connection once, in the language it reads.
+	void SayBeansIntro(int ClientId);
 };
 
 #endif // GAME_SERVER_GAMEMODES_DOUDIZHU_H

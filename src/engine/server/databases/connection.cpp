@@ -113,3 +113,39 @@ void IDbConnection::FormatCreatePoints(char *aBuf, unsigned int BufferSize) cons
 		")",
 		GetPrefix(), MAX_NAME_LENGTH_SQL, BinaryCollate());
 }
+
+// Bean points of the Dou Dizhu game type. The table is separate from
+// `%s_points`, which stores race points: a Dou Dizhu hand may never change a
+// race score, and dropping the race table must not lose the beans.
+//
+// Points are BIGINT because a long lived total is not bounded by the per hand
+// cap; the application saturates it before writing.
+void IDbConnection::FormatCreateDouDizhuPoints(char *aBuf, unsigned int BufferSize) const
+{
+	str_format(aBuf, BufferSize,
+		"CREATE TABLE IF NOT EXISTS %s_ddz_points ("
+		"  Name VARCHAR(%d) COLLATE %s NOT NULL, "
+		"  Points BIGINT NOT NULL DEFAULT 0, "
+		"  PRIMARY KEY (Name)"
+		")",
+		GetPrefix(), MAX_NAME_LENGTH_SQL, BinaryCollate());
+}
+
+// Immutable ledger of settled hands. `(HandId, Name)` makes a retried
+// settlement idempotent: the insert either creates the only row of that hand and
+// player or changes nothing, so the total can never be credited twice.
+//
+// The backup table has the same shape and is only written by the backup worker.
+// It is an append only intent log, not a second copy of the totals.
+void IDbConnection::FormatCreateDouDizhuHands(char *aBuf, unsigned int BufferSize, bool Backup) const
+{
+	str_format(aBuf, BufferSize,
+		"CREATE TABLE IF NOT EXISTS %s_ddz_hands%s ("
+		"  HandId VARCHAR(64) COLLATE %s NOT NULL, "
+		"  Name VARCHAR(%d) COLLATE %s NOT NULL, "
+		"  Delta BIGINT NOT NULL, "
+		"  PRIMARY KEY (HandId, Name)"
+		")",
+		GetPrefix(), Backup ? "_backup" : "",
+		BinaryCollate(), MAX_NAME_LENGTH_SQL, BinaryCollate());
+}

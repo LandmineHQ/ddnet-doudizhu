@@ -585,11 +585,13 @@ TEST(DouDizhuSession, FullHandSettlesOnceAndIsSpringWhenFarmersNeverPlay)
 	EXPECT_TRUE(Result.m_Spring);
 	EXPECT_EQ(Result.m_SpringMultiplier, 2);
 	EXPECT_EQ(Result.m_PotMultiplier, 3 * 2);
-	EXPECT_EQ(Session.Seat(Landlord).m_Score, 12);
+	// Default base score is 10, so one farmer stake is 10 * 6 = 60 and the
+	// landlord collects both.
+	EXPECT_EQ(Session.Seat(Landlord).m_Score, 120);
 	for(int Seat = 0; Seat < 3; Seat++)
 	{
 		if(Seat != Landlord)
-			EXPECT_EQ(Session.Seat(Seat).m_Score, -6);
+			EXPECT_EQ(Session.Seat(Seat).m_Score, -60);
 	}
 
 	int Sum = 0;
@@ -1011,4 +1013,113 @@ TEST(DouDizhuSession, BotHandoffKeepsHandTurnAndCounters)
 	EXPECT_GT(Session.DeadlineTicks(), 0);
 	EXPECT_EQ(Session.LastPlaySeat(), LastPlaySeat);
 	EXPECT_EQ(Session.State(), ESessionState::PLAYING);
+}
+
+// The stake of a deployment: ten beans by default, multiplied by at most 64.
+// Both are copied from config variables by the controller, so a change of the
+// default would silently change every payout.
+TEST(DouDizhuSession, DefaultStakeIsTenWithACapOfSixtyFour)
+{
+	CConfig Config;
+	EXPECT_EQ(Config.m_BaseScore, 10);
+	EXPECT_EQ(Config.m_MaxMultiplier, 64);
+}
+
+// A running hand already announced its bid and its multipliers. Changing the
+// stake there would settle the hand with numbers nobody could have bid for, so
+// the change is rejected and only the next lobby applies it.
+TEST(DouDizhuSession, StakeChangesOnlyInTheLobby)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	ASSERT_EQ(Session.State(), ESessionState::LOBBY);
+
+	EXPECT_FALSE(Session.SetStakeConfig(10, 64)) << "an unchanged stake reports no change";
+	EXPECT_TRUE(Session.SetStakeConfig(20, 32));
+	EXPECT_EQ(Session.Config().m_BaseScore, 20);
+	EXPECT_EQ(Session.Config().m_MaxMultiplier, 32);
+
+	// Rejected values leave the configuration untouched.
+	EXPECT_FALSE(Session.SetStakeConfig(0, 32));
+	EXPECT_FALSE(Session.SetStakeConfig(20, 0));
+	EXPECT_EQ(Session.Config().m_BaseScore, 20);
+	EXPECT_EQ(Session.Config().m_MaxMultiplier, 32);
+
+	StartBidding(Session);
+	EXPECT_EQ(Session.State(), ESessionState::BIDDING);
+	EXPECT_FALSE(Session.SetStakeConfig(10, 64)) << "a hand in progress keeps its stake";
+	EXPECT_EQ(Session.Config().m_BaseScore, 20);
+	EXPECT_EQ(Session.Config().m_MaxMultiplier, 32);
+}
+
+// Ten per farmer, bid three, two bombs, one rob and a spring: the cap of 64 is
+// reached and the landlord collects both farmer stakes. Checked explicitly
+// because it is the number a player sees.
+TEST(DouDizhuSession, CappedPotWithSpringTransfersBothFarmerStakes)
+{
+	CConfig Config;
+	Config.m_BaseScore = 10;
+	Config.m_MaxMultiplier = 64;
+	const int aPlays[3] = {5, 0, 0};
+	const bool aDoubled[3] = {false, false, false};
+
+	// bid 3 * bomb 2^2 * rob 2 * spring 2 = 48, below the cap of 64.
+	CSettleResult Result = CTableSession::ComputeSettle(Config, 3, 2, 1, false, 0, 0, aPlays, aDoubled, 3);
+	ASSERT_TRUE(Result.m_Valid);
+	EXPECT_TRUE(Result.m_Spring);
+	EXPECT_EQ(Result.m_SpringMultiplier, 2);
+	EXPECT_EQ(Result.m_PotMultiplier, 48);
+	EXPECT_EQ(Result.m_aDelta[0], 2 * 10 * 48);
+	EXPECT_EQ(Result.m_aDelta[1], -(10 * 48));
+	EXPECT_EQ(Result.m_aDelta[2], -(10 * 48));
+	EXPECT_EQ(Result.m_aDelta[0] + Result.m_aDelta[1] + Result.m_aDelta[2], 0);
+
+	// bid 3 * bomb 2^2 * reveal 2 * spring 2 = 48; doubling the bombs to 2^4
+	// would need 192, so the cap of 64 is what applies.
+	CSettleResult Capped = CTableSession::ComputeSettle(Config, 3, 4, 0, true, 1, 1, aPlays, aDoubled, 3);
+	ASSERT_TRUE(Capped.m_Valid);
+	EXPECT_EQ(Capped.m_PotMultiplier, 64);
+	EXPECT_EQ(Capped.m_aDelta[1], 2 * 10 * 64);
+	EXPECT_EQ(Capped.m_aDelta[0], -(10 * 64));
+	EXPECT_EQ(Capped.m_aDelta[2], -(10 * 64));
+	EXPECT_EQ(Capped.m_aDelta[0] + Capped.m_aDelta[1] + Capped.m_aDelta[2], 0);
+}
+
+// The doubling of a farmer is their own stake and sits outside the cap: the cap
+// limits bid, bombs, rob, reveal and spring, not how much one farmer chose to
+// risk. The landlord still pays or receives exactly the two stakes.
+TEST(DouDizhuSession, FarmerDoubleIsStakedOutsideTheCapAndStaysZeroSum)
+{
+	CConfig Config;
+	Config.m_BaseScore = 10;
+	Config.m_MaxMultiplier = 64;
+	const int aPlays[3] = {4, 3, 2};
+	const bool aDoubled[3] = {false, true, false};
+
+	CSettleResult Result = CTableSession::ComputeSettle(Config, 3, 4, 0, true, 0, 2, aPlays, aDoubled, 3);
+	ASSERT_TRUE(Result.m_Valid);
+	EXPECT_FALSE(Result.m_LandlordWon);
+	EXPECT_EQ(Result.m_PotMultiplier, 64);
+	EXPECT_EQ(Result.m_aFarmerDouble[1], 2);
+	EXPECT_EQ(Result.m_aFarmerDouble[2], 1);
+	EXPECT_EQ(Result.m_aDelta[1], 2 * 10 * 64);
+	EXPECT_EQ(Result.m_aDelta[2], 10 * 64);
+	EXPECT_EQ(Result.m_aDelta[0], -(2 * 10 * 64 + 10 * 64));
+	EXPECT_EQ(Result.m_aDelta[0] + Result.m_aDelta[1] + Result.m_aDelta[2], 0);
+}
+
+// A negative total is a legal state: nothing stops a player from sitting down
+// again or from losing more. The saturating addition only has to keep the sign
+// correct at the representable extremes.
+TEST(DouDizhuSession, SaturatingAddKeepsExtremesInsteadOfWrapping)
+{
+	EXPECT_EQ(SaturatingAdd(INT_MAX - 5, 100), INT_MAX);
+	EXPECT_EQ(SaturatingAdd(INT_MIN + 5, -100), INT_MIN);
+	EXPECT_EQ(SaturatingAdd(5, -10), -5);
+	EXPECT_EQ(SaturatingAdd(0, 0), 0);
+
+	EXPECT_EQ(SaturatingAdd(INT64_MAX - 5, static_cast<int64_t>(100)), INT64_MAX);
+	EXPECT_EQ(SaturatingAdd(INT64_MIN + 5, static_cast<int64_t>(-100)), INT64_MIN);
+	EXPECT_EQ(SaturatingAdd(static_cast<int64_t>(5), static_cast<int64_t>(-10)), -5);
+	EXPECT_EQ(SaturatingAdd(static_cast<int64_t>(1) << 40, -(static_cast<int64_t>(1) << 40)), 0);
 }

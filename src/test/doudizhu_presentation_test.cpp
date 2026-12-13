@@ -3,6 +3,7 @@
 #include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/input.h>
+#include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/rules.h>
@@ -2427,6 +2428,9 @@ void FillSpectator(CTestInput &Test, int Count)
 		Visual.m_Weapon = Index == 1 ? WEAPON_GUN : 0;
 		Visual.m_Emote = EMOTE_NORMAL;
 		Visual.m_AttackTick = Index == 1 ? 17 : 0;
+		// The list shows the long lived bean total of the watcher, not a position
+		// number, so a distinct value per entry proves where the score comes from.
+		Visual.m_Points = static_cast<int64_t>(Index + 1) * 100;
 	}
 }
 
@@ -2607,7 +2611,7 @@ TEST(DouDizhuPresentation, SpectatorListShowsFiveAndOneOverflow)
 			EXPECT_EQ(pTee->m_Slot, CVisualId::Spectator(Index));
 			EXPECT_EQ(pTee->m_Seat, -1);
 			EXPECT_EQ(pTee->m_RelativeSeat, -1);
-			EXPECT_EQ(pTee->m_Score, Index + 1);
+			EXPECT_EQ(pTee->m_Score, (Index + 1) * 100) << "the list shows beans, not a position";
 			EXPECT_TRUE(pTee->m_Id >= 0 && pTee->m_Id < MAX_CLIENTS);
 			EXPECT_TRUE(Ids.insert(pTee->m_Id).second) << "duplicate id " << pTee->m_Id;
 			char aName[MAX_NAME_LENGTH];
@@ -3500,9 +3504,13 @@ TEST(DouDizhuInput, NeutralizeFixedViewClearsMovementKeepsFlagsAndCursor)
 // The three room hints are captions of the room button, so they share its row
 // instead of floating in the band under the grid. Only the button is hit tested;
 // the bodies are the fully transparent skin and carry nothing but their plate.
+// A tee-sized step keeps the invisible bodies apart but still overlaps the
+// plates, whose text is wider than one tee, so the captions need a wider pitch:
+// they sit at -260, 0 and +260.
 TEST(DouDizhuPresentation, ResourceHintsShareTheButtonRow)
 {
 	EXPECT_FLOAT_EQ(CLayout::RESOURCE_HINT_Y, CLayout::BUTTON_Y);
+	EXPECT_GE(CLayout::RESOURCE_HINT_STEP_X, 240.0f) << "a tee-sized step overlaps the caption text";
 
 	CProjectionInput Input = ResourceInput(5);
 	const CProjection Projection = BuildResourceProjection(Input);
@@ -3511,6 +3519,7 @@ TEST(DouDizhuPresentation, ResourceHintsShareTheButtonRow)
 	{
 		if(Tee.m_Role != EVisualRole::HINT)
 			continue;
+		EXPECT_FLOAT_EQ(Tee.m_X, (static_cast<float>(Hints) - 1.0f) * CLayout::RESOURCE_HINT_STEP_X);
 		EXPECT_FLOAT_EQ(Tee.m_Y, CLayout::BUTTON_Y) << "hint " << Hints;
 		EXPECT_STREQ(Tee.m_aSkin, "ddz1_transparent");
 		Hints++;
@@ -3677,4 +3686,95 @@ TEST(DouDizhuPresentation, ProjectionInputDefaultsToEnglish)
 {
 	CProjectionInput Input;
 	EXPECT_EQ(Input.m_Language, ELanguage::EN);
+}
+
+// The server authored private messages are printed by the client under the name
+// of the snapshot identity the message names. That identity has to be localized,
+// so a Chinese client reads 系统 and every other client reads system; the name is
+// also the only thing that distinguishes these lines from ordinary chat.
+TEST(DouDizhuPresentation, SystemAuthorIsLocalizedAndCarriesNoCountry)
+{
+	const CVisualIdentity English = SystemAuthorIdentity(ELanguage::EN);
+	EXPECT_TRUE(English.m_Valid);
+	EXPECT_STREQ(English.m_aName, "system");
+	EXPECT_EQ(English.m_Country, -1) << "a country flag would claim a real player";
+
+	const CVisualIdentity Chinese = SystemAuthorIdentity(ELanguage::ZH);
+	EXPECT_TRUE(Chinese.m_Valid);
+	EXPECT_STREQ(Chinese.m_aName, "系统");
+	EXPECT_EQ(Chinese.m_Country, -1);
+}
+
+// Only the received-whisper channel is the private message the player sees
+// highlighted with a sound. Every other team is ordinary chat and must keep
+// using the normal server message path.
+TEST(DouDizhuPresentation, OnlyTheReceivedWhisperTeamIsASystemWhisper)
+{
+	EXPECT_TRUE(IsSystemWhisperTeam(TEAM_WHISPER_RECV));
+	EXPECT_FALSE(IsSystemWhisperTeam(TEAM_WHISPER_SEND));
+	EXPECT_FALSE(IsSystemWhisperTeam(TEAM_ALL));
+	EXPECT_FALSE(IsSystemWhisperTeam(TEAM_SPECTATORS));
+}
+
+// The system author must never borrow an id that a projected object of the same
+// view already uses: the client would then attribute the message to that object
+// or drop it. Outside the resource room the dedicated first chat slot is free;
+// inside the room the scan has to avoid every entry the list may create.
+TEST(DouDizhuPresentation, SystemAuthorSlotAvoidsEveryProjectedId)
+{
+	CProjectionInput TableInput;
+	EXPECT_EQ(SystemAuthorSlot(CProjection{}, TableInput.m_aVisualId, false), SYSTEM_AUTHOR_SLOT);
+
+	bool aOccupied[MAX_CLIENTS] = {};
+	aOccupied[1] = aOccupied[4] = true;
+	CProjectionInput RoomInput;
+	BuildVisualIdMap(aOccupied, 4, RoomInput.m_aVisualId);
+	RoomInput.m_ViewerClientId = 4;
+	RoomInput.m_ResourceVisible = RESOURCE_SKIN_COUNT;
+	RoomInput.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+	RoomInput.m_aButtons[1] = true;
+	RoomInput.m_apButtonNames[1] = "Load";
+	const CProjection Room = BuildResourceProjection(RoomInput);
+
+	const int Slot = SystemAuthorSlot(Room, RoomInput.m_aVisualId, true);
+	ASSERT_GE(Slot, 0);
+	ASSERT_LT(Slot, CVisualId::COUNT);
+	ASSERT_GE(RoomInput.m_aVisualId[Slot], 0) << "the author id has to be snapshotted";
+	for(const CVisualTee &Tee : Room.m_Tees)
+	{
+		EXPECT_NE(Tee.m_Id, RoomInput.m_aVisualId[Slot])
+			<< "slot " << Slot << " collides with role " << VisualRoleName(Tee.m_Role);
+	}
+}
+
+const CVisualTee *FindRoleTee(const CProjection &Projection, EVisualRole Role, int Seat)
+{
+	for(const CVisualTee &Tee : Projection.m_Tees)
+	{
+		if(Tee.m_Role == Role && Tee.m_Seat == Seat)
+			return &Tee;
+	}
+	return nullptr;
+}
+
+// The bean total of a player outlives the table, so the avatar shows it instead
+// of the running score of the current table. The client field is limited, which
+// is why an out of range total is clamped; `/points` still reports the exact
+// value.
+TEST(DouDizhuPresentation, AvatarsShowThePersistentTotalClampedToTheDisplayRange)
+{
+	const int64_t aPoints[MAX_SEATS] = {123, -7, 999999, 0};
+	CTestInput Test;
+	Test.m_Input.m_SeatCount = 3;
+	Test.m_Input.m_pSeatPoints = aPoints;
+
+	// The lobby thumbnail is the view that exists before any hand, which is where
+	// a stored total is the only score there is.
+	const CProjection Lobby = BuildLobbyProjection(Test.m_Input);
+	ASSERT_EQ(CountRole(Lobby, EVisualRole::LOBBY_AVATAR), 3);
+	EXPECT_EQ(FindRoleTee(Lobby, EVisualRole::LOBBY_AVATAR, 0)->m_Score, 123);
+	EXPECT_EQ(FindRoleTee(Lobby, EVisualRole::LOBBY_AVATAR, 1)->m_Score, -7)
+		<< "a negative total is legal and stays visible";
+	EXPECT_EQ(FindRoleTee(Lobby, EVisualRole::LOBBY_AVATAR, 2)->m_Score, POINTS_DISPLAY_MAX)
+		<< "a value the scoreboard cannot hold is clamped for the display only";
 }

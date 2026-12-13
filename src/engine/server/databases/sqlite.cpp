@@ -55,6 +55,10 @@ public:
 
 	bool AddPoints(const char *pPlayer, int Points, char *pError, int ErrorSize) override;
 
+	bool BeginTransaction(char *pError, int ErrorSize) override;
+	bool CommitTransaction(char *pError, int ErrorSize) override;
+	bool RollbackTransaction(char *pError, int ErrorSize) override;
+
 	// fail safe
 	bool CreateFailsafeTables();
 
@@ -166,6 +170,16 @@ bool CSqliteConnection::ConnectImpl(char *pError, int ErrorSize)
 		if(!Execute(aBuf, pError, ErrorSize))
 			return false;
 
+		// The bean tables are created here as well, so a fresh deployment has
+		// them before the first hand settles and an existing database keeps
+		// them across restarts.
+		FormatCreateDouDizhuPoints(aBuf, sizeof(aBuf));
+		if(!Execute(aBuf, pError, ErrorSize))
+			return false;
+		FormatCreateDouDizhuHands(aBuf, sizeof(aBuf), /* Backup */ false);
+		if(!Execute(aBuf, pError, ErrorSize))
+			return false;
+
 		FormatCreateRace(aBuf, sizeof(aBuf), /* Backup */ true);
 		if(!Execute(aBuf, pError, ErrorSize))
 			return false;
@@ -173,6 +187,9 @@ bool CSqliteConnection::ConnectImpl(char *pError, int ErrorSize)
 		if(!Execute(aBuf, pError, ErrorSize))
 			return false;
 		FormatCreateSaves(aBuf, sizeof(aBuf), /* Backup */ true);
+		if(!Execute(aBuf, pError, ErrorSize))
+			return false;
+		FormatCreateDouDizhuHands(aBuf, sizeof(aBuf), /* Backup */ true);
 		if(!Execute(aBuf, pError, ErrorSize))
 			return false;
 		m_Setup = false;
@@ -392,6 +409,36 @@ bool CSqliteConnection::AddPoints(const char *pPlayer, int Points, char *pError,
 	BindInt(3, Points);
 	bool End;
 	return Step(&End, pError, ErrorSize);
+}
+
+// SQLite transactions are explicit; without them every statement would be its
+// own transaction and a failed ledger insert could leave the score table in a
+// half updated state.
+bool CSqliteConnection::BeginTransaction(char *pError, int ErrorSize)
+{
+	return Execute("BEGIN IMMEDIATE", pError, ErrorSize);
+}
+
+bool CSqliteConnection::CommitTransaction(char *pError, int ErrorSize)
+{
+	return Execute("COMMIT", pError, ErrorSize);
+}
+
+bool CSqliteConnection::RollbackTransaction(char *pError, int ErrorSize)
+{
+	// SQLite reports no transaction to roll back after an error that already
+	// aborted it. Treating that as success keeps the caller's error handling
+	// unchanged: the transaction is not open any more either way.
+	if(!Execute("ROLLBACK", pError, ErrorSize))
+	{
+		if(str_find(pError, "no transaction is active") != nullptr)
+		{
+			pError[0] = '\0';
+			return true;
+		}
+		return false;
+	}
+	return true;
 }
 
 std::unique_ptr<IDbConnection> CreateSqliteConnection(const char *pFilename, bool Setup)

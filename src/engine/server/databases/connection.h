@@ -89,6 +89,14 @@ public:
 	// SQL statements, that can't be abstracted, has side effects to the result
 	virtual bool AddPoints(const char *pPlayer, int Points, char *pError, int ErrorSize) = 0;
 
+	// Explicit transaction control for callers that must commit several
+	// statements atomically, such as the Dou Dizhu points ledger. Backends
+	// without a second phase (SQLite, MySQL) map these to BEGIN/COMMIT/ROLLBACK.
+	// Every call returns true on success.
+	virtual bool BeginTransaction(char *pError, int ErrorSize) = 0;
+	virtual bool CommitTransaction(char *pError, int ErrorSize) = 0;
+	virtual bool RollbackTransaction(char *pError, int ErrorSize) = 0;
+
 private:
 	char m_aPrefix[64];
 
@@ -98,6 +106,16 @@ protected:
 	void FormatCreateMaps(char *aBuf, unsigned int BufferSize) const;
 	void FormatCreateSaves(char *aBuf, unsigned int BufferSize, bool Backup) const;
 	void FormatCreatePoints(char *aBuf, unsigned int BufferSize) const;
+
+public:
+	// Schema of the Dou Dizhu bean points, independent of the race points in
+	// `%s_points`. A deployment that upgrades an existing database gets these
+	// tables through `CREATE TABLE IF NOT EXISTS`; the tables are never mixed
+	// with the race tables and can be dropped without losing race progress.
+	void FormatCreateDouDizhuPoints(char *aBuf, unsigned int BufferSize) const;
+	// Immutable ledger of settled hands. `(HandId, Name)` is the idempotency
+	// key: replaying the same settlement inserts nothing and adds nothing.
+	void FormatCreateDouDizhuHands(char *aBuf, unsigned int BufferSize, bool Backup) const;
 };
 
 bool MysqlAvailable();

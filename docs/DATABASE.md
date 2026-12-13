@@ -21,3 +21,56 @@ $ cmake -Bbuild -DMYSQL=ON -GNinja
 $ cmake --build build --target DDNet-Server
 $ build/DDNet-Server -f mine.cfg
 ```
+
+## Dou Dizhu bean points
+
+The Dou Dizhu game type keeps its own tables. It never reads or writes the race
+points in `record_points` / `%s_points`, so a modded server can share a database
+with the racing statistics without either side changing the other's numbers.
+All three table names carry the configured SQL prefix `%s`.
+
+```sql
+-- SQLite: the collate is BINARY. MySQL uses utf8mb4_bin instead.
+CREATE TABLE IF NOT EXISTS %s_ddz_points (
+    Name   VARCHAR(15) COLLATE BINARY NOT NULL,
+    Points BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (Name)
+);
+
+CREATE TABLE IF NOT EXISTS %s_ddz_hands (
+    HandId VARCHAR(64) COLLATE BINARY NOT NULL,
+    Name   VARCHAR(15) COLLATE BINARY NOT NULL,
+    Delta  BIGINT NOT NULL,
+    PRIMARY KEY (HandId, Name)
+);
+
+-- Same columns as %s_ddz_hands.
+CREATE TABLE IF NOT EXISTS %s_ddz_hands_backup (
+    HandId VARCHAR(64) COLLATE BINARY NOT NULL,
+    Name   VARCHAR(15) COLLATE BINARY NOT NULL,
+    Delta  BIGINT NOT NULL,
+    PRIMARY KEY (HandId, Name)
+);
+```
+
+`Name` is the exact name bytes the server reported, so the comparison is
+case-sensitive and does not merge `Alice` with `alice`. Inheritance of a total
+by name is not authentication: two clients using the same name share one total.
+
+`(HandId, Name)` is the idempotency key. A settled hand is submitted as one
+transaction that inserts its ledger rows and adds each delta to the totals. A
+row that already exists with the same delta is a replay and does not add again;
+a row that exists with a different delta is a conflict and the whole hand rolls
+back. Totals saturate at the `BIGINT` range instead of wrapping.
+
+Writes go through the connection pool's four phases: `BACKUP_FIRST` stores the
+intent in `%s_ddz_hands_backup`, `NORMAL` applies the transaction to the main
+database, and `NORMAL_SUCCEEDED` deletes the intent copy. When the normal phase
+fails, `NORMAL_FAILED` keeps the backup row: it is the only record of that hand
+and is deliberately not replayed back into the main tables, because a retry
+after a lost commit response could otherwise credit the hand twice. Resolving
+such a row is a manual step.
+
+The client scoreboard is an integer field with a limited range. Values outside
+`[-999, 99999]` are clamped for display only; `/points` reports the stored value
+and the rank, where players with equal totals share a rank.

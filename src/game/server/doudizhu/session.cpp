@@ -66,6 +66,15 @@ int Pow2Capped(int Exponent, int Cap)
 		return 1;
 	return std::min(1 << std::min(Exponent, MAX_EXPONENT), Cap);
 }
+
+// One multiplication of the stake chain, clamped right after the product. The
+// factors are read as at least 1 so a misconfigured multiplier cannot invert the
+// sign of the stake, and the product is formed in 64 bit so no intermediate can
+// overflow before the cap is applied.
+int MulCapped(int64_t A, int64_t B, int64_t Cap)
+{
+	return static_cast<int>(std::min<int64_t>(std::max<int64_t>(A, 1) * std::max<int64_t>(B, 1), Cap));
+}
 } // namespace
 
 const char *SessionStateName(ESessionState State)
@@ -306,14 +315,15 @@ int CTableSession::DeadlineTicks() const
 int CTableSession::CurrentMultiplier() const
 {
 	// The multiplier at stake for one farmer stake, before the farmer's own
-	// doubling. Presentation combines it with the settle factors.
-	int Multiplier = std::max(1, m_BidMultiplier);
+	// doubling. Presentation combines it with the settle factors. Every product is
+	// formed in 64 bit and clamped right after, so the cap alone decides the bound.
+	int64_t Multiplier = std::max(1, m_BidMultiplier);
 	if(m_Config.m_RobEnabled)
-		Multiplier = std::min(Multiplier * Pow2Capped(m_RobCount, m_Config.m_MaxMultiplier), m_Config.m_MaxMultiplier);
+		Multiplier = MulCapped(Multiplier, Pow2Capped(m_RobCount, m_Config.m_MaxMultiplier), m_Config.m_MaxMultiplier);
 	if(m_Revealed && m_Config.m_RevealEnabled)
-		Multiplier = std::min(Multiplier * m_Config.m_RevealMultiplier, m_Config.m_MaxMultiplier);
-	Multiplier = std::min(Multiplier * Pow2Capped(m_BombCount, m_Config.m_MaxMultiplier), m_Config.m_MaxMultiplier);
-	return Multiplier;
+		Multiplier = MulCapped(Multiplier, m_Config.m_RevealMultiplier, m_Config.m_MaxMultiplier);
+	Multiplier = MulCapped(Multiplier, Pow2Capped(m_BombCount, m_Config.m_MaxMultiplier), m_Config.m_MaxMultiplier);
+	return static_cast<int>(Multiplier);
 }
 
 void CTableSession::ResetHandState()
@@ -1084,7 +1094,9 @@ bool CTableSession::Settle(char *pError, int ErrorSize)
 	m_HandSettled = true;
 	for(int Seat = 0; Seat < m_Config.m_SeatCount; Seat++)
 	{
-		m_aSeats[Seat].m_Score += m_Settle.m_aDelta[Seat];
+		// The seat total is a running number over an unbounded number of hands, so
+		// it saturates instead of wrapping into the opposite sign.
+		m_aSeats[Seat].m_Score = SaturatingAdd(m_aSeats[Seat].m_Score, m_Settle.m_aDelta[Seat]);
 		m_aSeats[Seat].m_LastDelta = m_Settle.m_aDelta[Seat];
 	}
 
@@ -1144,32 +1156,40 @@ CSettleResult CTableSession::ComputeSettle(const CConfig &Config, int BidMultipl
 	}
 	Result.m_SpringMultiplier = (Result.m_Spring || Result.m_AntiSpring) ? 2 : 1;
 
-	int Multiplier = BidMultiplier;
-	Multiplier = std::min(Multiplier * Pow2Capped(BombCount, Config.m_MaxMultiplier), Config.m_MaxMultiplier);
-	Multiplier = std::min(Multiplier * Pow2Capped(RobCount, Config.m_MaxMultiplier), Config.m_MaxMultiplier);
-	Multiplier = std::min(Multiplier * Result.m_RevealMultiplier, Config.m_MaxMultiplier);
-	Multiplier = std::min(Multiplier * Result.m_SpringMultiplier, Config.m_MaxMultiplier);
-	Result.m_PotMultiplier = Multiplier;
+	int64_t Multiplier = BidMultiplier;
+	Multiplier = MulCapped(Multiplier, Pow2Capped(BombCount, Config.m_MaxMultiplier), Config.m_MaxMultiplier);
+	Multiplier = MulCapped(Multiplier, Pow2Capped(RobCount, Config.m_MaxMultiplier), Config.m_MaxMultiplier);
+	Multiplier = MulCapped(Multiplier, Result.m_RevealMultiplier, Config.m_MaxMultiplier);
+	Multiplier = MulCapped(Multiplier, Result.m_SpringMultiplier, Config.m_MaxMultiplier);
+	Result.m_PotMultiplier = static_cast<int>(Multiplier);
 
 	// Each farmer independently stakes base * pot * own doubling factor, and the
 	// landlord is the counterparty of both. Summing the two farmer stakes makes
 	// the three deltas cancel exactly, for a landlord or a farmer win alike.
-	int FarmerTotal = 0;
+	// The products are formed in 64 bit so that the widest configured base and
+	// cap cannot overflow before the result is written to the int deltas.
+	int64_t FarmerTotal = 0;
+	int64_t aStake[MAX_SEATS] = {};
 	for(int Seat = 0; Seat < SeatCount; Seat++)
 	{
 		if(Seat == LandlordSeat)
 			continue;
 		Result.m_aFarmerDouble[Seat] = pFarmerDoubled[Seat] ? 2 : 1;
-		FarmerTotal += Config.m_BaseScore * Multiplier * Result.m_aFarmerDouble[Seat];
+		aStake[Seat] = std::min<int64_t>(static_cast<int64_t>(Config.m_BaseScore) * Multiplier * Result.m_aFarmerDouble[Seat], INT_MAX);
+		FarmerTotal += aStake[Seat];
 	}
 
-	Result.m_aDelta[LandlordSeat] = Result.m_LandlordWon ? FarmerTotal : -FarmerTotal;
+	// A farmer delta is its own stake and the landlord delta is the sum of both.
+	// The clamp to int is only reachable with base and cap at their maximum; on
+	// the reachable range the three deltas still cancel exactly.
+	const int64_t LandlordDelta = Result.m_LandlordWon ? FarmerTotal : -FarmerTotal;
+	Result.m_aDelta[LandlordSeat] = static_cast<int>(std::clamp<int64_t>(LandlordDelta, INT_MIN, INT_MAX));
 	for(int Seat = 0; Seat < SeatCount; Seat++)
 	{
 		if(Seat == LandlordSeat)
 			continue;
-		const int Stake = Config.m_BaseScore * Multiplier * Result.m_aFarmerDouble[Seat];
-		Result.m_aDelta[Seat] = Result.m_LandlordWon ? -Stake : Stake;
+		const int64_t Stake = Result.m_LandlordWon ? -aStake[Seat] : aStake[Seat];
+		Result.m_aDelta[Seat] = static_cast<int>(std::clamp<int64_t>(Stake, INT_MIN, INT_MAX));
 	}
 	return Result;
 }
@@ -1183,6 +1203,22 @@ void CTableSession::ResetToLobby()
 		m_aSeats[Seat].m_Ready = m_aSeats[Seat].m_Bot;
 	ResetHandState();
 	EnterState(ESessionState::LOBBY, -1);
+}
+
+bool CTableSession::SetStakeConfig(int BaseScore, int MaxMultiplier)
+{
+	// A running hand already announced its bid and its multipliers, so the stake
+	// may only change between hands. Rejecting the change instead of applying it
+	// keeps the settlement of the running hand honest, and the next lobby picks
+	// the new value up.
+	if(m_State != ESessionState::LOBBY)
+		return false;
+	if(BaseScore < 1 || MaxMultiplier < 1)
+		return false;
+	const bool Changed = m_Config.m_BaseScore != BaseScore || m_Config.m_MaxMultiplier != MaxMultiplier;
+	m_Config.m_BaseScore = BaseScore;
+	m_Config.m_MaxMultiplier = MaxMultiplier;
+	return Changed;
 }
 
 void CTableSession::AddError(char *pError, int ErrorSize, const char *pMessage) const

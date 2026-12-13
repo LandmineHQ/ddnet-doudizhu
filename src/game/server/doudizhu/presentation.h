@@ -60,6 +60,23 @@ const char *VisualRoleName(EVisualRole Role);
 // that represents a person keeps its name.
 bool RoleShowsName(EVisualRole Role);
 
+// Slot of the chat stand-in segment the "system" whisper author is projected as
+// outside the resource room. The other three slots stay available to the chat of
+// players whose real player object is suppressed for the viewer. Every projection
+// except the resource room leaves this segment free, so the author identity can
+// never share its id with a card, a button or an avatar of the same snapshot.
+constexpr int SYSTEM_AUTHOR_SLOT = 0;
+// First chat stand-in slot a player message may use. Keeping the system slot out
+// of the rotation means a queued player line can never overwrite the identity the
+// next system whisper is addressed to.
+constexpr int FIRST_CHAT_PROXY_SLOT = SYSTEM_AUTHOR_SLOT + 1;
+
+// True for the messages the server sends as a private message of the "system"
+// author. They are the only lines that are delivered without the receiver having
+// to accept whispers, because they are guidance of this game type and not chat
+// between two players.
+bool IsSystemWhisperTeam(int Team);
+
 // Number of card backs a seat shows. The hand holds at most 20 cards and the
 // exact hand size is public in Dou Dizhu, so every held card gets its own back.
 constexpr int MAX_OPPONENT_BACKS = MAX_HAND_CARDS;
@@ -348,6 +365,21 @@ struct CProjection
 	int m_ViewerSeat = -1;
 };
 
+// Display identity of the server authored private messages. The client prints
+// the name of the snapshot client that the message names, so the sender has to
+// be a real snapshot identity rather than a name written into the text. The
+// identity is localized per receiver: a Chinese client reads 系统, every other
+// client reads system.
+CVisualIdentity SystemAuthorIdentity(ELanguage Language);
+
+// Logical slot whose mapped id may carry that identity in one view. Outside the
+// resource room the system author uses the first chat slot, which no projection
+// of the table, the lobby or the verification room ever occupies. The resource
+// room borrows most visual slots for its list, so the author moves to a slot the
+// list can never reach; scanning from the end keeps the id out of every entry,
+// including the ones that only appear after LOAD.
+int SystemAuthorSlot(const CProjection &Projection, const int *pVisualId, bool ResourceRoom);
+
 // One real spectator as the projection shows it. It carries the identity and
 // the visible pose of that client, never a card of any hand.
 struct CSpectatorVisual
@@ -368,6 +400,10 @@ struct CSpectatorVisual
 	int m_Weapon = -1;
 	int m_Emote = 0;
 	int m_AttackTick = 0;
+	// Bean total of this watcher. The spectator list is a list of people, so it
+	// shows the same long lived score the table avatars do rather than a position
+	// number.
+	int64_t m_Points = 0;
 };
 
 struct CProjectionInput
@@ -390,6 +426,11 @@ struct CProjectionInput
 	// Per authoritative seat display identity. A seat without a valid identity
 	// falls back to a neutral avatar of the table.
 	const CVisualIdentity *m_pSeatIdentity = nullptr;
+	// Per authoritative seat score as the scoreboard shows it. The table score of
+	// the session is a running result of this table only, while the bean total of
+	// a player outlives the table, so the controller fills this with the long
+	// lived value. Null means the projection keeps the session score.
+	const int64_t *m_pSeatPoints = nullptr;
 	// Number of hand cards of the viewer that may be projected and hit tested.
 	int m_VisibleHandCards = MAX_HAND_CARDS;
 	// Seat whose turn it is, or -1.
@@ -708,7 +749,10 @@ struct CLayout
 	// hit test still answers for the button alone. The middle line shares x = 0
 	// with the button; the transparent skin makes it a caption, not a cover.
 	static constexpr float RESOURCE_HINT_Y = BUTTON_Y;
-	static constexpr float RESOURCE_HINT_STEP_X = 140.0f;
+	// 260 separates the three default-size name plates at -260, 0 and +260. The
+	// earlier 140 step left the invisible tee bodies apart but still overlapped
+	// their text, which is wider than one tee.
+	static constexpr float RESOURCE_HINT_STEP_X = 260.0f;
 	static void ResourceSkinOffset(int Index, int Count, float *pX, float *pY);
 };
 
