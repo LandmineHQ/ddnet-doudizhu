@@ -212,7 +212,7 @@ jobs:
           # GitHub Pages serves a project site under /<repository>/. VitePress
           # needs the same prefix at build time so that every asset URL is right.
           DOCS_BASE: /${{ github.event.repository.name }}/
-        run: npm run build --prefix docs
+        run: npm run docs:build --prefix docs
 
       - name: Check the published assets
         run: |
