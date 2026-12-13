@@ -710,9 +710,17 @@ def export_png(browser: str, svg_paths: dict[str, pathlib.Path], target: pathlib
             html_path = workspace_path / f"{name}.html"
             html_path.write_text(page, encoding="utf-8")
             png_path = target / f"{name}.png"
+            # `--no-sandbox` is required on the GitHub runner: it denies the
+            # user namespaces Chromium's zygote needs and the browser exits with
+            # `No usable sandbox!` before it renders anything. It is acceptable
+            # here because the page is a locally generated SVG built by this
+            # script, with no script, no external reference and no font file
+            # (`test_no_script_font_or_embedded_image` and
+            # `test_no_external_references` enforce that).
             command = [
                 browser,
                 "--headless=new",
+                "--no-sandbox",
                 "--disable-gpu",
                 "--hide-scrollbars",
                 "--no-first-run",

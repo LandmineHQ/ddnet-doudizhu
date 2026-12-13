@@ -129,11 +129,25 @@ jobs:
           set -euo pipefail
           ARCHIVE=dist/image/doudizhu-image.tar
           METADATA=dist/image/build-metadata.json
-          test -f "${ARCHIVE}"
-          test -f "${METADATA}"
-          EXPECTED_SHA=$(jq -r .image_archive_sha256 "${METADATA}")
+          # Every check names the values it compared before it refuses. The
+          # earlier silent `test`/`jq -e` chain failed v0.0.1-beta4's publish
+          # without leaving a single line that said which field was wrong, so a
+          # failed release could not be diagnosed from its own log.
+          report() {
+            printf '::error::%s\n' "$*" >&2
+            printf 'build-metadata.json:\n%s\n' "$(cat "${METADATA}" 2>/dev/null || echo '<unreadable>')" >&2
+            exit 1
+          }
+          field() {
+            jq -r "$1" "${METADATA}" 2>/dev/null || echo '<unreadable>'
+          }
+          test -f "${ARCHIVE}" || report "the image archive ${ARCHIVE} was not downloaded"
+          test -f "${METADATA}" || report "the build metadata ${METADATA} was not downloaded"
+          EXPECTED_SHA=$(field .image_archive_sha256)
           ACTUAL_SHA=$(sha256sum "${ARCHIVE}" | cut -d' ' -f1)
-          test "${EXPECTED_SHA}" = "${ACTUAL_SHA}"
+          echo "archive sha256: expected ${EXPECTED_SHA}, actual ${ACTUAL_SHA}"
+          test "${EXPECTED_SHA}" = "${ACTUAL_SHA}" ||
+            report "the downloaded archive is ${ACTUAL_SHA}, the build recorded ${EXPECTED_SHA}"
           # The archive reports the commit and run it was built from, so an
           # archive that matches neither is refused rather than pushed under a
           # tag it does not belong to.
@@ -143,18 +157,28 @@ jobs:
           # registry API expects. Add the prefix back for this comparison
           # instead of weakening it: the published target is exactly
           # `ghcr.io/${IMAGE}`.
-          jq -e \
-            --arg commit "${HEAD_SHA}" \
-            --arg run_id "${RUN_ID}" \
-            --arg image "ghcr.io/${IMAGE}" \
-            --arg platform "linux/amd64" \
-            '.commit == $commit
-             and (.run_id | tostring) == $run_id
-             and .image == $image
-             and .platform == $platform
-             and (.image_archive_sha256 | test("^[0-9a-f]{64}$"))
-             and (.package_dir | test("^DDNet-"))' \
-            "${METADATA}" >/dev/null
+          ACTUAL_COMMIT=$(field .commit)
+          echo "commit: expected ${HEAD_SHA}, archive ${ACTUAL_COMMIT}"
+          test "${ACTUAL_COMMIT}" = "${HEAD_SHA}" ||
+            report "the archive was built from ${ACTUAL_COMMIT}, the tag points at ${HEAD_SHA}"
+          ACTUAL_RUN=$(field '.run_id | tostring')
+          echo "run_id: expected ${RUN_ID}, archive ${ACTUAL_RUN}"
+          test "${ACTUAL_RUN}" = "${RUN_ID}" ||
+            report "the archive was produced by run ${ACTUAL_RUN}, not ${RUN_ID}"
+          ACTUAL_IMAGE=$(field .image)
+          echo "image: expected ghcr.io/${IMAGE}, archive ${ACTUAL_IMAGE}"
+          test "${ACTUAL_IMAGE}" = "ghcr.io/${IMAGE}" ||
+            report "the archive was built as ${ACTUAL_IMAGE}, not ghcr.io/${IMAGE}"
+          ACTUAL_PLATFORM=$(field .platform)
+          echo "platform: expected linux/amd64, archive ${ACTUAL_PLATFORM}"
+          test "${ACTUAL_PLATFORM}" = "linux/amd64" ||
+            report "the archive is ${ACTUAL_PLATFORM}, not linux/amd64"
+          test "${EXPECTED_SHA}" != "null" && [[ "${EXPECTED_SHA}" =~ ^[0-9a-f]{64}$ ]] ||
+            report "the recorded archive hash '${EXPECTED_SHA}' is not a sha256"
+          PACKAGE_DIR=$(field .package_dir)
+          echo "package_dir: archive ${PACKAGE_DIR}"
+          [[ "${PACKAGE_DIR}" =~ ^DDNet- ]] ||
+            report "the recorded package directory '${PACKAGE_DIR}' is not a DDNet package"
           echo "verified ${ARCHIVE} (${ACTUAL_SHA}) for ${HEAD_SHA}"
 
       - name: Re-check the GHCR tag before publishing
