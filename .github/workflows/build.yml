@@ -114,7 +114,14 @@ jobs:
         run: |
           set -euo pipefail
           EXE=build/testrunner
-          if [ "${RUNNER_OS}" = "Windows" ]; then EXE=build/Release/testrunner.exe; fi
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            EXE=build/Release/testrunner.exe
+            # The MSVC generator puts the executables in build/Release, while
+            # CMake copies the runtime DLLs to the build root during configure.
+            # The Windows loader only searches next to the executable, so the
+            # build root has to join PATH for the test runner to start at all.
+            export PATH="$(pwd)/build:${PATH}"
+          fi
           if [ ! -x "${EXE}" ] && [ ! -f "${EXE}" ]; then
             echo "::error::testrunner not found at ${EXE}"
             exit 1

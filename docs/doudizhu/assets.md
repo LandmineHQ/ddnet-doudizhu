@@ -20,7 +20,7 @@ doudizhu_assets → 依赖 doudizhu_map
 
 生成器自己会做地图校验（`check_map`），把四个锚点处的 tile 读出来比对，并打印 SHA-256。校验失败会让构建失败，而不是产出一张错位的地图。
 
-当前生成的属性：480×100 tiles、1139 quads、4 个房间，26024 字节，SHA-256 `ebd267bc983c72025a116562d79a6939817f7f7f73feed8333c75513b387c424`。
+结构性属性固定为 480×100 tiles、1139 quads、4 个房间。本机与 CI 的 Linux 构建生成 26024 字节、SHA-256 `ebd267bc983c72025a116562d79a6939817f7f7f73feed8333c75513b387c424`；CI 的 Windows 构建使用另一套 zlib 实现，生成 25615 字节、SHA-256 `288a9a7385dbeed7d70c222ddf5f2d2ebc6317475d313f35f5195347a100c6e6`。两端解压后的 tile 与 quad 内容一致，字节数和哈希只用于核对同一构建的产物（`check_build_outputs.py` 比对归档内的地图与本次生成的地图），不作为跨平台固定常量。
 
 ## 二、牌面材质
 
