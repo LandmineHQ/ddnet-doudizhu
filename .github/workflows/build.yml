@@ -345,16 +345,25 @@ jobs:
           cp Dockerfile.doudizhu image-context/Dockerfile
           cp Dockerfile.doudizhu.server.cfg image-context/doudizhu-server.cfg
           # The package directory in the archive carries the version, so it is
-          # read from the archive instead of being repeated in the image. Only
-          # the first entry is needed; GNU tar rejects `--occurrence` without a
-          # file list, so the archive is simply listed and truncated with head.
-          PACKAGE_DIR=$(tar -tJf image-context/doudizhu-linux-x64.tar.xz \
-            | head -n 1 | cut -d/ -f1)
-          if [ -z "${PACKAGE_DIR}" ]; then
-            echo "::error::cannot read the top level directory of the Linux package"
-            exit 1
-          fi
-          echo "DDNET_PACKAGE_DIR=${PACKAGE_DIR}" >> "${GITHUB_ENV}"
+          # read from the archive instead of being repeated in the image.
+          # `python3` is preinstalled on the runner. Reading the listing through
+          # tarfile avoids the pipe problem entirely: closing the pipe early
+          # makes GNU tar fail with "stdout: write error", and `set -o pipefail`
+          # then fails the whole step.
+          python3 - <<'PY'
+          import os
+          import sys
+          import tarfile
+
+          archive = "image-context/doudizhu-linux-x64.tar.xz"
+          with tarfile.open(archive, "r:xz") as package:
+              names = package.getnames()
+          top_level = {name.split("/", 1)[0] for name in names if name}
+          if len(top_level) != 1:
+              sys.exit(f"expected one top level directory in {archive}, got {sorted(top_level)}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"DDNET_PACKAGE_DIR={top_level.pop()}\n")
+          PY
           ls -l image-context
 
       - name: Set up Docker Buildx
