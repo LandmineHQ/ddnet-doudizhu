@@ -3154,6 +3154,8 @@ if(SERVER)
     doudizhu/presentation.h
     doudizhu/points.cpp
     doudizhu/points.h
+    doudizhu/ready.cpp
+    doudizhu/ready.h
     doudizhu/regions.h
     doudizhu/resources.cpp
     doudizhu/resources.h
@@ -3530,6 +3532,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     doudizhu_localization_test.cpp
     doudizhu_points_test.cpp
     doudizhu_presentation_test.cpp
+    doudizhu_ready_test.cpp
     doudizhu_rules_test.cpp
     doudizhu_session_test.cpp
     doudizhu_verification_test.cpp

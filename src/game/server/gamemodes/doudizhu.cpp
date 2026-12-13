@@ -2,6 +2,7 @@
 
 #include <game/gamecore.h>
 #include <game/server/doudizhu/input.h>
+#include <game/server/doudizhu/ready.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/version.h>
 #include <game/server/entities/character.h>
@@ -284,6 +285,9 @@ void CGameControllerDouDizhu::OnReset()
 		m_aSeatOwnerName[Seat][0] = '\0';
 		m_aSeatOwnerClient[Seat] = -1;
 		m_aSeatPoints[Seat] = 0;
+		// A map reset ends every countdown: the seats are about to be cleared and
+		// a reminder of the previous map would arrive in a fresh lobby.
+		CancelAutoReady(Seat);
 	}
 	// The hand of the previous map cannot be settled any more: its deltas belonged
 	// to a session that no longer exists. The bean cache and the write queue of
@@ -1546,6 +1550,11 @@ void CGameControllerDouDizhu::Tick()
 		}
 	}
 
+	// The automatic ready countdown of every seat runs before the bot fill and the
+	// lobby start, so a seat that becomes ready on this tick can start the hand on
+	// the same tick instead of waiting for the next one.
+	TickAutoReady();
+
 	// Server driven seats, for a table that a single human plays alone and for a
 	// seat whose client left in the middle of a hand. The fill only happens in
 	// LOBBY and never while the acceptance driver is on, so the two mechanisms
@@ -1818,6 +1827,10 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	PlaceCharacter(ClientId);
 
 	SendStatus(ClientId);
+	// The table readies a player who took a seat and walked away, so a hand cannot
+	// be held up by somebody who never pressed the button. Taking the seat cleared
+	// its ready flag, so the hand waits for this countdown or for a manual press.
+	StartAutoReady(Seat);
 
 	log_info("doudizhu", "seat assigned; client_id=%d seat=%d", ClientId, Seat);
 	return true;
@@ -2242,6 +2255,26 @@ void CGameControllerDouDizhu::SayLang(int ClientId, const char *pEnglish, const 
 	GameServer()->SendChatTarget(ClientId, doudizhu::Text(LanguageFor(ClientId), pEnglish, pChinese));
 }
 
+// The confirmation is a system whisper rather than a server chat line, because
+// the switch is a personal acknowledgement: the client shows private messages in
+// a separate, easily noticed place. One path serves `/lang` and the vote menu, so
+// the two cannot describe the same change differently.
+void CGameControllerDouDizhu::SetLanguage(int ClientId, doudizhu::ELanguage Language)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	m_aLanguage[ClientId] = Language;
+	m_aLanguageOverride[ClientId] = true;
+	if(Language == doudizhu::ELanguage::ZH)
+		QueueSystemWhisper(ClientId, "Language set to Chinese.", "语言已切换为中文。");
+	else
+		QueueSystemWhisper(ClientId, "Language set to English.", "语言已切换为英文。");
+	log_info("doudizhu", "language set; client_id=%d lang=%s", ClientId,
+		Language == doudizhu::ELanguage::ZH ? "zh" : "en");
+}
+
 // Called on every tick and idempotent: the first call of a hand captures the
 // owners and assigns the hand id, every later call of that hand does nothing. A
 // hand is recognized by leaving the lobby, so a redeal inside the same hand keeps
@@ -2406,16 +2439,12 @@ bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
 	const char *pArgument = str_comp_nocase(pText, "lang") == 0 ? "" : pText + 5;
 	if(str_comp_nocase(pArgument, "zh") == 0)
 	{
-		m_aLanguage[ClientId] = doudizhu::ELanguage::ZH;
-		m_aLanguageOverride[ClientId] = true;
-		SayLang(ClientId, "Language set to Chinese.", "语言已切换为中文。");
+		SetLanguage(ClientId, doudizhu::ELanguage::ZH);
 		return true;
 	}
 	if(str_comp_nocase(pArgument, "en") == 0)
 	{
-		m_aLanguage[ClientId] = doudizhu::ELanguage::EN;
-		m_aLanguageOverride[ClientId] = true;
-		SayLang(ClientId, "Language set to English.", "语言已切换为英文。");
+		SetLanguage(ClientId, doudizhu::ELanguage::EN);
 		return true;
 	}
 	if(str_comp_nocase(pArgument, "auto") == 0)
@@ -2424,12 +2453,42 @@ bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
 		// carries, so `auto` means exactly what a fresh connection would pick.
 		m_aLanguageOverride[ClientId] = false;
 		m_aLanguage[ClientId] = doudizhu::LanguageForCountry(Server()->ClientCountry(ClientId));
-		SayLang(ClientId, "Language follows your reported region again.", "界面语言已恢复按上报地区自动选择。");
+		QueueSystemWhisper(ClientId, "Language follows your reported region again.", "界面语言已恢复按上报地区自动选择。");
 		return true;
 	}
 	SayLang(ClientId, "Usage: /lang zh | /lang en | /lang auto",
 		"用法：/lang zh（中文）、/lang en（英文）、/lang auto（按地区自动）。");
 	return true;
+}
+
+// Menu entries of the default configuration. The command stored with an entry is
+// the token, never the description, so the menu can be translated without
+// changing what it does. A token that this game type does not know falls back to
+// the stock vote path, including its rate limit.
+bool CGameControllerDouDizhu::HandleVoteOption(int ClientId, const char *pCommand)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS || pCommand == nullptr)
+		return false;
+	// The hook runs before the stock path validates the caller, so a client id
+	// without a player object has to be rejected here.
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return false;
+	if(str_comp_nocase(pCommand, "ddz_lang_zh") == 0)
+	{
+		SetLanguage(ClientId, doudizhu::ELanguage::ZH);
+		return true;
+	}
+	if(str_comp_nocase(pCommand, "ddz_lang_en") == 0)
+	{
+		SetLanguage(ClientId, doudizhu::ELanguage::EN);
+		return true;
+	}
+	if(str_comp_nocase(pCommand, "ddz_reset") == 0)
+	{
+		ResetClientFlow(ClientId);
+		return true;
+	}
+	return false;
 }
 
 const char *CGameControllerDouDizhu::MotdForClient(int ClientId) const
@@ -4226,6 +4285,9 @@ void CGameControllerDouDizhu::UpdateSeatPoints()
 			continue;
 		}
 		m_aSeatPoints[Seat] = 0;
+		// A map reset ends every countdown: the seats are about to be cleared and
+		// a reminder of the previous map would arrive in a fresh lobby.
+		CancelAutoReady(Seat);
 	}
 }
 
@@ -4286,6 +4348,8 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 	m_aLookTargetSeat[Seat] = -1;
 	ClearSelection(Seat);
 	RefreshSeatIdentity(Seat);
+	// The countdown belongs to the seat, not to the client that is leaving it.
+	CancelAutoReady(Seat);
 	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
 	{
 		EndDrag(ClientId);
@@ -4321,6 +4385,7 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 		ReleaseSeatToLobby(ClientId, Seat);
 		return;
 	}
+	CancelAutoReady(Seat);
 	m_Session.SetBot(Seat, true);
 	m_aSeatIsBot[Seat] = true;
 	m_aSeatHandoff[Seat] = true;
@@ -4363,6 +4428,199 @@ void CGameControllerDouDizhu::MoveClientToLobby(int ClientId)
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	SetFlow(ClientId, EClientFlow::LOBBY);
 	PlaceCharacter(ClientId);
+}
+
+// The unstuck action of the vote menu. It puts one connection back to the state a
+// fresh connection has: no seat, no half finished room, no held button and no
+// cached gesture. Only that connection is touched, and nothing that belongs to a
+// hand is: a seat that was held during a hand is handed to the server like any
+// other departure, so the running hand and its beans stay with the names that
+// earned them, and no settlement is submitted twice.
+void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
+	if(pPlayer == nullptr)
+		return;
+
+	// A seat goes through the ordinary exit: released in the lobby, finished by
+	// the server during a hand. Doing it here keeps the bean ownership rule in one
+	// place, because HandOffSeat is what marks the handoff.
+	const int Seat = m_Session.SeatOfClient(ClientId);
+	if(Seat >= 0)
+		HandOffSeat(ClientId, Seat);
+
+	// The rooms belong to the connection. Clearing the resource room is what makes
+	// the next tick put the client back at the start of the flow.
+	m_ResourceRoom.Clear(ClientId);
+	m_VerificationRoom.Clear(ClientId);
+
+	// A gesture and an input edge from before the reset must not fire on the first
+	// frame after it. The gates are reset and armed to require a release, so a
+	// button that is still held down does not count as a new press.
+	EndDrag(ClientId);
+	m_aFireHeld[ClientId] = false;
+	m_aLastInput[ClientId] = {};
+	m_aLastLoggedAfk[ClientId] = -1;
+	m_aInputClickGate[ClientId].Reset();
+	m_aInputHoldGate[ClientId].Reset();
+	m_aInputClickGate[ClientId].RequireRelease();
+	m_aInputHoldGate[ClientId].RequireRelease();
+
+	// Acceptance scaffolding and spectator routing state of this connection.
+	m_aTestLobbyCooldown[ClientId] = 0;
+	m_aTestLobbyStep[ClientId] = 0;
+	m_aTestLobbySeen[ClientId] = 0;
+	m_aTestVerificationRound[ClientId] = 0;
+	m_aTestVerificationPickCount[ClientId] = 0;
+	m_aTestVerificationStep[ClientId] = 0;
+	m_aTestVerificationAnswered[ClientId] = 0;
+	m_aTestVerificationWrongDone[ClientId] = false;
+	m_aTestVerificationLastTick[ClientId] = 0;
+	for(int Pick = 0; Pick < doudizhu::VERIFICATION_CODE_LENGTH; Pick++)
+		m_aTestVerificationPicks[ClientId][Pick] = 0;
+	m_aTestHandoffDone[ClientId] = false;
+	m_aTestHandoffStep[ClientId] = 0;
+	m_aTestHandoffCooldown[ClientId] = 0;
+	m_aTestSpectatorActionDone[ClientId] = false;
+	m_aTestSpectatorActionStep[ClientId] = 0;
+	m_aTestSpectatorActionCooldown[ClientId] = 0;
+	m_aSpectatorJumpTick[ClientId] = 0;
+	m_aSpectatorRouteTick[ClientId] = -1;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		m_aSpectatorRouteId[ClientId][Index] = -1;
+		m_aSpectatorRouteSource[ClientId][Index] = -1;
+	}
+	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
+
+	// Chat stand-ins of the previous view: a bubble that a receiver still holds is
+	// keyed to an identity this client is about to lose.
+	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+	{
+		m_aChatHeadId[ClientId][Head] = -1;
+		m_aChatHeadTick[ClientId][Head] = -1;
+		m_aChatHeadSequence[ClientId][Head] = -1;
+	}
+	for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
+	{
+		m_aQueuedChat[Index].m_aPending[ClientId] = false;
+		m_aQueuedChat[Index].m_aSent[ClientId] = true;
+	}
+	m_aSystemAuthorId[ClientId] = -1;
+	m_aSystemAuthorTick[ClientId] = -1;
+
+	// Player state that outlives a respawn. The AFK mark of the stock join path is
+	// cleared like on a fresh connection; the emote override and the cached target
+	// of the previous view are dropped, so the tee starts from its default pose and
+	// its first input is a real one.
+	pPlayer->SetInitialAfk(false);
+	pPlayer->OverrideDefaultEmote(EMOTE_NORMAL, Server()->Tick());
+	pPlayer->m_LastTargetInit = false;
+	*pPlayer->m_pLastTarget = CNetObj_PlayerInput({0});
+
+	// The flow goes back to the start of the chain. Without the resource room there
+	// is nothing to load, so the lobby is the entry point, exactly as on connect.
+	pPlayer->SetTeam(TEAM_RED, false);
+	Teams().SetForceCharacterTeam(ClientId, TEAM_SUPER);
+	SetFlow(ClientId, Config()->m_SvDdzResourceRoom ? EClientFlow::RESOURCE : EClientFlow::LOBBY);
+	PlaceCharacter(ClientId);
+
+	// The same guidance a fresh connection gets, in the language this player chose.
+	// The language itself and the bean total are deliberately kept.
+	if(Config()->m_SvDdzResourceRoom)
+	{
+		SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
+			"斗地主：点 LOAD 加载全部桌面资源，再点 VERIFY 回答验证码。");
+		SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
+			"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
+	}
+	SayBeansIntro(ClientId);
+	QueueSystemWhisper(ClientId, "You are back at the start. Nothing was lost.",
+		"已恢复到初始状态，积分与语言保持不变。");
+	log_info("doudizhu", "client reset; client_id=%d seat=%d resource_room=%d", ClientId, Seat,
+		Config()->m_SvDdzResourceRoom ? 1 : 0);
+}
+
+// Starts the countdown of a seat a human just took. The first announcement is the
+// longest one, so a player who looks at the table right after sitting down knows
+// the hand can start without them. The countdown belongs to the seat, not to the
+// client: a seat that is released or handed to the server loses it.
+void CGameControllerDouDizhu::StartAutoReady(int Seat)
+{
+	if(Seat < 0 || Seat >= m_Session.SeatCount())
+		return;
+	const int ClientId = m_Session.ClientInSeat(Seat);
+	if(ClientId < 0 || m_Session.IsBot(Seat) || m_aSeatHandoff[Seat])
+		return;
+	if(m_Session.State() != ESessionState::LOBBY)
+		return;
+	m_aReadyStartTick[Seat] = Server()->Tick();
+	m_aReadyReminder[Seat] = 0;
+	// The timetable starts with "30 seconds remaining", so the first line is sent
+	// here rather than on the next tick: a player who joins and leaves within one
+	// tick would otherwise never see it.
+	QueueSystemWhisper(ClientId, "The table will ready you in 30 seconds. Click Ready to start now.",
+		"30 秒后将自动准备。点击 Ready 可立即开始。");
+	m_aReadyReminder[Seat] = 1;
+	log_info("doudizhu", "auto ready start; seat=%d client_id=%d", Seat, ClientId);
+}
+
+void CGameControllerDouDizhu::CancelAutoReady(int Seat)
+{
+	if(Seat < 0 || Seat >= MAX_SEATS)
+		return;
+	m_aReadyStartTick[Seat] = -1;
+	m_aReadyReminder[Seat] = 0;
+}
+
+// Drives the countdown of every seat. A seat that left the lobby, lost its client
+// or became ready by hand drops its countdown; a seat whose timetable is fully
+// spent is made ready through the same session call a button press uses, so the
+// hand starts exactly as it would have.
+void CGameControllerDouDizhu::TickAutoReady()
+{
+	const int TickSpeed = Server()->TickSpeed() > 0 ? Server()->TickSpeed() : 1;
+	for(int Seat = 0; Seat < m_Session.SeatCount(); Seat++)
+	{
+		if(m_aReadyStartTick[Seat] < 0)
+			continue;
+		const int ClientId = m_Session.ClientInSeat(Seat);
+		if(m_Session.State() != ESessionState::LOBBY || ClientId < 0 || m_Session.IsBot(Seat) ||
+			m_aSeatHandoff[Seat] || GameServer()->m_apPlayers[ClientId] == nullptr || m_Session.Seat(Seat).m_Ready)
+		{
+			CancelAutoReady(Seat);
+			continue;
+		}
+
+		const int Elapsed = (Server()->Tick() - m_aReadyStartTick[Seat]) / TickSpeed;
+		// Several reminders can fall into one tick when the server stalls. Each
+		// one is still sent, and the index advances past all of them, so no line is
+		// repeated and none is skipped.
+		while(m_aReadyReminder[Seat] < READY_REMINDER_COUNT &&
+			Elapsed >= ReadyReminderElapsed(m_aReadyReminder[Seat]))
+		{
+			const int Remaining = ReadyReminderRemaining(m_aReadyReminder[Seat]);
+			char aEnglish[128];
+			char aChinese[128];
+			str_format(aEnglish, sizeof(aEnglish), "The table will ready you in %d seconds. Click Ready to start now.", Remaining);
+			str_format(aChinese, sizeof(aChinese), "%d 秒后将自动准备。点击 Ready 可立即开始。", Remaining);
+			QueueSystemWhisper(ClientId, aEnglish, aChinese);
+			log_info("doudizhu", "auto ready reminder; seat=%d client_id=%d remaining=%d", Seat, ClientId, Remaining);
+			m_aReadyReminder[Seat]++;
+		}
+
+		if(Elapsed < READY_COUNTDOWN_SECONDS)
+			continue;
+		char aError[128] = "";
+		if(m_Session.Ready(Seat, aError, sizeof(aError)))
+			log_info("doudizhu", "auto ready; seat=%d client_id=%d state=%s", Seat, ClientId,
+				SessionStateName(m_Session.State()));
+		else
+			log_error("doudizhu", "auto ready rejected; seat=%d client_id=%d error=%s", Seat, ClientId, aError);
+		CancelAutoReady(Seat);
+	}
 }
 
 // The single exit from a seat. During a hand the cards belong to the running
@@ -4668,7 +4926,13 @@ bool CGameControllerDouDizhu::TryPressButton(int Seat, const vec2 &ViewerRelativ
 	bool Applied = false;
 
 	if(str_comp(pLabel, "Ready") == 0)
+	{
 		Applied = m_Session.Ready(Seat, aError, sizeof(aError));
+		// A manual press owns the seat from now on: the automatic countdown must
+		// not announce a wait that is over.
+		if(Applied)
+			CancelAutoReady(Seat);
+	}
 	else if(str_comp(pLabel, "Bid1") == 0)
 		Applied = m_Session.Bid(Seat, 1, aError, sizeof(aError));
 	else if(str_comp(pLabel, "Bid2") == 0)
@@ -4760,6 +5024,8 @@ void CGameControllerDouDizhu::ApplyInputAction(int Seat, bool Confirm)
 	{
 	case ESessionState::LOBBY:
 		Applied = m_Session.Ready(Seat, aError, sizeof(aError));
+		if(Applied)
+			CancelAutoReady(Seat);
 		break;
 	case ESessionState::BIDDING:
 		Applied = m_Session.Bid(Seat, std::min(3, m_Session.HighestBid() + 1), aError, sizeof(aError));

@@ -170,6 +170,12 @@ class CGameContext : public IGameServer
 	static void ConAddMapVotes(IConsole::IResult *pResult, void *pUserData);
 	static void ConVote(IConsole::IResult *pResult, void *pUserData);
 	static void ConVotes(IConsole::IResult *pResult, void *pUserData);
+	// Placeholder for the menu tokens of a game type. `add_vote` only accepts a
+	// command that the console knows, so a menu entry whose command is a token
+	// of the game type (instead of a console command) needs a registered name.
+	// The vote path intercepts such an entry before the console ever sees it, so
+	// this callback is only reached when somebody types the token by hand.
+	static void ConDdzMenuToken(IConsole::IResult *pResult, void *pUserData);
 	static void ConVoteNo(IConsole::IResult *pResult, void *pUserData);
 	static void ConDrySave(IConsole::IResult *pResult, void *pUserData);
 	static void ConDumpAntibot(IConsole::IResult *pResult, void *pUserData);

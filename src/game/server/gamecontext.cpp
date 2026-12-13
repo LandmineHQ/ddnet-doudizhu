@@ -2474,6 +2474,21 @@ void CGameContext::OnSayNetMessage(const CNetMsg_Cl_Say *pMsg, int ClientId, con
 
 void CGameContext::OnCallVoteNetMessage(const CNetMsg_Cl_CallVote *pMsg, int ClientId)
 {
+	// A game type may offer menu entries that act on the caller instead of
+	// opening a ballot. The entry is resolved to the command the game type stored
+	// with it, so a translated description never decides the action, and the call
+	// is offered before any rate limit: a personal action is not a vote and must
+	// not be refused because somebody else is voting or because three seconds
+	// have not passed.
+	if(str_comp_nocase(pMsg->m_pType, "option") == 0 && m_pController != nullptr)
+	{
+		const CVoteOptionServer *pOption = m_pVoteOptionFirst;
+		while(pOption != nullptr && str_comp_nocase(pMsg->m_pValue, pOption->m_aDescription) != 0)
+			pOption = pOption->m_pNext;
+		if(pOption != nullptr && m_pController->HandleVoteOption(ClientId, pOption->m_aCommand))
+			return;
+	}
+
 	if(str_comp_nocase(pMsg->m_pType, "option") != 0 && m_PlayerMapping.DoSeeOthers(ClientId, str_toint(pMsg->m_pValue), true))
 		return;
 
@@ -3774,6 +3789,17 @@ void CGameContext::ConClearVotes(IConsole::IResult *pResult, void *pUserData)
 	}
 }
 
+// A menu token of the Dou Dizhu game type reached the console. The vote path
+// hands such a token to the controller before the console runs it, so this is
+// only reachable when somebody types the token by hand, or when a config uses it
+// outside a vote menu. Doing nothing keeps the token side effect free.
+void CGameContext::ConDdzMenuToken(IConsole::IResult *pResult, void *pUserData)
+{
+	(void)pResult;
+	(void)pUserData;
+	log_info("doudizhu", "menu token invoked outside the vote menu");
+}
+
 struct CMapNameItem
 {
 	char m_aName[IO_MAX_PATH_LENGTH - 4];
@@ -4036,6 +4062,14 @@ void CGameContext::OnConsoleInit()
 	Console()->Register("add_map_votes", "?s[directory]", CFGFLAG_SERVER, ConAddMapVotes, this, "Automatically adds voting options for all maps");
 	Console()->Register("vote", "r['yes'|'no']", CFGFLAG_SERVER, ConVote, this, "Force a vote to yes/no");
 	Console()->Register("votes", "?i[page]", CFGFLAG_SERVER, ConVotes, this, "Show all votes (page 0 by default, 20 entries per page)");
+	// The menu entries of the Dou Dizhu game type. `add_vote` rejects a command
+	// the console does not know, so the tokens are registered here with an empty
+	// argument list. They are not commands a player is meant to run: the vote
+	// path hands them to the controller (HandleVoteOption) and a manual call only
+	// reaches this placeholder.
+	Console()->Register("ddz_lang_zh", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: switch the caller to Chinese");
+	Console()->Register("ddz_lang_en", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: switch the caller to English");
+	Console()->Register("ddz_reset", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: return the caller to the resource room");
 	Console()->Register("dump_antibot", "", CFGFLAG_SERVER | CFGFLAG_STORE, ConDumpAntibot, this, "Dumps the antibot status");
 	Console()->Register("antibot", "r[command]", CFGFLAG_SERVER | CFGFLAG_STORE, ConAntibot, this, "Sends a command to the antibot");
 

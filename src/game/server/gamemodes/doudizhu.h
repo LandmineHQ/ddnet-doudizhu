@@ -86,6 +86,10 @@ public:
 	// A player who watches the table reads `/lang` to change the language of the
 	// mod's own texts. The line is consumed here and never becomes chat.
 	bool HandleChatCommand(int ClientId, const char *pText) override;
+	// The default vote menu offers a language entry and an unstuck entry. Both are
+	// personal actions: they are applied to the caller here and never open a
+	// ballot, so the caller is not blocked by a running vote or by the vote delay.
+	bool HandleVoteOption(int ClientId, const char *pCommand) override;
 	// The built in default strings are bilingual, which the server cannot split
 	// per receiver. A Dou Dizhu deployment that still uses them gets a single
 	// language variant; a customised string is returned untouched.
@@ -135,6 +139,25 @@ private:
 	// Sends one line in the language of the receiver. The English text is the
 	// server log wording; only the player facing copy is translated.
 	void SayLang(int ClientId, const char *pEnglish, const char *pChinese);
+	// Switches one connection to a language and marks the choice as manual. The
+	// confirmation is a system whisper, so a switch from the vote menu and one
+	// from `/lang` look the same to the player.
+	void SetLanguage(int ClientId, doudizhu::ELanguage Language);
+	// Puts one connection back into the state it had before it joined: seat
+	// released or handed to the server, rooms, gestures and per client caches
+	// cleared, then the resource room from the start. The bean cache, the write
+	// queue and the hand identity are not touched, so no settlement is lost and
+	// no name changes owner.
+	void ResetClientFlow(int ClientId);
+	// Automatic ready countdown of a seat. The tick is the one the client took the
+	// seat at, the index is the next reminder of the fixed timetable
+	// (30, 20, 10, 5, 4, 3, 2, 1 seconds remaining), and -1 in the tick means no
+	// countdown is running.
+	int m_aReadyStartTick[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
+	int m_aReadyReminder[doudizhu::MAX_SEATS] = {};
+	void StartAutoReady(int Seat);
+	void CancelAutoReady(int Seat);
+	void TickAutoReady();
 
 	// Display identity per seat, refreshed from the real client while it holds
 	// the seat and replaced by a generated AI identity once the server drives it.

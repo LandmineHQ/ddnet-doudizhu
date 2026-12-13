@@ -203,6 +203,21 @@ public:
 		return false;
 	}
 	/**
+	 * Menu entry hook. Called for an `option` vote call whose command is a token
+	 * of this game type, before any rate limit, open ballot or console execution
+	 * is considered, so a menu entry can act on its caller alone. `pCommand` is
+	 * the command stored with the entry, which the game type chose itself; the
+	 * caller resolved the description to it. Returning true means the controller
+	 * consumed the call: no vote is opened and the command is not executed. The
+	 * default keeps the stock path, so other game types are unaffected.
+	 */
+	virtual bool HandleVoteOption(int ClientId, const char *pCommand)
+	{
+		(void)ClientId;
+		(void)pCommand;
+		return false;
+	}
+	/**
 	 * The message of the day and the welcome line are configured as one string,
 	 * but a game type may need to show a viewer a language dependent variant.
 	 * Called with the connected client for a direct message; `ClientId` is -1

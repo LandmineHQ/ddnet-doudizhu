@@ -195,6 +195,8 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 `/lang` 不受禁言与刷屏检查影响，被禁言的玩家也能切换。进服 MOTD 里写明了这两条命令。
 
+同样的切换也能在投票菜单里完成：按 F3 打开菜单，Language / 语言版块下有「中文（简体）」与「English」两项，点下即对本人生效，不会发起投票。菜单里另有「脱离卡死 / Unstuck」，用于界面异常时把自己恢复到进服前的状态：牌局进行中会把座位交给 AI 打完这一手，本人回到材质房间，积分与语言不受影响。
+
 积分相关：
 
 ```
