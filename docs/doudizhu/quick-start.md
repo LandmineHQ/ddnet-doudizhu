@@ -2,7 +2,9 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta0`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、材质与地图包地址、文档地址。
+当前版本：模组 `v0.0.1-beta4`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 里的 MOTD/welcome 默认值含同一版本字面量（该文件不能引用版本头，只能手写），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、材质与地图包地址、文档地址。
+
+CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档；`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
 客户端库（Android、Emscripten、iOS）的构建工作流已移除；CI 只构建 `game-server`、`testrunner` 与材质包，产物为 Windows/Linux 服务端包和 `doudizhu-assets.zip`。
 

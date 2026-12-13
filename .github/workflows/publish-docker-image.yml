@@ -1,0 +1,213 @@
+name: publish-docker-image
+
+# Publishes the container image already built and smoke tested by ci for a
+# release commit. This workflow never builds: it looks up the successful `ci`
+# run of the tagged main commit exactly once, downloads that run's image
+# archive and copies the same image to GHCR. When that commit has no successful
+# ci run yet, the publish fails immediately instead of polling or waiting.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag to publish, e.g. v0.0.1-beta4; the git tag must already exist"
+        required: true
+        type: string
+      ci_run_id:
+        description: "Id of the successful ci run for that tag commit; empty looks it up"
+        required: false
+        type: string
+      also_latest:
+        description: "Also push :latest (the rolling tag may be overwritten)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
+concurrency:
+  group: publish-docker-image-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish GHCR image from ci artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ALSO_LATEST: ${{ inputs.also_latest }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            VERSION="${REF_NAME}"
+            ALSO_LATEST=true
+          else
+            VERSION="${INPUT_VERSION}"
+            ALSO_LATEST="${INPUT_ALSO_LATEST}"
+          fi
+          if [[ ! "${VERSION}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::invalid version '${VERSION}' (Docker tag rules: letters/digits/._-), e.g. v0.0.1-beta4" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "also_latest=${ALSO_LATEST}" >> "$GITHUB_OUTPUT"
+          # Registry repository names are lowercase only; the owner in
+          # GITHUB_REPOSITORY keeps its own casing.
+          echo "image=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Check the version tag is not already published
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          if [[ "${VERSION}" == "latest" ]]; then
+            echo "::notice::'latest' is a rolling tag; skipping the immutability check"
+            exit 0
+          fi
+          TOKEN=$(curl -fsS --fail-with-body \
+            --user "${GITHUB_ACTOR}:${GHCR_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE}:pull" \
+            | jq -er .token)
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${IMAGE}/manifests/${VERSION}")
+          case "${STATUS}" in
+            404) echo "GHCR tag ${VERSION} is free" ;;
+            200) echo "::error::GHCR tag ${VERSION} already exists; refusing to overwrite" >&2; exit 1 ;;
+            *) echo "::error::GHCR manifest lookup returned HTTP ${STATUS}; refusing to publish" >&2; exit 1 ;;
+          esac
+
+      - name: Resolve the successful ci run for this tag commit
+        id: ci
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          PUSHED_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/resolve-ci-run.mjs
+
+      - name: Download the ci image archive
+        uses: actions/download-artifact@v6
+        with:
+          name: doudizhu-image
+          path: dist/image
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the image archive matches this run
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          ARCHIVE=dist/image/doudizhu-image.tar
+          METADATA=dist/image/build-metadata.json
+          test -f "${ARCHIVE}"
+          test -f "${METADATA}"
+          EXPECTED_SHA=$(jq -r .image_archive_sha256 "${METADATA}")
+          ACTUAL_SHA=$(sha256sum "${ARCHIVE}" | cut -d' ' -f1)
+          test "${EXPECTED_SHA}" = "${ACTUAL_SHA}"
+          # The archive reports the commit and run it was built from, so an
+          # archive that matches neither is refused rather than pushed under a
+          # tag it does not belong to.
+          jq -e \
+            --arg commit "${HEAD_SHA}" \
+            --arg run_id "${RUN_ID}" \
+            --arg image "${IMAGE}" \
+            --arg platform "linux/amd64" \
+            '.commit == $commit
+             and (.run_id | tostring) == $run_id
+             and .image == $image
+             and .platform == $platform
+             and (.image_archive_sha256 | test("^[0-9a-f]{64}$"))
+             and (.package_dir | test("^DDNet-"))' \
+            "${METADATA}" >/dev/null
+          echo "verified ${ARCHIVE} (${ACTUAL_SHA}) for ${HEAD_SHA}"
+
+      - name: Re-check the GHCR tag before publishing
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          if [[ "${VERSION}" == "latest" ]]; then exit 0; fi
+          TOKEN=$(curl -fsS --fail-with-body \
+            --user "${GITHUB_ACTOR}:${GHCR_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE}:pull" \
+            | jq -er .token)
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${IMAGE}/manifests/${VERSION}")
+          case "${STATUS}" in
+            404) ;;
+            *) echo "::error::GHCR tag ${VERSION} appeared during this run (HTTP ${STATUS}); refusing to overwrite" >&2; exit 1 ;;
+          esac
+
+      - name: Push the image to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ALSO_LATEST: ${{ steps.meta.outputs.also_latest }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          ARCHIVE=dist/image/doudizhu-image.tar
+          printf '%s' "${GHCR_TOKEN}" | skopeo login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          skopeo copy "docker-archive:${ARCHIVE}" "docker://ghcr.io/${IMAGE}:${VERSION}"
+          if [[ "${ALSO_LATEST}" == "true" ]]; then
+            skopeo copy "docker-archive:${ARCHIVE}" "docker://ghcr.io/${IMAGE}:latest"
+          fi
+
+      - name: Summary
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ALSO_LATEST: ${{ steps.meta.outputs.also_latest }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          DIGEST=$(skopeo inspect --raw "docker://ghcr.io/${IMAGE}:${VERSION}" | sha256sum | cut -d' ' -f1)
+          TAGS="ghcr.io/${IMAGE}:${VERSION}"
+          if [[ "${ALSO_LATEST}" == "true" ]]; then TAGS="${TAGS}, ghcr.io/${IMAGE}:latest"; fi
+          {
+            echo "### GHCR image published"
+            echo ""
+            echo "- tags: \`${TAGS}\`"
+            echo "- platform: \`linux/amd64\`"
+            echo "- digest: \`sha256:${DIGEST}\`"
+            echo "- ci run: [${RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID})"
+            echo "- commit: \`${HEAD_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

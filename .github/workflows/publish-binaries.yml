@@ -1,0 +1,219 @@
+name: publish-binaries
+
+# Publishes the binaries already built and tested by ci for a release commit.
+# This workflow never compiles: it looks up the successful `ci` run of the
+# tagged main commit exactly once, downloads that run's artifacts and creates a
+# GitHub Release. When that commit has no successful ci run yet, the publish
+# fails immediately instead of polling or waiting.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to publish, e.g. v0.0.1-beta4; the git tag must already exist"
+        required: true
+        type: string
+      ci_run_id:
+        description: "Id of the successful ci run for that tag commit; empty looks it up"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark the release as a pre-release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-binaries-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish release from ci artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            VERSION="${REF_NAME}"
+            # A tag push keeps publishing a pre-release, which is what this
+            # repository has always done for v0.x tags.
+            PRERELEASE=true
+          else
+            VERSION="${INPUT_VERSION}"
+            PRERELEASE="${INPUT_PRERELEASE}"
+          fi
+          if [[ ! "${VERSION}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::invalid version '${VERSION}' (tags start alphanumeric/_, then letters/digits/._-)" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Refuse to overwrite an existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}")
+          case "${STATUS}" in
+            404) echo "no release for ${VERSION} yet" ;;
+            200) echo "::error::release ${VERSION} already exists; refusing to overwrite" >&2; exit 1 ;;
+            *) echo "::error::release lookup returned HTTP ${STATUS}" >&2; exit 1 ;;
+          esac
+
+      - name: Resolve the successful ci run for this tag commit
+        id: ci
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          PUSHED_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/resolve-ci-run.mjs
+
+      - name: Download ci binaries (windows x64)
+        uses: actions/download-artifact@v6
+        with:
+          name: doudizhu-windows-x64
+          path: dist/doudizhu-windows-x64
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download ci binaries (linux x64)
+        uses: actions/download-artifact@v6
+        with:
+          name: doudizhu-linux-x64
+          path: dist/doudizhu-linux-x64
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download ci skin and map archive
+        uses: actions/download-artifact@v6
+        with:
+          name: doudizhu-assets
+          path: dist/doudizhu-assets
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the artifacts come from this run
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -f dist/doudizhu-windows-x64/doudizhu-windows-x64.zip
+          test -f dist/doudizhu-linux-x64/doudizhu-linux-x64.tar.xz
+          test -f dist/doudizhu-assets/doudizhu-assets.zip
+          ls -lR dist
+          # The archives are the ones ci produced for this commit; a missing one
+          # means ci uploaded a different set and the release would be partial.
+          echo "commit=${HEAD_SHA} run=${RUN_ID} version=${VERSION}"
+
+      - name: Generate release body
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}"
+          {
+            echo "DDNet Dou Dizhu server mod ${VERSION}, based on DDNet 20.3."
+            echo ""
+            echo "Windows and Linux x64 builds of the DDNet server with the server"
+            echo "side Dou Dizhu game mode, plus the skin and map archive. The"
+            echo "binaries are the ones ci built and tested in run"
+            echo "[${RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID})"
+            echo "at commit \`${HEAD_SHA}\`; this release does not compile anything."
+            echo ""
+            echo "* [doudizhu-windows-x64.zip](${BASE}/doudizhu-windows-x64.zip): the server for Windows 11 x64."
+            echo "* [doudizhu-linux-x64.tar.xz](${BASE}/doudizhu-linux-x64.tar.xz): the server for Linux x64."
+            echo "* [doudizhu-assets.zip](${BASE}/doudizhu-assets.zip): every skin the table draws with, and the generated \`doudizhu.map\`."
+            echo ""
+            echo "The container image is published alongside this release by"
+            echo "\`publish-docker-image.yml\` as \`ghcr.io/landminehq/ddnet-doudizhu:${VERSION}\`"
+            echo "and \`:latest\`."
+          } > release-body.md
+          cat release-body.md
+
+      - name: Re-check the release does not exist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}")
+          case "${STATUS}" in
+            404) ;;
+            *) echo "::error::release ${VERSION} appeared during this run (HTTP ${STATUS}); refusing to overwrite" >&2; exit 1 ;;
+          esac
+
+      - name: Create the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(--repo "${GITHUB_REPOSITORY}" --verify-tag --target "${HEAD_SHA}"
+                --title "${VERSION}" --notes-file release-body.md)
+          if [[ "${PRERELEASE}" == "true" ]]; then args+=(--prerelease); fi
+          gh release create "${VERSION}" "${args[@]}" \
+            dist/doudizhu-windows-x64/doudizhu-windows-x64.zip \
+            dist/doudizhu-linux-x64/doudizhu-linux-x64.tar.xz \
+            dist/doudizhu-assets/doudizhu-assets.zip
+
+      - name: Summary
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          RUN_ID: ${{ steps.ci.outputs.run_id }}
+          HEAD_SHA: ${{ steps.ci.outputs.head_sha }}
+        run: |
+          {
+            echo "### Binary release published"
+            echo ""
+            echo "- version: \`${VERSION}\`"
+            echo "- prerelease: \`${PRERELEASE}\`"
+            echo "- ci run: [${RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID})"
+            echo "- commit: \`${HEAD_SHA}\`"
+            echo "- page: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
+          } >> "$GITHUB_STEP_SUMMARY"

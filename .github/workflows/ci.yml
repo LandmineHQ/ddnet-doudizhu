@@ -1,17 +1,20 @@
-name: Dou Dizhu CI & Release
+name: ci
 
 # This repository ships one product: the DDNet fork with the server side Dou
-# Dizhu game mode. The workflow therefore builds exactly that product, on the
-# two platforms the project targets, and nothing else:
+# Dizhu game mode. This workflow builds it, tests it and uploads everything a
+# release needs; it never publishes:
 #
-#   * every branch push, every pull request, and manual dispatch: build the
-#     server, run the Dou Dizhu tests, package the server and the skin archive,
-#     build the documentation site, upload all of it as artifacts. Nothing is
-#     published, no registry is logged into.
-#   * version tags (v*) additionally publish a GitHub release with the same
-#     artifacts and push a container image to GHCR.
+#   * every push to the default branch, every pull request, and manual dispatch:
+#     build the server and the tests, package the server and the skin archive,
+#     build the documentation site, build and smoke test the container image,
+#     upload all of it as artifacts. No registry is logged into.
 #   * a push to the default branch also deploys the documentation site to
-#     GitHub Pages, which is the skin host the server config points at.
+#     GitHub Pages, which is the host of the skins and of the archive.
+#
+# Tag pushes are not handled here. `publish-binaries.yml` and
+# `publish-docker-image.yml` look up the successful run of this workflow for the
+# tagged commit and publish its artifacts, so the release is exactly what ci
+# verified, and a broken image shows up here instead of during a release.
 #
 # The upstream project's client matrix (macOS, MinGW, Android, Emscripten, iOS)
 # and the workflows that built the client libraries for it are deliberately
@@ -23,9 +26,6 @@ name: Dou Dizhu CI & Release
 on:
   push:
     branches: [main]
-    # A filter on branches alone would stop tag pushes from starting a run, so
-    # the release tags are listed explicitly.
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -34,7 +34,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_HTTP_MULTIPLEXING: false
@@ -273,61 +273,17 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-
-  release:
-    name: Publish release
+  image:
+    name: Build the container image
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # The image is built on the default branch only: a pull request gets the
+    # binaries and the tests, while the image is the artifact a release copies
+    # to GHCR, so it has to come from a commit that was pushed to main.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download the server packages
-        uses: actions/download-artifact@v6
-        with:
-          pattern: doudizhu-*
-          path: dist
-          merge-multiple: true
-
-      - name: List the release files
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -l dist
-          test -f dist/doudizhu-windows-x64.zip
-          test -f dist/doudizhu-linux-x64.tar.xz
-          test -f dist/doudizhu-assets.zip
-
-      - name: Create the GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/doudizhu-windows-x64.zip
-            dist/doudizhu-linux-x64.tar.xz
-            dist/doudizhu-assets.zip
-          fail_on_unmatched_files: true
-          prerelease: true
-          generate_release_notes: true
-          body: |
-            DDNet Dou Dizhu server mod ${{ github.ref_name }}, based on DDNet 20.3.
-            Windows and Linux x64 builds of the DDNet server with the server side
-            Dou Dizhu game mode, plus the skin and map archive.
-
-            * `doudizhu-windows-x64.zip`: the server for Windows 11 x64.
-            * `doudizhu-linux-x64.tar.xz`: the server for Linux x64.
-            * `doudizhu-assets.zip`: every skin the table draws with, and the
-              generated `doudizhu.map`.
-
-            The container image is published alongside this release as
-            `ghcr.io/landminehq/ddnet-doudizhu:${{ github.ref_name }}` and `:latest`.
-  container:
-    name: Publish container image
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -373,21 +329,66 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push
+      # `load` puts the built image in the local daemon, which the smoke test
+      # needs and `docker save` can then package. Nothing is pushed here: the
+      # archive is the artifact a tag release publishes to GHCR.
+      - name: Build the image
         uses: docker/build-push-action@v6
         with:
           context: image-context
-          push: true
+          load: true
           platforms: linux/amd64
           build-args: |
             DDNET_PACKAGE_DIR=${{ env.DDNET_PACKAGE_DIR }}
-          tags: |
-            ${{ env.GHCR_IMAGE }}:${{ github.ref_name }}
-            ${{ env.GHCR_IMAGE }}:latest
+          tags: doudizhu-server:ci
+
+      # The image is started the way a deployment starts it, with the config the
+      # image carries. The join messages and the startup banner are the two
+      # strings that prove the packaged server really is this build.
+      - name: Smoke test the image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name doudizhu-smoke doudizhu-server:ci
+          trap 'docker stop doudizhu-smoke >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            if docker logs doudizhu-smoke 2>&1 | grep -q 'Dou Dizhu mod'; then
+              break
+            fi
+            sleep 1
+          done
+          docker logs doudizhu-smoke 2>&1 | tee smoke.log
+          grep -q 'Dou Dizhu mod v' smoke.log
+          grep -q 'server: version 20.3' smoke.log
+          grep -q 'Found .* maps for maplist' smoke.log
+          docker stop doudizhu-smoke >/dev/null
+          trap - EXIT
+
+      - name: Package the image archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker save doudizhu-server:ci -o dist/doudizhu-image.tar
+          ARCHIVE_SHA=$(sha256sum dist/doudizhu-image.tar | cut -d' ' -f1)
+          cat > dist/build-metadata.json <<JSON
+          {
+            "commit": "${GITHUB_SHA}",
+            "run_id": ${GITHUB_RUN_ID},
+            "platform": "linux/amd64",
+            "image": "${GHCR_IMAGE}",
+            "image_archive": "doudizhu-image.tar",
+            "image_archive_sha256": "${ARCHIVE_SHA}",
+            "package_dir": "${DDNET_PACKAGE_DIR}"
+          }
+          JSON
+          cat dist/build-metadata.json
+          ls -l dist
+
+      - name: Upload the image archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: doudizhu-image
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
