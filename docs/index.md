@@ -26,3 +26,21 @@ features:
   - title: 两档服务端 AI
     details: 基础档是启发式前瞻，高级档是公开信息约束下的确定化多世界搜索，两档都不需要训练数据或 GPU。
 ---
+
+<figure class="ddz-figure">
+<img class="ddz-art" src="/images/overview.png" alt="未修改的 DDNet 0.6 客户端把点击提交给服务端；服务端持有牌局，并按观看者生成三份不同的桌面投影" width="1440" height="760">
+<figcaption>总览：客户端只提交点击，牌局、手牌与阶段都在服务端。图中右半部分的逐客户端投影在 <a href="/doudizhu/architecture">架构与投影机制</a> 展开。</figcaption>
+</figure>
+
+[查看原尺寸图（1440×760）](/images/overview.png)
+
+## 四张图看懂实现
+
+首图之外的每个环节各有一张同风格的图，放在对应页面里：
+
+- [房间流程与牌局阶段](/doudizhu/gameplay)：四个房间的顺序，以及从叫分到结算的单向阶段链。
+- [逐客户端投影](/doudizhu/architecture)：同一份牌局如何按观看者生成三份不同的桌面。
+- [AI 档位与回退路径](/doudizhu/ai)：两档 AI 共用的入口，以及搜索失败时退回基础档的路径。
+- [容器数据卷与持久化](/doudizhu/quick-start)：镜像内模板、命名卷，以及入口补文件的四条规则。
+
+这些图由 `tools/doudizhu/render_docs_art.py` 生成，SVG 源码在 `docs/art/`。它们示意服务端写入快照的对象，不是客户端截图。

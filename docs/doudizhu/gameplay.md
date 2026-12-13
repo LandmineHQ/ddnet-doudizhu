@@ -18,6 +18,13 @@
 
 ## 二、从连接到上桌
 
+<figure class="ddz-figure">
+<img class="ddz-art" src="/images/room-flow.png" alt="四个房间与一条单向阶段链：材质房间、验证房间、大厅、牌桌；牌局从叫分到结算后回到大厅" width="1440" height="760">
+<figcaption>左侧是四个房间的顺序，右侧是牌局阶段链；验证在进入大厅之前，结算后回到大厅且保留座位。</figcaption>
+</figure>
+
+[查看原尺寸图（1440×760）](/images/room-flow.png)
+
 1. **连接**：客户端进入 `RESOURCE`。服务端开始为它生成材质列表，条目按每 2 tick 一条、每条 8 tick 飞行入场。
 2. **LOAD**：点击 LOAD 后，`CResourceRoom::StartLoading` 记录起始 tick，`EResourcePhase` 从 `IDLE` 进入 `LOADING`。
 3. **加载完成**：全部条目就位后进入 `READY`，按钮改名为进入大厅。

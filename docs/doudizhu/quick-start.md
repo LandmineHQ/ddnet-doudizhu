@@ -52,6 +52,13 @@ docker run -d --name ddnet-doudizhu --restart unless-stopped \
 
 模板把命名卷 `ddnet-server-data` 挂到 `/opt/ddnet/data`。服务端的数据目录、配置和通用地图都在这个卷里，容器重建不会丢失；容器内的服务端仍按相对路径 `data/` 访问它们，因为镜像在包目录里为 `data` 留了指向该固定路径的符号链接。
 
+<figure class="ddz-figure">
+<img class="ddz-art" src="/images/deployment.png" alt="镜像内的只读模板与命名卷：入口只补缺失文件，已有文件不覆盖，位置类型冲突时拒绝启动" width="1440" height="760">
+<figcaption>左侧是镜像内的只读模板，中间是命名卷，右侧是由文档站分发的客户端材质；下方四条规则是入口每次启动时执行的判断。</figcaption>
+</figure>
+
+[查看原尺寸图（1440×760）](/images/deployment.png)
+
 | 数据 | 是否落盘 |
 | --- | --- |
 | 牌局状态 | 否，全在内存里，重启即清空 |

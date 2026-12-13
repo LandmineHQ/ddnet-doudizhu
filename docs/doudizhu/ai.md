@@ -16,6 +16,13 @@
 
 ## 二、两档的共同部分
 
+<figure class="ddz-figure">
+<img class="ddz-art" src="/images/bot-decision.png" alt="两档 AI 共用只读观测与带校验的动作入口，只有出牌阶段按档位替换决策，失败时退回基础档" width="1440" height="760">
+<figcaption>上半部分是两档共用的入口与各自的出牌决策，下半部分是预算耗尽时的回退路径。</figcaption>
+</figure>
+
+[查看原尺寸图（1440×760）](/images/bot-decision.png)
+
 两档都在 `CTableSession` 的真实规则之上工作：
 
 1. 控制器把座位状态整理成只读观测 `CBotObservation`。

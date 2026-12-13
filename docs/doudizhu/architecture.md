@@ -26,6 +26,13 @@ AI 因此与真人走完全相同的入口。它没有后门，也不会产生�
 
 ## 三、逐客户端投影
 
+<figure class="ddz-figure">
+<img class="ddz-art" src="/images/projection.png" alt="同一份牌局按观看者生成三份投影：相对座位决定几何，手牌可见性决定内容，朝向按视角换算" width="1440" height="760">
+<figcaption>左边的 `CTableSession` 只有一份，右边每个观看者各得到一份 `CProjection`。</figcaption>
+</figure>
+
+[查看原尺寸图（1440×760）](/images/projection.png)
+
 `Snap` 对每个客户端单独生成一份 `CProjection`：
 
 ```

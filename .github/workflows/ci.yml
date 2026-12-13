@@ -234,6 +234,31 @@ jobs:
       - name: Install documentation dependencies
         run: npm ci --prefix docs
 
+      # The five documentation diagrams are generated, not hand-drawn in an
+      # editor. `--check` renders them again with a pinned Chromium and compares
+      # the pixels with the committed PNGs, so a figure that no longer matches
+      # its source, or a missing file, fails before the site is published.
+      # Playwright is installed into a scratch directory: it is a tool for this
+      # one step, not a dependency of the documentation site.
+      - name: Check documentation illustrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check fonttools==4.69.1
+          PW_DIR="${RUNNER_TEMP}/docs-art-browser"
+          mkdir -p "${PW_DIR}"
+          printf '{"name":"docs-art-browser","private":true}' > "${PW_DIR}/package.json"
+          npm install --prefix "${PW_DIR}" --no-audit --no-fund playwright@1.55.0
+          node "${PW_DIR}/node_modules/playwright/cli.js" install --with-deps chromium
+          # Ask Playwright where it put the browser instead of guessing the
+          # cache layout, which changes with every version.
+          BROWSER=$(node -e "const {chromium}=require('${PW_DIR}/node_modules/playwright');console.log(chromium.executablePath())")
+          if [ -z "${BROWSER}" ] || [ ! -f "${BROWSER}" ]; then
+            echo "::error::Chromium was not installed at '${BROWSER}'"
+            exit 1
+          fi
+          python tools/doudizhu/render_docs_art.py --check --browser "${BROWSER}"
+
       - name: Build the site
         env:
           # GitHub Pages serves a project site under /<repository>/. VitePress

@@ -93,6 +93,21 @@ python tools/doudizhu/check_site_output.py \
 
 校验：`index.html` 存在、`skins/` 与清单完全一致、`downloads/doudizhu-assets.zip` 可读且 CRC 正常、站点里的截图与 `docs/public/images/` 一致。加上 `--mirror-dir` 后还会按 `manifest.json` 逐张核对官方镜像的 SHA-256 与 `LICENSES.md` 是否存在；不传该参数时不检查镜像。
 
+### 图示
+
+文档里的五张示意图由脚本生成，不手改 PNG：
+
+```sh
+python tools/doudizhu/render_docs_art.py --browser /path/to/chrome        # 重写 SVG 与 PNG
+python tools/doudizhu/render_docs_art.py --check --browser /path/to/chrome # 只校验
+```
+
+生成时每个标注都用字形轮廓量出墨水范围：标注跑出页面边距，或两个标注的墨水范围相交超过 1 px，脚本直接报错，不写文件。`--check` 另外做一次重渲染与逐像素比对，允许 1.2% 的像素轻微差异。两者分工不同：前者管「标注有没有撞在一起」，后者管「同一份源码在新机器上渲染是否漂移」。它们都不判断版式是否好看。
+
+Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2% 的容差是宽裕的，不是勉强卡过。
+
+单元测试：`python -m unittest tools.doudizhu.test_render_docs_art`，约 1 分钟，因为其中三个用例各启动一次无头浏览器重渲染五图；没有浏览器时这些用例跳过并说明原因，其余仍会校验已提交的 SVG/PNG 结构、文档引用和标注审计。CI 在 docs job 的 `Check documentation illustrations` 步用固定版本的 Playwright Chromium 跑 `--check`。
+
 ## 二、证据的性质
 
 需要明确区分三类证据：
