@@ -6,8 +6,8 @@
 # contains:
 #
 #   doudizhu-linux-x64.tar.xz   the portable package (one top level directory)
-#   doudizhu-server.cfg         the server configuration
 #   Dockerfile                  this file
+#   container-entrypoint.sh     the entrypoint copied into the image
 #
 # The package directory carries the version in its name, which changes with
 # every release, so its name is passed in instead of being guessed here.
@@ -38,7 +38,28 @@ RUN apt-get update \
 # needs no archive tool of its own.
 ADD doudizhu-linux-x64.tar.xz /opt/ddnet/
 
-COPY doudizhu-server.cfg /opt/ddnet/doudizhu-server.cfg
+# The image keeps the data it was built with in a template that a volume can
+# never hide, and serves `/opt/ddnet/data` from the volume instead. The package
+# directory keeps a `data` entry so the server still finds its data at the
+# relative path it expects, but that entry is a symlink to the mounted
+# directory: a volume mounted at the package path would replace the whole
+# directory, and one inside it would not let the entrypoint see the template.
+RUN set -eux; \
+    package_dir="/opt/ddnet/${DDNET_PACKAGE_DIR}"; \
+    mv "${package_dir}/data" /opt/ddnet/server-data-template; \
+    mkdir -p /opt/ddnet/data; \
+    ln -s /opt/ddnet/data "${package_dir}/data"; \
+    test -d /opt/ddnet/server-data-template/mapres; \
+    test -f /opt/ddnet/server-data-template/maps/doudizhu.map; \
+    test -f /opt/ddnet/server-data-template/wordlist.txt; \
+    test -L "${package_dir}/data"; \
+    test "$(readlink "${package_dir}/data")" = /opt/ddnet/data
+
+# The entrypoint restores missing files from the template. `cp -p` keeps the
+# template's owner, which the layer below hands to the unprivileged account, so a
+# restored file belongs to the user the server runs as.
+COPY container-entrypoint.sh /opt/ddnet/container-entrypoint.sh
+RUN chmod 0755 /opt/ddnet/container-entrypoint.sh
 
 # The base image already gives UID 1000 to its own `ubuntu` account, so the
 # previous fixed 1000 aborted with `useradd: UID 1000 is not unique`. The image
@@ -59,9 +80,20 @@ RUN cd "/opt/ddnet/${DDNET_PACKAGE_DIR}" \
          exit 1; \
        fi
 
-USER ddnet
+# The entrypoint starts as root only because a fresh named volume is owned by
+# root; it drops to this account before the server runs. `setpriv` performs that
+# drop, so the image checks it exists instead of discovering it at the first
+# start.
+RUN command -v setpriv >/dev/null \
+    && setpriv --reuid ddnet --regid ddnet --init-groups id -u ddnet | grep -qx 10001
+
+USER root
 WORKDIR /opt/ddnet/${DDNET_PACKAGE_DIR}
 
 EXPOSE 8303/udp
 
-ENTRYPOINT ["./DDNet-Server", "-f", "/opt/ddnet/doudizhu-server.cfg"]
+# The configuration lives in the mounted data directory, so the server loads it
+# through its normal `autoexec_server.cfg` lookup and the operator edits the
+# volume instead of a file baked into the image. `myServerconfig.cfg`, executed
+# at the end of that file, remains the place for per-deployment overrides.
+ENTRYPOINT ["/opt/ddnet/container-entrypoint.sh"]

@@ -10,7 +10,7 @@ CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与
 
 ## 一、使用容器镜像
 
-镜像里已经有服务端、服务端地图与配置，宿主机不需要任何构建依赖。牌面纹理不在镜像内，客户端按服务端下发的地址从文档站下载。
+镜像里已经有服务端、服务端地图与默认配置，宿主机不需要任何构建依赖。牌面纹理不在镜像内，客户端按服务端下发的地址从文档站下载。
 
 推荐用 Docker Compose 部署：把下面的内容保存为 `compose.yaml`，之后用 `docker compose` 管理启动、日志与停止。
 
@@ -22,6 +22,11 @@ services:
     restart: unless-stopped
     ports:
       - "8303:8303/udp"
+    volumes:
+      - ddnet-server-data:/opt/ddnet/data
+
+volumes:
+  ddnet-server-data:
 ```
 
 ```sh
@@ -35,26 +40,50 @@ docker compose down       # 停止并删除容器
 不用 Compose 时，等价的单条命令是：
 
 ```sh
-docker run -d --name ddnet-doudizhu --restart unless-stopped -p 8303:8303/udp ghcr.io/landminehq/ddnet-doudizhu:latest
+docker run -d --name ddnet-doudizhu --restart unless-stopped \
+  -p 8303:8303/udp \
+  --mount source=ddnet-server-data,target=/opt/ddnet/data \
+  ghcr.io/landminehq/ddnet-doudizhu:latest
 ```
 
 这里的 `--restart` 与 `--rm` 不能同时使用，因此用 `-d` 让容器常驻；停止后执行 `docker rm -f ddnet-doudizhu` 清理。
 
 端口是 **UDP**，`8303/udp` 不是 TCP。客户端的服务器地址写 `主机:8303`。
 
-模板没有挂载卷，因为牌局本身不落盘：牌局状态全在内存里，容器内的 `logfile` 为空表示日志直接写标准输出，由 `docker compose logs` 读取，重启容器不会保留上一局的记录。容器里唯一会写文件的是 DDNet 通用服务端的 SQLite 排名库（`sv_sqlite_file` 默认 `ddnet-server.sqlite`），按 `$HOME` 落在 `/home/ddnet/.local/share/DDNet/`；斗地主不使用这个库，删掉容器不影响牌局。要保留它，就在同一个 service 下补 `volumes`，并在文件顶层的 `volumes` 里声明具名卷：
+模板把命名卷 `ddnet-server-data` 挂到 `/opt/ddnet/data`。服务端的数据目录、配置和通用地图都在这个卷里，容器重建不会丢失；容器内的服务端仍按相对路径 `data/` 访问它们，因为镜像在包目录里为 `data` 留了指向该固定路径的符号链接。
 
-```yaml
-services:
-  ddnet-doudizhu:
-    volumes:
-      - ddnet-data:/home/ddnet/.local/share/DDNet
+| 数据 | 是否落盘 |
+| --- | --- |
+| 牌局状态 | 否，全在内存里，重启即清空 |
+| 服务端日志 | 否，`logfile` 为空，写标准输出，由 `docker compose logs` 读取 |
+| 配置与地图 | 是，位于卷内 `/opt/ddnet/data/` |
+| DDNet 通用 SQLite 排名库 | 是，`sv_sqlite_file` 默认 `ddnet-server.sqlite`，位于 `/home/ddnet/.local/share/DDNet/`；斗地主不使用它 |
 
-volumes:
-  ddnet-data:
+每次容器启动时，入口脚本会先对比镜像内的只读模板与卷内内容，只补卷中缺失的普通文件：
+
+- 卷里已有的文件一律不覆盖，哪怕它与当前镜像版本内容不同，因此你改过的 `autoexec_server.cfg`、地图和 `myServerconfig.cfg` 不会被升级抹掉；
+- 手动删掉的文件会在下次启动时补回，新版本新增的地图或配置文件也会进入旧卷；
+- 空目录 `mapres/` 会保留：DDNet 只靠它识别数据目录，服务端不读取其中任何图片；
+- 如果模板需要文件的位置在卷里是目录或符号链接、卷不可写或复制失败，容器打印 `entrypoint:` 开头的错误并以非零状态退出，不会带着残缺数据启动；
+- 入口需要以 root 补卷，补完后用 `setpriv` 降为 `ddnet`（uid 10001）再启动服务端；已存在文件的属主和权限不改，新建文件和目录归 `ddnet` 所有。
+
+配置项直接改卷内的 `data/autoexec_server.cfg`。命名卷不在宿主机的普通路径下，用项目镜像把文件取出来改，再放回去；不需要额外镜像，也不需要容器内有编辑器：
+
+```sh
+# 取出到当前目录
+docker run --rm --entrypoint cp \
+  -v ddnet-server-data:/data -v "$PWD":/host \
+  ghcr.io/landminehq/ddnet-doudizhu:latest /data/autoexec_server.cfg /host/autoexec_server.cfg
+
+# 用宿主机上的编辑器修改 ./autoexec_server.cfg，然后写回卷
+docker run --rm --entrypoint cp \
+  -v ddnet-server-data:/data -v "$PWD":/host \
+  ghcr.io/landminehq/ddnet-doudizhu:latest /host/autoexec_server.cfg /data/autoexec_server.cfg
 ```
 
-镜像内的 `data/` 是精简后的服务端只读数据：`maps/`、`maps7/`、几个服务端配置文件，以及一个空的 `mapres/` 目录。它不含牌面 PNG、字体、音频等客户端资源。不要把空的宿主目录挂载到 `data/`，否则服务端会在缺少地图的情况下启动。
+改完后 `docker compose restart ddnet-doudizhu` 生效。只想加少量部署覆盖时，也可以在卷里建 `data/myServerconfig.cfg`：`autoexec_server.cfg` 最后一行会 `exec` 它，后读到的值覆盖前面的默认值。
+
+`docker compose down` 保留卷，只有 `docker compose down -v` 才会删除 `ddnet-server-data`；删除卷等于删除配置和地图，下次启动会从镜像模板重新生成一份默认内容。旧模板里的 bind mount（把宿主机目录挂到 `/opt/ddnet/data`）仍然可用，同样只补缺失文件；从更早的、没有挂载卷的容器升级时不会自动搬迁旧容器内部的文件，需要重新在卷内配置。
 
 镜像不在内部编译代码：CI 先构建并验证 Linux 二进制包，再用该产物制作镜像，因此镜像与 Release 中的 `doudizhu-linux-x64.tar.xz` 是同一份代码。
 

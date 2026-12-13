@@ -27,6 +27,7 @@ python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_pack
 - `test_package_assets` 用临时目录构造 79 个最小合法 PNG，验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径。
 - `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 normal-only 镜像：normal 与 UHD 两种路径、community 条目被跳过且不产生 `skins/community/` 目录、community 图片从未被请求、只有 community 的目录被拒收、重跑零下载、上游图片替换、本地副本丢失后恢复、`ddz1_*` 与手写文件不被删除、目录删减、下载失败保留上一版镜像、坏 PNG 与截断 PNG 拒收、路径穿越与命名空间冲突、大小写冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与 community 记录泄漏的检出。没有任何测试访问外网。
 - `test_check_server_package` 在临时目录合成最小 ZIP 与 tar.xz，验证服务端包校验器：合法包通过，缺地图、缺 `data/mapres/` 标记、`mapres` 内出现图片、混入皮肤/字体/音频/根级精灵、混入客户端可执行文件、多个顶层目录、缺词表、缺 `maps7`、路径穿越、空归档与未知扩展名都失败。
+- `test_container_entrypoint` 用临时目录直接运行 `tools/doudizhu/container-entrypoint.sh`，验证容器入口：首次启动补齐模板、已有文件不被覆盖、删除后重启补回、新版本新增文件进入旧卷、卷内额外文件保留、空 `mapres` 重建、嵌套目录逐级创建、同名目录/符号链接/文件占目录/不可写目录均非零退出且不启动服务端、参数透传。Windows 开发机用 Git 自带的 `sh.exe` 运行，不可写目录用例在 Windows 上跳过。
 
 这些测试验证的是检查器与打包器，不是游戏本身。它们不能替代真实对局。
 
@@ -55,6 +56,23 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 `ci.yml` 在 `Package the server` 之后、上传 artifact 与构建镜像之前运行这个检查，所以泄露客户端资源的包不会进入 Release，也不会成为镜像的基础。它同样检查唯一顶层目录、重复成员与路径穿越。
 
 本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，仍是 391,022 字节、80 个成员（1 张地图 + 79 张材质）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
+
+### 容器数据卷
+
+镜像用命名卷保存 `/opt/ddnet/data`，入口脚本每次启动前只补卷中缺失的普通文件。`ci.yml` 的 `Build the container image` 任务用真实命名卷验证以下性质，不靠读 Dockerfile 推断：
+
+- 首次启动后卷内有 `autoexec_server.cfg`、`maps/doudizhu.map`、`wordlist.txt`，`mapres/` 存在且为空；
+- 入口新建的目录和文件属主为 `ddnet`（uid 10001），服务端进程的 effective uid 也是 10001，而不是入口用过的 root；
+- 修改卷内 `autoexec_server.cfg` 并删除地图和词表后重启：日志出现 `entrypoint: restored maps/doudizhu.map` 与 `entrypoint: restored wordlist.txt`，被删文件恢复、改动保留、文件属主不变；
+- 把 `wordlist.txt` 位置建成目录后启动：容器非零退出，日志含 `entrypoint:` 与 `not a regular file`。
+
+本地复跑入口逻辑（无需 Docker，但需要 POSIX `sh`）：
+
+```sh
+python -m unittest tools.doudizhu.test_container_entrypoint
+```
+
+真实容器验证只能在 Linux 上做，本地开发机没有 Docker，因此 `setpriv` 降权与卷属主这两项**只在 CI 上验过**，请勿当成已本地验证。
 
 ### 地图可复现
 
@@ -130,6 +148,7 @@ cmake --build build --target game-server testrunner doudizhu_assets -j 8
 
 # 2. Python 检查器与打包器
 python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package
+python -m unittest tools.doudizhu.test_container_entrypoint
 
 # 3. 产物一致性
 python tools/doudizhu/check_build_outputs.py \

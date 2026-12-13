@@ -1,0 +1,209 @@
+"""Tests for `container-entrypoint.sh`.
+
+The entrypoint is the only part of the volume handling that runs inside the
+container, so it is exercised as a real shell script instead of being mirrored in
+Python. The tests copy the script next to a stub `DDNet-Server`, point it at a
+temporary template and data directory, and assert what it did to that directory.
+
+A POSIX `sh` is required. On a machine without one (a Windows checkout, for
+example) the tests are skipped instead of silently passing: the CI Linux job
+still runs them, and a local run reports the skip.
+"""
+
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parent / "container-entrypoint.sh"
+
+# The stub stands in for the server binary; the entrypoint only `exec`s it.
+SERVER_STUB = """#!/bin/sh
+printf 'server: %s\\n' "$*"
+"""
+
+
+def find_shell() -> str | None:
+    """Return a POSIX shell that can run the script, or None."""
+    for candidate in ("/bin/sh", "sh", r"C:\Program Files\Git\bin\sh.exe"):
+        path = shutil.which(candidate) if not candidate.startswith("C:") else candidate
+        if path and pathlib.Path(path).exists():
+            probe = subprocess.run(
+                [path, "-c", "echo ok"], capture_output=True, text=True, check=False
+            )
+            if probe.returncode == 0 and probe.stdout.strip() == "ok":
+                return path
+    return None
+
+
+class EntrypointTest(unittest.TestCase):
+    shell: str | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.shell = find_shell()
+
+    def setUp(self) -> None:
+        if self.shell is None:
+            self.skipTest("no POSIX sh available")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name)
+        self.template = self.root / "template"
+        self.data = self.root / "data"
+        self.run_dir = self.root / "run"
+        self.run_dir.mkdir()
+        (self.template / "maps").mkdir(parents=True)
+        (self.template / "maps7").mkdir()
+        (self.template / "mapres").mkdir()
+        self.write(self.template / "autoexec_server.cfg", b"sv_name Template\n")
+        self.write(self.template / "wordlist.txt", b"word\n" * 1100)
+        self.write(self.template / "censorlist.txt", b"")
+        self.write(self.template / "announcement.txt", b"")
+        self.write(self.template / "maps" / "doudizhu.map", b"map data")
+        self.write(self.template / "maps7" / "readme.txt", b"seven")
+        shutil.copy(SCRIPT, self.run_dir / "entrypoint.sh")
+        stub = self.run_dir / "DDNet-Server"
+        self.write(stub, SERVER_STUB.encode())
+        stub.chmod(0o755)
+
+    @staticmethod
+    def write(path: pathlib.Path, payload: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    def run_entrypoint(self, *args: str) -> subprocess.CompletedProcess[str]:
+        environment = dict(os.environ)
+        environment["DOUDIZHU_TEMPLATE_DIR"] = str(self.template)
+        environment["DOUDIZHU_DATA_DIR"] = str(self.data)
+        return subprocess.run(
+            [self.shell, "entrypoint.sh", *args],
+            cwd=self.run_dir,
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+
+    def data_file(self, name: str) -> bytes:
+        return (self.data / name).read_bytes()
+
+    def test_first_start_restores_every_template_entry(self) -> None:
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in (
+            "autoexec_server.cfg",
+            "wordlist.txt",
+            "censorlist.txt",
+            "announcement.txt",
+            "maps/doudizhu.map",
+            "maps7/readme.txt",
+        ):
+            self.assertEqual(
+                (self.data / name).read_bytes(),
+                (self.template / name).read_bytes(),
+                name,
+            )
+        self.assertTrue((self.data / "mapres").is_dir())
+        self.assertEqual(list((self.data / "mapres").iterdir()), [])
+
+    def test_existing_files_are_never_overwritten(self) -> None:
+        self.write(self.data / "autoexec_server.cfg", b"sv_name Mine\n")
+        self.write(self.data / "maps" / "doudizhu.map", b"my map")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("autoexec_server.cfg"), b"sv_name Mine\n")
+        self.assertEqual(self.data_file("maps/doudizhu.map"), b"my map")
+        # A file that was missing is still restored.
+        self.assertEqual(
+            self.data_file("wordlist.txt"), (self.template / "wordlist.txt").read_bytes()
+        )
+
+    def test_deleted_file_is_restored_on_restart(self) -> None:
+        self.assertEqual(self.run_entrypoint().returncode, 0)
+        (self.data / "maps" / "doudizhu.map").unlink()
+        (self.data / "wordlist.txt").unlink()
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.data_file("maps/doudizhu.map"), (self.template / "maps" / "doudizhu.map").read_bytes()
+        )
+        self.assertEqual(
+            self.data_file("wordlist.txt"), (self.template / "wordlist.txt").read_bytes()
+        )
+
+    def test_new_template_entry_reaches_an_existing_data_dir(self) -> None:
+        self.write(self.data / "autoexec_server.cfg", b"sv_name Mine\n")
+        self.write(self.template / "maps" / "extra.map", b"extra")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("maps/extra.map"), b"extra")
+        self.assertEqual(self.data_file("autoexec_server.cfg"), b"sv_name Mine\n")
+
+    def test_files_that_only_exist_in_the_data_dir_are_kept(self) -> None:
+        self.write(self.data / "maps" / "custom.map", b"custom")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("maps/custom.map"), b"custom")
+
+    def test_empty_mapres_marker_is_created_again(self) -> None:
+        self.assertEqual(self.run_entrypoint().returncode, 0)
+        (self.data / "mapres").rmdir()
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.data / "mapres").is_dir())
+
+    def test_directory_where_a_template_file_belongs_stops_the_start(self) -> None:
+        (self.data / "wordlist.txt").mkdir(parents=True)
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a regular file", result.stderr)
+        self.assertNotIn("server:", result.stdout)
+
+    def test_symlink_where_a_template_file_belongs_stops_the_start(self) -> None:
+        (self.data / "maps").mkdir(parents=True)
+        (self.data / "maps" / "doudizhu.map").symlink_to(self.root / "elsewhere")
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a regular file", result.stderr)
+
+    def test_file_where_a_template_directory_belongs_stops_the_start(self) -> None:
+        self.data.mkdir()
+        self.write(self.data / "maps", b"not a directory")
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a directory", result.stderr)
+
+    def test_missing_template_stops_the_start(self) -> None:
+        shutil.rmtree(self.template)
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("template is missing", result.stderr)
+
+    def test_nested_template_directories_are_created_parent_first(self) -> None:
+        self.write(self.template / "maps" / "auto" / "deep.map", b"deep")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("maps/auto/deep.map"), b"deep")
+        self.assertTrue((self.data / "maps" / "auto").is_dir())
+
+    def test_unreadable_data_directory_stops_the_start(self) -> None:
+        self.data.mkdir()
+        if os.name == "nt":
+            self.skipTest("POSIX permissions are not enforced the same way on Windows")
+        self.data.chmod(0o555)
+        self.addCleanup(self.data.chmod, 0o755)
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("server:", result.stdout)
+
+    def test_arguments_reach_the_server(self) -> None:
+        result = self.run_entrypoint("-f", "custom.cfg")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("server: -f custom.cfg", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

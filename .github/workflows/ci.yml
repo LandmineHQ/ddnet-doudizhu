@@ -142,6 +142,14 @@ jobs:
           set -euo pipefail
           python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package
 
+      # The entrypoint runs as POSIX shell inside the container. Running its
+      # tests on Linux keeps them on the platform that actually executes it,
+      # instead of depending on a shell that a Windows runner only has by
+      # accident.
+      - name: Run the container entrypoint tests
+        if: matrix.name == 'linux-x64'
+        run: python -m unittest tools.doudizhu.test_container_entrypoint
+
       - name: Verify the generated map and the asset archive
         run: >
           python tools/doudizhu/check_build_outputs.py
@@ -305,7 +313,7 @@ jobs:
         run: |
           set -euo pipefail
           cp Dockerfile.doudizhu image-context/Dockerfile
-          cp Dockerfile.doudizhu.server.cfg image-context/doudizhu-server.cfg
+          cp tools/doudizhu/container-entrypoint.sh image-context/container-entrypoint.sh
           # The package directory in the archive carries the version, so it is
           # read from the archive instead of being repeated in the image.
           # `python3` is preinstalled on the runner. Reading the listing through
@@ -348,17 +356,41 @@ jobs:
             DDNET_PACKAGE_DIR=${{ env.DDNET_PACKAGE_DIR }}
           tags: doudizhu-server:ci
 
-      # The image is started the way a deployment starts it, with the config the
-      # image carries. The join messages and the startup banner are the two
-      # strings that prove the packaged server really is this build. The
-      # container is left behind so its log is available when it fails, and the
-      # exit code is only checked after the log has been read.
+      # The image is a template plus a link rather than the package's own data
+      # directory, so the layout is checked before any container runs. A volume
+      # mounted over the package path would silently hide the data the
+      # entrypoint copies from.
+      - name: Check the image layout
+        shell: bash
+        env:
+          DDNET_PACKAGE_DIR: ${{ env.DDNET_PACKAGE_DIR }}
+        run: |
+          set -euo pipefail
+          docker run --rm -e DDNET_PACKAGE_DIR="${DDNET_PACKAGE_DIR}" --entrypoint /bin/sh doudizhu-server:ci -c '
+            test -x /opt/ddnet/container-entrypoint.sh &&
+            test -d /opt/ddnet/server-data-template/mapres &&
+            test -f /opt/ddnet/server-data-template/maps/doudizhu.map &&
+            test -f /opt/ddnet/server-data-template/wordlist.txt &&
+            test -L "/opt/ddnet/${DDNET_PACKAGE_DIR}/data" &&
+            test "$(readlink "/opt/ddnet/${DDNET_PACKAGE_DIR}/data")" = /opt/ddnet/data &&
+            test "$(id -u)" = 0'
+
+      # The image is started the way a deployment starts it, with a named
+      # volume on the data directory, so the test covers the entrypoint as well
+      # as the server. Three properties matter and none of them is visible from
+      # the image alone: an empty volume is filled, a file deleted from the
+      # volume is restored on the next start, and a file the operator changed is
+      # never overwritten. The container is left behind so its log is available
+      # when it fails, and the exit code is only checked after the log has been
+      # read.
       - name: Smoke test the image
         id: smoke
         shell: bash
         run: |
           set -uo pipefail
-          docker run -d --name doudizhu-smoke doudizhu-server:ci
+          VOLUME=doudizhu-smoke-data
+          docker volume rm "${VOLUME}" >/dev/null 2>&1 || true
+          docker run -d --name doudizhu-smoke -v "${VOLUME}:/opt/ddnet/data" doudizhu-server:ci
           for _ in $(seq 1 30); do
             STATE=$(docker inspect -f '{{.State.Status}}' doudizhu-smoke 2>/dev/null || echo missing)
             if [[ "${STATE}" == "exited" || "${STATE}" == "missing" ]]; then
@@ -372,6 +404,87 @@ jobs:
           docker logs doudizhu-smoke > smoke.log 2>&1 || true
           cat smoke.log
           docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' doudizhu-smoke || true
+
+          # The entrypoint has to fill the empty volume on the first start.
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
+            'test -f /data/autoexec_server.cfg && test -f /data/maps/doudizhu.map && test -f /data/wordlist.txt && test -d /data/mapres && test -z "$(ls -A /data/mapres)"'
+          # Every entry the entrypoint creates belongs to the account the server
+          # runs as, not to root.
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c '
+            test "$(stat -c %u /data)" = 10001 &&
+            test "$(stat -c %u /data/autoexec_server.cfg)" = 10001 &&
+            test "$(stat -c %u /data/maps)" = 10001'
+          # The server process must not keep the root the entrypoint needed. The
+          # entrypoint itself starts as root, so `docker exec id -u` is not a
+          # valid check; read the effective uid of the running server instead.
+          SERVER_UID=$(docker exec doudizhu-smoke sh -c '
+            for status in /proc/[0-9]*/status; do
+              [ "$(sed -n "s/^Name:[[:space:]]*//p" "${status}")" = DDNet-Server ] || continue
+              sed -n "s/^Uid:[[:space:]]*\([0-9]*\).*/\1/p" "${status}"
+            done' | sort -u)
+          test "${SERVER_UID}" = 10001
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
+            'stat -c "%u:%g" /data/autoexec_server.cfg' > autoexec-owner.txt
+
+      - name: Check the volume keeps the operator's changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          VOLUME=doudizhu-smoke-data
+          # Simulate an operator: change the configuration and delete a file the
+          # server needs. A restart has to keep the change and restore the file.
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
+            'printf "# operator edit\n" >> /data/autoexec_server.cfg && rm /data/maps/doudizhu.map && rm /data/wordlist.txt'
+          docker rm -f doudizhu-smoke >/dev/null 2>&1 || true
+          docker run -d --name doudizhu-smoke -v "${VOLUME}:/opt/ddnet/data" doudizhu-server:ci
+          for _ in $(seq 1 30); do
+            STATE=$(docker inspect -f '{{.State.Status}}' doudizhu-smoke 2>/dev/null || echo missing)
+            if [[ "${STATE}" == "exited" || "${STATE}" == "missing" ]]; then
+              break
+            fi
+            if docker logs doudizhu-smoke 2>&1 | grep -q 'Dou Dizhu mod'; then
+              break
+            fi
+            sleep 1
+          done
+          docker logs doudizhu-smoke > smoke.log 2>&1 || true
+          cat smoke.log
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' doudizhu-smoke || true
+          grep -q 'entrypoint: restored maps/doudizhu.map' smoke.log
+          grep -q 'entrypoint: restored wordlist.txt' smoke.log
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
+            'grep -q "# operator edit" /data/autoexec_server.cfg && test -f /data/maps/doudizhu.map && test -f /data/wordlist.txt'
+          # The restored files belong to the server account, and the file the
+          # operator changed keeps the owner it had before the restart.
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c '
+            test "$(stat -c %u /data/maps/doudizhu.map)" = 10001 &&
+            test "$(stat -c %u /data/wordlist.txt)" = 10001'
+          test "$(docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c 'stat -c "%u:%g" /data/autoexec_server.cfg')" = "$(cat autoexec-owner.txt)"
+          test "$(docker exec doudizhu-smoke id -u)" = 10001
+
+      # A path the template needs as a file but the volume holds as a directory
+      # must stop the start, not be papered over.
+      - name: Check an unusable volume path stops the start
+        shell: bash
+        run: |
+          set -euo pipefail
+          VOLUME=doudizhu-smoke-broken
+          docker volume rm "${VOLUME}" >/dev/null 2>&1 || true
+          docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
+            'mkdir -p /data/wordlist.txt'
+          set +e
+          docker run --name doudizhu-smoke-broken -v "${VOLUME}:/opt/ddnet/data" doudizhu-server:ci
+          STATUS=$?
+          set -e
+          docker logs doudizhu-smoke-broken > broken.log 2>&1 || true
+          cat broken.log
+          docker rm -f doudizhu-smoke-broken >/dev/null 2>&1 || true
+          docker volume rm "${VOLUME}" >/dev/null 2>&1 || true
+          if [[ "${STATUS}" == "0" ]]; then
+            echo '::error::the entrypoint started the server with a directory where a file belongs' >&2
+            exit 1
+          fi
+          grep -q 'not a regular file' broken.log
 
       - name: Check the smoke test log
         shell: bash
