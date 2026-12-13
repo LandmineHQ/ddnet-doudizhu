@@ -3864,8 +3864,27 @@ list(APPEND CPACK_TARGETS ${TARGET_TOOLS})
 if(STEAMAPI_KIND STREQUAL SHARED)
   list(APPEND CPACK_TARGETS ${TARGET_STEAMAPI})
 endif()
+# A build that has a server but no client ships only what the server reads: the
+# map directories and the four files directly under `data`. It must still carry
+# a `data/mapres` directory, because `FindDataDirectory` recognizes a data
+# directory by the presence of that path and never reads anything inside it, so
+# the directory is created empty instead of copying its 54 client images. Builds
+# with a client, and the general DDNet release, keep the complete `data` tree.
+set(CPACK_DATA_DIRS)
+set(CPACK_DATA_FILES)
+if(NOT TARGET_OS STREQUAL "emscripten" AND TARGET game-server AND NOT TARGET game-client)
+  set(CPACK_DATA_DIRS data/maps data/maps7)
+  set(CPACK_DATA_FILES
+    data/announcement.txt
+    data/autoexec_server.cfg
+    data/censorlist.txt
+    data/wordlist.txt
+  )
+endif()
 if(TARGET_OS STREQUAL "emscripten")
   set(CPACK_DIRS)
+elseif(CPACK_DATA_DIRS)
+  set(CPACK_DIRS ${CPACK_DATA_DIRS})
 else()
   set(CPACK_DIRS data)
 endif()
@@ -3890,7 +3909,18 @@ endif()
 
 if(NOT DEV)
   include(GNUInstallDirs)
-  install(DIRECTORY data DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/ddnet COMPONENT data)
+  if(CPACK_DATA_DIRS)
+    # Server-only installation: the same data set as the portable package, so
+    # `cmake --install` cannot add client resources the package leaves out.
+    foreach(dir ${CPACK_DATA_DIRS})
+      get_filename_component(parent_path ${dir} DIRECTORY)
+      install(DIRECTORY ${dir} DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/ddnet/${parent_path} COMPONENT data)
+    endforeach()
+    install(DIRECTORY DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/ddnet/data/mapres COMPONENT data)
+    install(FILES ${CPACK_DATA_FILES} DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/ddnet/data COMPONENT data)
+  else()
+    install(DIRECTORY data DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/ddnet COMPONENT data)
+  endif()
   # The map above is the copy that was made at configure time, which is the old
   # checked-in file. `doudizhu_map` regenerates it in the build tree on every
   # build, so install that one afterwards: the later rule wins, and a source tree
@@ -3932,7 +3962,24 @@ if(DEV)
   # Don't generate CPack targets.
 else()
   install(TARGETS ${CPACK_TARGETS} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
-  install(DIRECTORY ${CPACK_DIRS} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
+  if(CPACK_DATA_DIRS)
+    # `install(DIRECTORY data/maps ...)` would append only the last component, so
+    # each directory is installed below its own parent to keep `data/maps` and
+    # `data/maps7` at the paths the server looks them up under.
+    foreach(dir ${CPACK_DATA_DIRS})
+      get_filename_component(parent_path ${dir} DIRECTORY)
+      install(DIRECTORY ${dir} DESTINATION ${CPACK_PACKAGE_FILE_NAME}/${parent_path} COMPONENT portable EXCLUDE_FROM_ALL)
+    endforeach()
+    install(DIRECTORY DESTINATION ${CPACK_PACKAGE_FILE_NAME}/data/mapres COMPONENT portable EXCLUDE_FROM_ALL)
+    install(FILES ${CPACK_DATA_FILES} DESTINATION ${CPACK_PACKAGE_FILE_NAME}/data COMPONENT portable EXCLUDE_FROM_ALL)
+    # `${COPY_DIRS}` (the SDL2 framework on macOS) is appended to `CPACK_DIRS`
+    # above, so the full-data branch installs it together with `data`.
+    if(COPY_DIRS)
+      install(DIRECTORY ${COPY_DIRS} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
+    endif()
+  else()
+    install(DIRECTORY ${CPACK_DIRS} DESTINATION ${CPACK_PACKAGE_FILE_NAME} COMPONENT portable EXCLUDE_FROM_ALL)
+  endif()
   # Same override as the regular installation: the generated map is the one the
   # package must carry, and `doudizhu_map` is what produced it.
   if(SERVER AND DEFINED DOUDIZHU_MAP)
@@ -4136,6 +4183,16 @@ foreach(ext zip tar.gz tar.xz)
   foreach(dir ${CPACK_DIRS})
     list(APPEND COPY_DIR_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy_directory ${PROJECT_SOURCE_DIR}/${dir} ${TMPDIR}/${dir})
   endforeach()
+  if(CPACK_DATA_DIRS)
+    # The server-only package keeps the same data layout as the install rules:
+    # the files the server opens directly, plus an empty `data/mapres` directory
+    # that only marks this as the data directory for `FindDataDirectory`.
+    list(APPEND COPY_DIR_COMMANDS COMMAND ${CMAKE_COMMAND} -E make_directory ${TMPDIR}/data)
+    list(APPEND COPY_DIR_COMMANDS COMMAND ${CMAKE_COMMAND} -E make_directory ${TMPDIR}/data/mapres)
+    foreach(file ${CPACK_DATA_FILES})
+      list(APPEND COPY_DIR_COMMANDS COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/${file} ${TMPDIR}/data/)
+    endforeach()
+  endif()
   # `data` is copied from the source tree, where the map is only a checked-in
   # copy. Copying the generated map afterwards makes the archive carry what the
   # generator produced in this build, exactly like the install rules above.
@@ -4192,6 +4249,8 @@ unset(CPACK_SOURCE_FILES)
 unset(CPACK_SOURCE_FILES_INVERTED)
 unset(CPACK_TARGETS)
 unset(CPACK_DIRS)
+unset(CPACK_DATA_DIRS)
+unset(CPACK_DATA_FILES)
 unset(CPACK_FILES)
 unset(CPACK_GEN_FILES)
 

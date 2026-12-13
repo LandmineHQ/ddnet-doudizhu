@@ -10,7 +10,7 @@ CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与
 
 ## 一、使用容器镜像
 
-镜像里已经有服务端、牌面材质和程序化生成的地图，宿主机不需要任何构建依赖。
+镜像里已经有服务端、服务端地图与配置，宿主机不需要任何构建依赖。牌面纹理不在镜像内，客户端按服务端下发的地址从文档站下载。
 
 推荐用 Docker Compose 部署：把下面的内容保存为 `compose.yaml`，之后用 `docker compose` 管理启动、日志与停止。
 
@@ -54,7 +54,7 @@ volumes:
   ddnet-data:
 ```
 
-镜像内的 `data/` 是只读的产品数据，不要把空的宿主目录挂载到 `data/`，否则服务端会在缺少地图和材质的情况下启动。
+镜像内的 `data/` 是精简后的服务端只读数据：`maps/`、`maps7/`、几个服务端配置文件，以及一个空的 `mapres/` 目录。它不含牌面 PNG、字体、音频等客户端资源。不要把空的宿主目录挂载到 `data/`，否则服务端会在缺少地图的情况下启动。
 
 镜像不在内部编译代码：CI 先构建并验证 Linux 二进制包，再用该产物制作镜像，因此镜像与 Release 中的 `doudizhu-linux-x64.tar.xz` 是同一份代码。
 
@@ -69,7 +69,9 @@ DDNet-Server.exe -f data/autoexec_server.cfg        # Windows 11 x64
 
 `autoexec_server.cfg` 位于包内的 `data/` 目录，不在包根目录；服务端按工作目录解析相对路径，所以在包根目录执行上面的命令。
 
-`autoexec_server.cfg` 会加载服务端的默认配置，其中已经包含斗地主房间和材质地址的默认值。地图与材质也都在 `data/` 下，服务端按工作目录解析这些相对路径。
+`autoexec_server.cfg` 会加载服务端的默认配置，其中已经包含斗地主房间和纹理地址的默认值。地图在包内的 `data/maps/` 与 `data/maps7/` 下，服务端按工作目录解析这些相对路径。
+
+服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。79 张牌面纹理属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
 
 Windows 包自带运行期 DLL（libcurl、libpng、sqlite3、zlib、libwinpthread 等），不需要额外安装。
 

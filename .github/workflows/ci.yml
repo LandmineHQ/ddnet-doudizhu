@@ -140,7 +140,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins
+          python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package
 
       - name: Verify the generated map and the asset archive
         run: >
@@ -165,6 +165,12 @@ jobs:
           cp "${PKG}" "dist/${{ matrix.package-name }}"
           cp build/data/doudizhu-assets.zip dist/doudizhu-assets.zip
           ls -l dist
+
+      # The package is built from the same source tree that holds the client
+      # resources, so this fails the job before anything is uploaded or used to
+      # build the container image if client data leaked into it.
+      - name: Check the server package is server-only
+        run: python tools/doudizhu/check_server_package.py dist/${{ matrix.package-name }}
 
       - name: Upload the server package
         uses: actions/upload-artifact@v5
