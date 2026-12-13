@@ -344,25 +344,55 @@ jobs:
 
       # The image is started the way a deployment starts it, with the config the
       # image carries. The join messages and the startup banner are the two
-      # strings that prove the packaged server really is this build.
+      # strings that prove the packaged server really is this build. The
+      # container is left behind so its log is available when it fails, and the
+      # exit code is only checked after the log has been read.
       - name: Smoke test the image
+        id: smoke
         shell: bash
         run: |
-          set -euo pipefail
-          docker run --rm -d --name doudizhu-smoke doudizhu-server:ci
-          trap 'docker stop doudizhu-smoke >/dev/null 2>&1 || true' EXIT
-          for _ in $(seq 1 20); do
+          set -uo pipefail
+          docker run -d --name doudizhu-smoke doudizhu-server:ci
+          for _ in $(seq 1 30); do
+            STATE=$(docker inspect -f '{{.State.Status}}' doudizhu-smoke 2>/dev/null || echo missing)
+            if [[ "${STATE}" == "exited" || "${STATE}" == "missing" ]]; then
+              break
+            fi
             if docker logs doudizhu-smoke 2>&1 | grep -q 'Dou Dizhu mod'; then
               break
             fi
             sleep 1
           done
-          docker logs doudizhu-smoke 2>&1 | tee smoke.log
+          docker logs doudizhu-smoke > smoke.log 2>&1 || true
+          cat smoke.log
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' doudizhu-smoke || true
+
+      - name: Check the smoke test log
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat smoke.log
+          # A server that exited on its own means the image cannot run at all;
+          # report that instead of only complaining about a missing log line.
+          STATE=$(docker inspect -f '{{.State.Status}}' doudizhu-smoke || echo missing)
+          EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' doudizhu-smoke || echo 1)
+          if [[ "${STATE}" == "exited" && "${EXIT_CODE}" != "0" ]]; then
+            echo "::error::the container exited with ${EXIT_CODE} before the server started" >&2
+            docker inspect doudizhu-smoke | jq '.[0].State' || true
+            exit 1
+          fi
           grep -q 'Dou Dizhu mod v' smoke.log
           grep -q 'server: version 20.3' smoke.log
           grep -q 'Found .* maps for maplist' smoke.log
-          docker stop doudizhu-smoke >/dev/null
-          trap - EXIT
+
+      - name: Upload the smoke test log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: doudizhu-image-smoke-log
+          path: smoke.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Package the image archive
         shell: bash
