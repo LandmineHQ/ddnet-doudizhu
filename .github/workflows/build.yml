@@ -14,10 +14,18 @@ name: Dou Dizhu CI & Release
 #     GitHub Pages, which is the skin host the server config points at.
 #
 # The upstream project's client matrix (macOS, MinGW, Android, Emscripten, iOS)
-# is deliberately gone: this fork does not ship a client. The corresponding
-# workflows still exist for manual runs.
+# and the workflows that built the client libraries for it are deliberately
+# gone: this fork does not ship a client. Two independent jobs used to be
+# triggered for every change because the same commit was pushed to both `main`
+# and a `doudizhu-master` mirror branch; the mirror branch is removed and the
+# trigger below is restricted to the default branch, so a push produces exactly
+# one run.
 on:
   push:
+    branches: [main]
+    # A filter on branches alone would stop tag pushes from starting a run, so
+    # the release tags are listed explicitly.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -166,7 +174,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # The archive is platform independent, so only the Linux job uploads it.
+      # Both matrix jobs used to upload an artifact called `doudizhu-assets`,
+      # which produced two same-named artifacts whose contents differed in size
+      # and made the merged download in the release job ambiguous.
       - name: Upload the skin and map archive
+        if: matrix.name == 'linux-x64'
         uses: actions/upload-artifact@v5
         with:
           name: doudizhu-assets
@@ -332,8 +345,10 @@ jobs:
           cp Dockerfile.doudizhu image-context/Dockerfile
           cp Dockerfile.doudizhu.server.cfg image-context/doudizhu-server.cfg
           # The package directory in the archive carries the version, so it is
-          # read from the archive instead of being repeated in the image.
-          PACKAGE_DIR=$(tar -tJf image-context/doudizhu-linux-x64.tar.xz --occurrence=1 \
+          # read from the archive instead of being repeated in the image. Only
+          # the first entry is needed; GNU tar rejects `--occurrence` without a
+          # file list, so the archive is simply listed and truncated with head.
+          PACKAGE_DIR=$(tar -tJf image-context/doudizhu-linux-x64.tar.xz \
             | head -n 1 | cut -d/ -f1)
           if [ -z "${PACKAGE_DIR}" ]; then
             echo "::error::cannot read the top level directory of the Linux package"
