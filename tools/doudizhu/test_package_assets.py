@@ -163,22 +163,46 @@ class PackageAssetsTest(unittest.TestCase):
         result = self.package(pages_public_dir=public)
         skins = public / "skins"
         self.assertEqual(len(list(skins.glob("ddz1_*.png"))), len(manifest_names()))
-        self.assertEqual(sorted(path.name for path in skins.iterdir()), sorted(f"{name}.png" for name in manifest_names()))
+        self.assertEqual(sorted(path.name for path in skins.glob("ddz1_*.png")), sorted(f"{name}.png" for name in manifest_names()))
         archive = public / "downloads" / pa.DOWNLOAD_NAME
         self.assertTrue(archive.is_file())
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), result.sha256)
 
+    def test_pages_public_publishes_the_cards_under_the_community_base(self) -> None:
+        """A client with community skins on takes every skin from `community/`."""
+        public = self.root / "public"
+        self.package(pages_public_dir=public)
+        root = public / "skins"
+        community = root / "community"
+        expected = {f"{name}.png" for name in manifest_names()}
+        self.assertEqual({path.name for path in root.glob("ddz1_*.png")}, expected)
+        self.assertEqual({path.name for path in community.glob("ddz1_*.png")}, expected)
+        for name in expected:
+            self.assertEqual((root / name).read_bytes(), (community / name).read_bytes(), name)
+        with zipfile.ZipFile(public / "downloads" / pa.DOWNLOAD_NAME) as archive:
+            members = archive.namelist()
+        self.assertEqual(len(members), len(expected) + 1)
+        self.assertFalse(any("community" in member for member in members))
+
     def test_pages_public_removes_stale_generated_skin(self) -> None:
         public = self.root / "public"
         skins = public / "skins"
+        community = skins / "community"
         skins.mkdir(parents=True)
+        community.mkdir(parents=True)
         stale = skins / "ddz1_removed.png"
         stale.write_bytes(png_bytes())
+        stale_community = community / "ddz1_removed.png"
+        stale_community.write_bytes(png_bytes())
         unrelated = skins / "keep-me.txt"
         unrelated.write_text("not ours", encoding="utf8")
+        community_official = community / "official-skin.png"
+        community_official.write_bytes(png_bytes())
         self.package(pages_public_dir=public)
         self.assertFalse(stale.exists(), "a skin the manifest no longer lists must not be published")
+        self.assertFalse(stale_community.exists(), "the community copy is cleaned the same way")
         self.assertTrue(unrelated.exists(), "the sync must not delete files outside the game namespace")
+        self.assertTrue(community_official.exists(), "official community skins are not ours to delete")
 
     def test_pages_public_is_idempotent(self) -> None:
         public = self.root / "public"
@@ -189,6 +213,8 @@ class PackageAssetsTest(unittest.TestCase):
             (public / "downloads" / pa.DOWNLOAD_NAME).read_bytes(),
             self.output.read_bytes(),
         )
+        community = public / "skins" / "community"
+        self.assertEqual(len(list(community.glob("ddz1_*.png"))), len(manifest_names()))
 
 
 if __name__ == "__main__":

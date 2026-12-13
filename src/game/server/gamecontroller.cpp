@@ -690,6 +690,18 @@ void IGameController::Snap(int SnappingClient)
 	}
 }
 
+const char *IGameController::MotdForClient(int ClientId) const
+{
+	(void)ClientId;
+	return g_Config.m_SvMotd;
+}
+
+const char *IGameController::WelcomeForClient(int ClientId) const
+{
+	(void)ClientId;
+	return g_Config.m_SvWelcome;
+}
+
 int IGameController::GetAutoTeam(int NotThisId)
 {
 	int Team = TEAM_GAME;

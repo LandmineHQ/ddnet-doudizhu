@@ -72,12 +72,15 @@ void ClearName(CVisualTee &Tee)
 	Tee.m_aName[0] = '\0';
 }
 
-// Short seat identity, ASCII only because it travels in the name field.
-const char *SeatRoleLabel(const CTableSession &Session, int Seat)
+// Short seat identity. Chinese fits the 15 byte name field, so the plate of a
+// Chinese viewer can name the role in their language; the English form stays
+// the international one used by every other viewer.
+const char *SeatRoleLabel(const CTableSession &Session, int Seat, ELanguage Language)
 {
 	if(Seat < 0 || Seat >= Session.SeatCount())
 		return "";
-	return Session.Seat(Seat).m_IsLandlord ? "LANDLORD" : "FARMER";
+	return Text(Language, Session.Seat(Seat).m_IsLandlord ? "LANDLORD" : "FARMER",
+		Session.Seat(Seat).m_IsLandlord ? "地主" : "农民");
 }
 
 void ApplyIdentity(CVisualTee &Tee, const CVisualIdentity &Identity)
@@ -410,9 +413,9 @@ void CLayout::SpectatorOffset(int Index, float *pX, float *pY)
 	// highest points, level with the opponent seats.
 	//
 	// The ellipse is wider than it is tall because the table is, and the arc has
-	// to stay clear of the opponent card backs (|x| <= 295, y in [-252, -154]), of
+	// to stay clear of the opponent card backs (|x| <= 320, y in [-220, -154]), of
 	// the played card row (y = -100, |x| <= 323) and of the identity plates at
-	// |x| = 300. Every real slot satisfies |x| > 320 and sits at least 456 units
+	// |x| = 290. Every real slot satisfies |x| > 378 and sits at least 456 units
 	// from the table centre, so none of those overlaps is possible.
 	//
 	// The sixth slot is the overflow indicator and the seventh is reserved
@@ -465,7 +468,10 @@ void CLayout::SeatToggleOffset(int RelativeSeat, float *pX, float *pY)
 {
 	float SeatX = 0.0f, SeatY = 0.0f;
 	SeatOffset(RelativeSeat, &SeatX, &SeatY);
-	*pX = SeatX;
+	// Inset towards the table centre, so the switch stays inside the aiming
+	// radius after the seats moved out to 180. Relative seat 1 is the right
+	// hand opponent, relative seat 2 the left one.
+	*pX = SeatX + (RelativeSeat == 1 ? -SEAT_TOGGLE_INSET_X : SEAT_TOGGLE_INSET_X);
 	*pY = SeatY + SEAT_TOGGLE_OFFSET_Y;
 }
 
@@ -484,7 +490,7 @@ void CLayout::SeatLabelOffset(int RelativeSeat, float *pX, float *pY)
 	SeatOffset(RelativeSeat, &SeatX, &SeatY);
 	// Out to the side of the seat, at the same height: the plate reads as a side
 	// banner next to the opponent instead of covering its cards or its name.
-	*pX = SeatX + (RelativeSeat == 1 ? 140.0f : -140.0f);
+	*pX = SeatX + (RelativeSeat == 1 ? SEAT_LABEL_OFFSET_X : -SEAT_LABEL_OFFSET_X);
 	*pY = SeatY;
 }
 
@@ -492,19 +498,16 @@ void CLayout::OpponentBackOffset(int RelativeSeat, int Index, int Count, float *
 {
 	// Two rows under the opponent, so a full twenty card hand stays a compact
 	// block instead of a line wider than the visible table.
-	constexpr int ROW_CARDS = 10;
-	constexpr float STEP_X = 30.0f;
-	constexpr float ROW_STEP_Y = 34.0f;
-	const int Row = Index / ROW_CARDS;
-	const int Col = Index % ROW_CARDS;
-	const int InThisRow = std::max(1, std::min(ROW_CARDS, Count - Row * ROW_CARDS));
+	const int Row = Index / OPPONENT_CARDS_PER_ROW;
+	const int Col = Index % OPPONENT_CARDS_PER_ROW;
+	const int InThisRow = std::max(1, std::min(OPPONENT_CARDS_PER_ROW, Count - Row * OPPONENT_CARDS_PER_ROW));
 
 	float SeatX = 0.0f, SeatY = 0.0f;
 	SeatOffset(RelativeSeat, &SeatX, &SeatY);
-	*pX = SeatX + (static_cast<float>(Col) - (static_cast<float>(InThisRow) - 1.0f) * 0.5f) * STEP_X;
+	*pX = SeatX + (static_cast<float>(Col) - (static_cast<float>(InThisRow) - 1.0f) * 0.5f) * OPPONENT_STEP_X;
 	// Kept tight under the seat: the centred play row sits below these rows, so
 	// the two never overlap even for a full hand.
-	*pY = SeatY + 40.0f + static_cast<float>(Row) * ROW_STEP_Y;
+	*pY = SeatY + OPPONENT_FIRST_ROW_Y + static_cast<float>(Row) * OPPONENT_ROW_STEP_Y;
 }
 
 void CLayout::ResourceSkinOffset(int Index, int Count, float *pX, float *pY)
@@ -771,8 +774,12 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 		}
 		else
 		{
-			// Opponent hand: one back per held card. The exact hand size is public
-			// in Dou Dizhu, so this reveals nothing.
+			// Only the viewer's own hand is private to it. Every other hand is a fan
+			// of backs, except the hand of a seat that has publicly revealed: a
+			// reveal makes that whole hand public, so every viewer reads the same
+			// faces. A hand that was not revealed stays backs for everyone, so this
+			// never leaks hidden cards, and the dealing window hides every face.
+			const bool Revealed = !Dealing && SeatState.m_Revealed;
 			const int Backs = std::min(HandSize, MAX_OPPONENT_BACKS);
 			for(int Index = 0; Index < Backs; Index++)
 			{
@@ -794,14 +801,24 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 				CVisualTee Tee;
 				Tee.m_Id = Input.m_aVisualId[CVisualId::OpponentBack(Relative, Index)];
 				Tee.m_Slot = CVisualId::OpponentBack(Relative, Index);
-				Tee.m_Role = EVisualRole::CARD_BACK;
+				Tee.m_Role = Revealed ? EVisualRole::CARD_FACE : EVisualRole::CARD_BACK;
 				Tee.m_Seat = Seat;
 				Tee.m_RelativeSeat = Relative;
 				Tee.m_CardIndex = Index;
 				Tee.m_X = FinalX;
 				Tee.m_Y = FinalY;
 				ClearName(Tee);
-				SetSkin(Tee, "ddz1_back");
+				if(Revealed)
+				{
+					// The same slot, position and ordinal as the back it replaces,
+					// so the client swaps one object for another in place instead
+					// of animating a new card in. The skin identifies the face.
+					FormatSkinName(SeatState.m_Hand[Index], Tee.m_aSkin, sizeof(Tee.m_aSkin));
+				}
+				else
+				{
+					SetSkin(Tee, "ddz1_back");
+				}
 				Tee.m_Score = Index + 1;
 				if(Tee.m_Id >= 0)
 					Projection.m_Tees.push_back(Tee);
@@ -962,7 +979,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			Tee.m_RelativeSeat = Relative;
 			Tee.m_X = OffsetX;
 			Tee.m_Y = OffsetY;
-			SetName(Tee, SeatRoleLabel(Session, Seat));
+			SetName(Tee, SeatRoleLabel(Session, Seat, Input.m_Language));
 			// A fully transparent skin: the tee body must not cover the table, so
 			// the colour is taken from the skin rather than customised.
 			SetSkin(Tee, "ddz1_transparent");
@@ -1044,7 +1061,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 		// Looking slightly towards the table centre reads as pointing at it.
 		Tee.m_TargetX = -0.8f;
 		Tee.m_TargetY = 0.6f;
-		SetName(Tee, "SPACE / CLICK");
+		SetName(Tee, Text(Input.m_Language, "SPACE / CLICK", "空格/点击"));
 		SetSkin(Tee, "default");
 		if(Tee.m_Id >= 0)
 			Projection.m_Tees.push_back(Tee);
@@ -1142,7 +1159,7 @@ void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, in
 			Tee.m_Weapon = -1;
 			Tee.m_Emote = EMOTE_NORMAL;
 			Tee.m_AttackTick = 0;
-			SetName(Tee, "超出5个");
+			SetName(Tee, Text(Input.m_Language, "More than 5", "超出5个"));
 			SetSkin(Tee, "default");
 			Tee.m_Country = -1;
 			Tee.m_UseCustomColor = 0;
@@ -1205,16 +1222,22 @@ CProjection BuildResourceProjection(const CProjectionInput &Input)
 	// the room readable on its own, so a player who has not read the chat yet sees
 	// that the skin address is set through `F1`. The three slots are the button
 	// slots no room entry borrows, so the lines do not add a segment to COUNT.
-	static const char *const s_apResourceHints[CVisualId::RESOURCE_HINTS] = {
+	static const char *const s_apResourceHintsEn[CVisualId::RESOURCE_HINTS] = {
 		"F1: see PM",
+		"Follow PM",
+		"F1: skin URL",
+	};
+	static const char *const s_apResourceHintsZh[CVisualId::RESOURCE_HINTS] = {
+		"按F1看私聊",
 		"按私聊操作",
 		"F1设皮肤URL",
 	};
+	const char *const *pResourceHints = Input.m_Language == ELanguage::ZH ? s_apResourceHintsZh : s_apResourceHintsEn;
 	constexpr float HintStepX = CLayout::RESOURCE_HINT_STEP_X;
 	for(int Index = 0; Index < CVisualId::RESOURCE_HINTS; Index++)
 	{
 		const float X = (static_cast<float>(Index) - 1.0f) * HintStepX;
-		AppendTransparentText(Projection, Input, CVisualId::ResourceHint(Index), s_apResourceHints[Index], X,
+		AppendTransparentText(Projection, Input, CVisualId::ResourceHint(Index), pResourceHints[Index], X,
 			CLayout::RESOURCE_HINT_Y, Index + 1);
 	}
 
@@ -1377,18 +1400,21 @@ CProjection BuildVerificationProjection(const CProjectionInput &Input)
 	// section is a separate tee because a name field holds 15 bytes, which is not
 	// enough for the whole sentence in UTF-8. The status line is the fourth text
 	// object; it sits beside CONFIRM and is the only line that changes.
-	static const char *const s_apPrompt[] = {"请按顺序", "点击以下", "卡牌"};
+	static const char *const s_apPromptEn[] = {"IN ORDER", "CLICK THE", "CARDS"};
+	static const char *const s_apPromptZh[] = {"请按顺序", "点击以下", "卡牌"};
+	const char *const *pPrompt = Input.m_Language == ELanguage::ZH ? s_apPromptZh : s_apPromptEn;
 	constexpr int PromptCount = 3;
 	for(int Index = 0; Index < PromptCount; Index++)
 	{
 		const int Slot = Index == 0 ? CVisualId::VerificationPrompt() : CVisualId::VerificationStatus(Index - 1);
 		const float X = CLayout::VERIFICATION_TEXT_STEP_X * (static_cast<float>(Index) - static_cast<float>(PromptCount - 1) * 0.5f);
-		AppendTransparentText(Projection, Input, Slot, s_apPrompt[Index], X, CLayout::VERIFICATION_PROMPT_Y, Index + 1);
+		AppendTransparentText(Projection, Input, Slot, pPrompt[Index], X, CLayout::VERIFICATION_PROMPT_Y, Index + 1);
 	}
 
 	// The status: the first round tells the viewer what to do, a failed attempt
 	// says why the cards changed. Both fit one name field.
-	const char *pStatus = Challenge.m_Failed ? "验证码错误" : "依次选择";
+	const char *pStatus = Challenge.m_Failed ? Text(Input.m_Language, "Wrong code", "验证码错误") :
+		Text(Input.m_Language, "Pick in order", "依次选择");
 	AppendTransparentText(Projection, Input, CVisualId::VerificationObjective(), pStatus,
 		CLayout::VERIFICATION_STATUS_X, CLayout::VERIFICATION_STATUS_Y, PromptCount + 1);
 
@@ -1548,6 +1574,16 @@ bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float T
 	if(!Input.m_SpectatorView)
 		return false;
 	return length(vec2(TargetX - CLayout::SPECTATOR_LEAVE_X, TargetY - CLayout::SPECTATOR_LEAVE_Y)) <= CLayout::BUTTON_HIT_RADIUS;
+}
+
+const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal)
+{
+	// The fully transparent skin exists for exactly this: it is loaded by every
+	// client that loads the Dou Dizhu set, and it hides the body without touching
+	// a single setting of the player.
+	if(IsOwnSpectator)
+		return "ddz1_transparent";
+	return pOriginal != nullptr && pOriginal[0] != '\0' ? pOriginal : "default";
 }
 
 CVisualIdentity ServerDrivenIdentity(int Seat)

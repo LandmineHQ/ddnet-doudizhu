@@ -3,6 +3,7 @@
 #include <game/gamecore.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/rules.h>
+#include <game/server/doudizhu/version.h>
 #include <game/server/entities/character.h>
 #include <game/server/gamecontext.h>
 #include <game/server/player.h>
@@ -102,6 +103,96 @@ const char *RelativeSeatLabel(int Relative)
 	case 2: return "C";
 	default: return "?";
 	}
+}
+
+// The state names the status line shows to a Chinese reader. The log and every
+// rule facing string keep `SessionStateName`, so a log line is the same whatever
+// language the player reads.
+const char *SessionStateNameZh(doudizhu::ESessionState State)
+{
+	switch(State)
+	{
+	case doudizhu::ESessionState::LOBBY: return "大厅";
+	case doudizhu::ESessionState::DEALING: return "发牌";
+	case doudizhu::ESessionState::BIDDING: return "叫分";
+	case doudizhu::ESessionState::ROBBING: return "抢地主";
+	case doudizhu::ESessionState::REVEAL: return "明牌";
+	case doudizhu::ESessionState::PLAYING: return "出牌";
+	case doudizhu::ESessionState::SETTLING: return "结算";
+	default: return doudizhu::SessionStateName(State);
+	}
+}
+
+// The bilingual strings the repository ships as `sv_motd` and `sv_welcome`.
+// A deployment that still runs them gets the single language variant of the
+// receiver instead; anything a server owner wrote is returned untouched. The
+// comparison is exact, so the strings have to match
+// `src/engine/shared/config_variables.h` byte for byte.
+const char *const DEFAULT_MOTD_BILINGUAL =
+	"Dou Dizhu v0.0.1-beta4 / DDNet 20.3\n"
+	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
+	"牌面皮肤由服务端自动下发，无需手动安装。\n"
+	"Card skins are downloaded automatically by the server.\n"
+	"若牌面显示为默认小人，请按 F1 输入：\n"
+	"If cards show as default tees, press F1 and run:\n"
+	"cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/\n\n"
+	"皮肤与地图包下载 / Skins + map archive:\n"
+	"https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip\n\n"
+	"玩法说明与文档 / How to play and docs:\n"
+	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
+const char *const DEFAULT_WELCOME_BILINGUAL =
+	"Dou Dizhu v0.0.1-beta4 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+
+// One join text of one language. Both the MOTD and the welcome line are built
+// here, so the address list of the two can never drift apart. The buffer is
+// static because the MOTD is handed to the packer as a pointer; the two callers
+// are serialized in the server's snapshot chain, so one buffer is enough.
+const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
+{
+	static char s_aBuffer[900];
+	if(!IsMotd)
+	{
+		str_format(s_aBuffer, sizeof(s_aBuffer),
+			Language == doudizhu::ELanguage::ZH ?
+				"%s — 进服后按私聊提示完成皮肤加载与验证码。输入 /lang zh 或 /lang en 切换界面语言。" :
+				"%s — Follow the private chat to load skins and pass the card captcha. Type /lang zh or /lang en to switch the interface language.",
+			DOUDIZHU_VERSION_LABEL);
+		return s_aBuffer;
+	}
+	// The client concatenates the configured base and the file name directly.
+	// With `cl_download_community_skins 1` it looks up every skin under the
+	// community base, the plain ones included, so both addresses are given.
+	if(Language == doudizhu::ELanguage::ZH)
+	{
+		str_format(s_aBuffer, sizeof(s_aBuffer),
+			"%s\n"
+			"斗地主服务端模组\n\n"
+			"牌面皮肤由服务端自动下发。若牌面显示为默认小人，请按 F1 输入：\n"
+			"cl_skin_download_url %s\n"
+			"cl_skin_community_download_url %scommunity/\n\n"
+			"皮肤与地图包：\n"
+			"%s\n\n"
+			"玩法与文档：\n"
+			"%s\n\n"
+			"界面语言按上报的地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复自动。",
+			DOUDIZHU_VERSION_LABEL, DOUDIZHU_SKIN_URL, DOUDIZHU_SKIN_URL, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
+	}
+	else
+	{
+		str_format(s_aBuffer, sizeof(s_aBuffer),
+			"%s\n"
+			"Server-side Dou Dizhu mode\n\n"
+			"Card skins are downloaded automatically. If cards show as default tees, press F1 and run:\n"
+			"cl_skin_download_url %s\n"
+			"cl_skin_community_download_url %scommunity/\n\n"
+			"Skins + map archive:\n"
+			"%s\n\n"
+			"How to play and docs:\n"
+			"%s\n\n"
+			"Language follows your reported region. Type /lang zh or /lang en to override it, /lang auto to follow the region again.",
+			DOUDIZHU_VERSION_LABEL, DOUDIZHU_SKIN_URL, DOUDIZHU_SKIN_URL, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
+	}
+	return s_aBuffer;
 }
 } // namespace
 
@@ -1303,7 +1394,8 @@ void CGameControllerDouDizhu::Tick()
 		{
 			if(m_ResourceRoom.Tick(Client, Server()->Tick()))
 			{
-				GameServer()->SendChatTarget(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.");
+			SayLang(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.",
+				"斗地主：资源已就绪，点 VERIFY 回答验证码。");
 				log_info("doudizhu", "resource load done; client_id=%d", Client);
 				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 					log_info("doudizhu-test", "resource load done; client_id=%d tick=%d", Client, Server()->Tick());
@@ -1338,7 +1430,25 @@ void CGameControllerDouDizhu::Tick()
 				continue;
 			ReleaseSeatToLobby(ClientId, Seat);
 			MoveClientToLobby(ClientId);
-			GameServer()->SendChatTarget(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.");
+			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
+				"斗地主：本局结束。点 JOIN 开始下一局，或点 SPECTATE 旁观。");
+		}
+		// A watcher holds no seat, so the loop above never sees it. Leaving the
+		// settlement ends the hand for the whole table, so a watcher goes to the
+		// lobby with the players and can SPECTATE the next hand from there. Anything
+		// that is not a spectator right now (resource room, code room, an already
+		// returned lobby client) is left untouched, and the seated clients above
+		// have already been switched to LOBBY, so this never moves one twice.
+		for(int ClientId = 0; ClientId < MAX_CLIENTS; ClientId++)
+		{
+			if(GameServer()->m_apPlayers[ClientId] == nullptr)
+				continue;
+			if(m_aFlow[ClientId] != EClientFlow::SPECTATOR)
+				continue;
+			MoveClientToLobby(ClientId);
+			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
+				"斗地主：本局结束。点 JOIN 开始下一局，或点 SPECTATE 旁观。");
+			log_info("doudizhu", "spectator returned; client_id=%d tick=%d", ClientId, Server()->Tick());
 		}
 		m_BotThink.Reset();
 		m_BotRetryTick = -1;
@@ -1549,7 +1659,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(Config()->m_SvDdzResourceRoom && !m_ResourceRoom.IsReady(ClientId))
 	{
-		GameServer()->SendChatTarget(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.");
+		SayLang(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.",
+			"斗地主：请先点 LOAD，等资源列表加载完成再入座。");
 		log_info("doudizhu", "join refused, resources not ready; client_id=%d", ClientId);
 		return false;
 	}
@@ -1563,7 +1674,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(m_Session.State() != ESessionState::LOBBY)
 	{
-		GameServer()->SendChatTarget(ClientId, "doudizhu: a hand is in progress. Click SPECTATE to watch, or wait for the next lobby.");
+		SayLang(ClientId, "doudizhu: a hand is in progress. Click SPECTATE to watch, or wait for the next lobby.",
+			"斗地主：本局正在进行。点 SPECTATE 旁观，或等待下一局。");
 		log_info("doudizhu", "join refused, hand running; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
 	}
@@ -1599,7 +1711,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(Seat < 0)
 	{
-		GameServer()->SendChatTarget(ClientId, "doudizhu: no free seat. Click SPECTATE to watch.");
+		SayLang(ClientId, "doudizhu: no free seat. Click SPECTATE to watch.",
+			"斗地主：没有空座位。点 SPECTATE 旁观。");
 		log_info("doudizhu", "join failed, no free seat; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
 	}
@@ -1695,6 +1808,10 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 		m_aSpectatorRouteSource[ClientId][Index] = -1;
 	}
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
+	// A new connection starts from its reported country. A manual choice of the
+	// previous player on this client id must not survive.
+	m_aLanguageOverride[ClientId] = false;
+	m_aLanguage[ClientId] = doudizhu::LanguageForCountry(Server()->ClientCountry(ClientId));
 	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
 	{
 		m_aChatHeadId[ClientId][Head] = -1;
@@ -1709,7 +1826,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	if(Server()->IsSixup(ClientId))
 	{
 		pPlayer->SetTeam(TEAM_SPECTATORS, false);
-		GameServer()->SendChatTarget(ClientId, "doudizhu currently requires a DDNet 0.6 client.");
+		SayLang(ClientId, "doudizhu currently requires a DDNet 0.6 client.", "斗地主目前需要 DDNet 0.6 客户端。");
 		return;
 	}
 
@@ -1719,7 +1836,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	if(!Server()->ClientSupportsServerMaxClients(ClientId))
 	{
 		pPlayer->SetTeam(TEAM_SPECTATORS, false);
-		GameServer()->SendChatTarget(ClientId, "doudizhu needs a DDNet client that supports 128 players.");
+		SayLang(ClientId, "doudizhu needs a DDNet client that supports 128 players.", "斗地主需要支持 128 人的 DDNet 客户端。");
 		log_info("doudizhu", "client rejected, no 128 player support; client_id=%d", ClientId);
 		return;
 	}
@@ -1754,7 +1871,10 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 
 	SetFlow(ClientId, EClientFlow::RESOURCE);
 	PlaceCharacter(ClientId);
-	GameServer()->SendChatTarget(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.");
+	SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
+		"斗地主：点 LOAD 加载全部桌面资源，再点 VERIFY 回答验证码。");
+	SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
+		"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
 	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
 
@@ -1803,6 +1923,10 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	}
 	SetFlow(ClientId, EClientFlow::LOBBY);
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
+	// The manual language choice belongs to the connection that made it; the
+	// next player handed this client id starts from their own country again.
+	m_aLanguageOverride[ClientId] = false;
+	m_aLanguage[ClientId] = doudizhu::ELanguage::EN;
 	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
 	{
 		m_aChatHeadId[ClientId][Head] = -1;
@@ -1894,7 +2018,7 @@ bool CGameControllerDouDizhu::OnPlayerKill(CPlayer *pPlayer, int Weapon)
 		m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
-		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the spectator view.");
+		SayLang(ClientId, "doudizhu: you left the spectator view.", "斗地主：已退出旁观。");
 		return true;
 	}
 	// Already outside a seat and not spectating: the kill is consumed so a client
@@ -1923,12 +2047,16 @@ bool CGameControllerDouDizhu::CanJoinTeam(int Team, int NotThisId, char *pErrorR
 	if(IsSeatedClient(NotThisId))
 	{
 		if(pErrorReason != nullptr && ErrorReasonSize > 0)
-			str_copy(pErrorReason, "A seated player cannot change team.", ErrorReasonSize);
+			str_copy(pErrorReason, doudizhu::Text(LanguageFor(NotThisId), "A seated player cannot change team.",
+												  "已入座的玩家不能切换队伍。"),
+				ErrorReasonSize);
 		return false;
 	}
 
 	if(pErrorReason != nullptr && ErrorReasonSize > 0)
-		str_copy(pErrorReason, "Spectate to watch. Seats are assigned when you connect.", ErrorReasonSize);
+		str_copy(pErrorReason, doudizhu::Text(LanguageFor(NotThisId), "Spectate to watch. Seats are assigned when you connect.",
+												  "请旁观观看，座位在进服时分配。"),
+			ErrorReasonSize);
 	return false;
 }
 
@@ -2008,6 +2136,96 @@ int CGameControllerDouDizhu::GameInfoFlags2() const
 	// freeze timer with the ninja skin (src/game/client/components/players.cpp),
 	// which would erase the card face the tee is standing on.
 	return GAMEINFOFLAG2_NO_SKIN_CHANGE_FOR_FROZEN;
+}
+
+doudizhu::ELanguage CGameControllerDouDizhu::LanguageFor(int ClientId) const
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return doudizhu::ELanguage::EN;
+	// A manual choice wins. Without one the country is read live rather than from
+	// the cached value: a client may send its start info again after a reconnect
+	// or change it later, and the language is a preference, not a session fact.
+	if(m_aLanguageOverride[ClientId])
+		return m_aLanguage[ClientId];
+	return doudizhu::LanguageForCountry(Server()->ClientCountry(ClientId));
+}
+
+void CGameControllerDouDizhu::SayLang(int ClientId, const char *pEnglish, const char *pChinese)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	GameServer()->SendChatTarget(ClientId, doudizhu::Text(LanguageFor(ClientId), pEnglish, pChinese));
+}
+
+bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS || pText == nullptr)
+		return false;
+	// Only the word `lang`, alone or followed by one argument, belongs to this
+	// game type. `/langfoo` and `/languages` fall through to the stock path, so a
+	// server that defines such a command keeps it.
+	if(str_comp_nocase(pText, "lang") != 0 && str_startswith_nocase(pText, "lang ") == nullptr)
+		return false;
+	const char *pArgument = str_comp_nocase(pText, "lang") == 0 ? "" : pText + 5;
+	if(str_comp_nocase(pArgument, "zh") == 0)
+	{
+		m_aLanguage[ClientId] = doudizhu::ELanguage::ZH;
+		m_aLanguageOverride[ClientId] = true;
+		SayLang(ClientId, "Language set to Chinese.", "语言已切换为中文。");
+		return true;
+	}
+	if(str_comp_nocase(pArgument, "en") == 0)
+	{
+		m_aLanguage[ClientId] = doudizhu::ELanguage::EN;
+		m_aLanguageOverride[ClientId] = true;
+		SayLang(ClientId, "Language set to English.", "语言已切换为英文。");
+		return true;
+	}
+	if(str_comp_nocase(pArgument, "auto") == 0)
+	{
+		// Back to the inference: the country is the only signal the 0.6 protocol
+		// carries, so `auto` means exactly what a fresh connection would pick.
+		m_aLanguageOverride[ClientId] = false;
+		m_aLanguage[ClientId] = doudizhu::LanguageForCountry(Server()->ClientCountry(ClientId));
+		SayLang(ClientId, "Language follows your reported region again.", "界面语言已恢复按上报地区自动选择。");
+		return true;
+	}
+	SayLang(ClientId, "Usage: /lang zh | /lang en | /lang auto",
+		"用法：/lang zh（中文）、/lang en（英文）、/lang auto（按地区自动）。");
+	return true;
+}
+
+const char *CGameControllerDouDizhu::MotdForClient(int ClientId) const
+{
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS && str_comp(g_Config.m_SvMotd, DEFAULT_MOTD_BILINGUAL) == 0)
+		return BuildJoinText(LanguageFor(ClientId), true);
+	return g_Config.m_SvMotd;
+}
+
+const char *CGameControllerDouDizhu::WelcomeForClient(int ClientId) const
+{
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS && str_comp(g_Config.m_SvWelcome, DEFAULT_WELCOME_BILINGUAL) == 0)
+		return BuildJoinText(LanguageFor(ClientId), false);
+	return g_Config.m_SvWelcome;
+}
+
+void CGameControllerDouDizhu::ModifyClientInfoSnapshot(int SnappingClient, CPlayer *pPlayer, CNetObj_ClientInfo *pInfo)
+{
+	if(pInfo == nullptr || pPlayer == nullptr)
+		return;
+	// Only the viewer's own body is replaced. Every other player keeps the skin
+	// its identity carries, and the listed watchers are built from their own
+	// `TeeInfos` in the projection, so they never pass through this hook.
+	if(SnappingClient < 0 || SnappingClient >= MAX_CLIENTS || SnappingClient != pPlayer->GetCid())
+		return;
+	if(m_aFlow[SnappingClient] != EClientFlow::SPECTATOR)
+		return;
+	// The body would stand on the cards and the table centre while watching. The
+	// skin name alone is replaced: `ddz1_transparent` is a fully transparent
+	// atlas, so the custom colour and every other field stay as the player set
+	// them, and `TeeInfos` itself is never written.
+	StrToInts(pInfo->m_aSkin, std::size(pInfo->m_aSkin),
+		doudizhu::LocalProjectionSkin(true, pPlayer->TeeInfos().m_aSkinName));
 }
 
 void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
@@ -2938,7 +3156,7 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 		m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
-		GameServer()->SendChatTarget(ClientId, "doudizhu: back in the lobby.");
+		SayLang(ClientId, "doudizhu: back in the lobby.", "斗地主：已回到大厅。");
 		log_info("doudizhu", "spectator leave; client_id=%d", ClientId);
 	}
 	else
@@ -3392,11 +3610,14 @@ void CGameControllerDouDizhu::SendStatus(int ClientId)
 		return;
 
 	const int ViewerSeat = m_Session.SeatOfClient(ClientId);
+	const doudizhu::ELanguage Language = LanguageFor(ClientId);
+	const bool Chinese = Language == doudizhu::ELanguage::ZH;
 	char aBuffer[256];
 
 	if(ViewerSeat < 0)
 	{
-		str_format(aBuffer, sizeof(aBuffer), "doudizhu: spectating, state %s", SessionStateName(m_Session.State()));
+		str_format(aBuffer, sizeof(aBuffer), Chinese ? "斗地主：旁观中，状态 %s" : "doudizhu: spectating, state %s",
+			Chinese ? SessionStateNameZh(m_Session.State()) : SessionStateName(m_Session.State()));
 		GameServer()->SendChatTarget(ClientId, aBuffer);
 		return;
 	}
@@ -3413,8 +3634,9 @@ void CGameControllerDouDizhu::SendStatus(int ClientId)
 	const int Visible = std::min(VISIBLE_HAND_CARDS, HandSize);
 
 	str_format(aBuffer, sizeof(aBuffer),
-		"doudizhu: %s turn=%s %d.%02ds selected=%d shown=%d/%d",
-		SessionStateName(m_Session.State()), aActing,
+		Chinese ? "斗地主：%s 回合=%s %d.%02d秒 已选=%d 显示=%d/%d" :
+					"doudizhu: %s turn=%s %d.%02ds selected=%d shown=%d/%d",
+		Chinese ? SessionStateNameZh(m_Session.State()) : SessionStateName(m_Session.State()), aActing,
 		Remaining / 50, (Remaining % 50) * 2,
 		m_aSelectedCount[ViewerSeat], Visible, HandSize);
 	GameServer()->SendChatTarget(ClientId, aBuffer);
@@ -3499,8 +3721,10 @@ void CGameControllerDouDizhu::ReportError(int Seat, const char *pError)
 	const int ClientId = m_Session.ClientInSeat(Seat);
 	if(ClientId < 0)
 		return;
+	const doudizhu::ELanguage Language = LanguageFor(ClientId);
 	char aBuffer[192];
-	str_format(aBuffer, sizeof(aBuffer), "doudizhu: %s", pError);
+	str_format(aBuffer, sizeof(aBuffer), "%s%s", doudizhu::Text(Language, "doudizhu: ", "斗地主："),
+		doudizhu::LocalizeError(Language, pError));
 	GameServer()->SendChatTarget(ClientId, aBuffer);
 }
 
@@ -3776,9 +4000,10 @@ void CGameControllerDouDizhu::LeaveSeat(int ClientId, int Seat)
 	HandOffSeat(ClientId, Seat);
 	MoveClientToLobby(ClientId);
 	if(RunningHand)
-		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the seat. The server finishes this hand for you.");
+		SayLang(ClientId, "doudizhu: you left the seat. The server finishes this hand for you.",
+			"斗地主：已离开座位，本局由服务器代打。");
 	else
-		GameServer()->SendChatTarget(ClientId, "doudizhu: you left the seat.");
+		SayLang(ClientId, "doudizhu: you left the seat.", "斗地主：已离开座位。");
 	log_info("doudizhu", "seat leave; client_id=%d seat=%d state=%s", ClientId, Seat, SessionStateName(m_Session.State()));
 }
 
@@ -3801,7 +4026,8 @@ void CGameControllerDouDizhu::ConfirmLobbyEntry(int ClientId)
 	}
 	m_VerificationRoom.Clear(ClientId);
 	MoveClientToLobby(ClientId);
-	GameServer()->SendChatTarget(ClientId, "doudizhu: lobby entered. Click JOIN for a seat, or SPECTATE to watch.");
+	SayLang(ClientId, "doudizhu: lobby entered. Click JOIN for a seat, or SPECTATE to watch.",
+		"斗地主：已进入大厅。点 JOIN 入座，或点 SPECTATE 旁观。");
 	log_info("doudizhu", "lobby entry confirmed; client_id=%d", ClientId);
 }
 
@@ -3847,7 +4073,8 @@ void CGameControllerDouDizhu::StartVerification(int ClientId)
 	}
 	SetFlow(ClientId, EClientFlow::VERIFICATION);
 	PlaceCharacter(ClientId);
-	GameServer()->SendChatTarget(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.");
+	SayLang(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.",
+		"斗地主：按顺序点击桌面上方的四张验证码卡牌，再点 CONFIRM。");
 	log_info("doudizhu", "verification enter; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(m_aFlow[ClientId]),
 		doudizhu::RegionName(m_aRegion[ClientId]));
 }
@@ -3864,7 +4091,7 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 	case doudizhu::CVerificationRoom::ESubmitResult::CORRECT:
 		log_info("doudizhu", "verification accepted; client_id=%d round=%d", ClientId,
 			m_VerificationRoom.Challenge(ClientId).m_Round);
-		GameServer()->SendChatTarget(ClientId, "doudizhu: 验证成功");
+		SayLang(ClientId, "doudizhu: verification passed.", "斗地主：验证成功。");
 		// Only the accepted answer opens the lobby. ConfirmLobbyEntry also clears
 		// the challenge and moves the character, so this is the one exit.
 		ConfirmLobbyEntry(ClientId);
@@ -3872,7 +4099,8 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 	case doudizhu::CVerificationRoom::ESubmitResult::WRONG:
 		log_info("doudizhu", "verification rejected; client_id=%d round=%d", ClientId,
 			m_VerificationRoom.Challenge(ClientId).m_Round);
-		GameServer()->SendChatTarget(ClientId, "doudizhu: 验证码错误，已重新洗牌，请重新选择。");
+		SayLang(ClientId, "doudizhu: wrong code. The cards were reshuffled, pick again.",
+			"斗地主：验证码错误，已重新洗牌，请重新选择。");
 		break;
 	case doudizhu::CVerificationRoom::ESubmitResult::REJECTED:
 	default:
@@ -3892,7 +4120,8 @@ void CGameControllerDouDizhu::EnterSpectator(int ClientId)
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	SetFlow(ClientId, EClientFlow::SPECTATOR);
 	PlaceCharacter(ClientId);
-	GameServer()->SendChatTarget(ClientId, "doudizhu: spectating. Click LEAVE to return to the lobby.");
+	SayLang(ClientId, "doudizhu: spectating. Click LEAVE to return to the lobby.",
+		"斗地主：旁观中。点 LEAVE 返回大厅。");
 	log_info("doudizhu", "spectator enter; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 }
 
@@ -3904,7 +4133,8 @@ void CGameControllerDouDizhu::StartResourceLoading(int ClientId)
 		return;
 	if(!m_ResourceRoom.StartLoading(ClientId, Server()->Tick()))
 		return;
-	GameServer()->SendChatTarget(ClientId, "doudizhu: loading table resources, the list fills up one entry at a time.");
+	SayLang(ClientId, "doudizhu: loading table resources, the list fills up one entry at a time.",
+		"斗地主：正在加载桌面资源，列表会逐项出现。");
 	log_info("doudizhu", "resource load start; client_id=%d", ClientId);
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		log_info("doudizhu-test", "resource load start; client_id=%d tick=%d", ClientId, Server()->Tick());
@@ -3930,27 +4160,48 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 		return;
 
 	const char *pUrl = Config()->m_SvDdzSkinDownloadUrl;
-	char aMessage[512];
 	if(pUrl != nullptr && pUrl[0] != '\0')
 	{
-		// The client concatenates the base and the file name directly, so the
-		// address is used exactly as configured, trailing slash included. The
-		// address is never baked into the binary: it is a deployment decision and
-		// the command below is the only place it reaches a client.
-		str_format(aMessage, sizeof(aMessage),
-			"Dou Dizhu skins / 斗地主皮肤: press F1, then enter / 按 F1 后输入:\n"
-			"cl_skin_download_url %s",
-			pUrl);
+		// The client concatenates the configured base and the file name directly.
+		// With `cl_download_community_skins 1` it looks up every skin under the
+		// community base, the plain ones included, so the custom card faces are
+		// published in both directories and both lines are given here. The base is
+		// still used as configured; only a missing trailing slash is added,
+		// because the client would otherwise glue the file name onto the last
+		// path segment.
+		char aBase[512];
+		str_copy(aBase, pUrl, sizeof(aBase));
+		const size_t BaseLength = str_length(aBase);
+		if(BaseLength > 0 && aBase[BaseLength - 1] != '/')
+			str_append(aBase, "/", sizeof(aBase));
+		char aCommunity[512];
+		str_format(aCommunity, sizeof(aCommunity), "%scommunity/", aBase);
+		// The address is never baked into the binary: it is a deployment decision
+		// and these lines are the only place it reaches a client.
+		//
+		// Three separate messages: the localized instruction, then the plain base,
+		// then the community base. Both bases are needed because a client with
+		// community downloads reads only the community one.
+		GameServer()->SendChatTarget(ClientId,
+			doudizhu::Text(LanguageFor(ClientId),
+				"Dou Dizhu skins: press F1, then enter the configuration below.",
+				"斗地主皮肤：按 F1 后依次输入下面两条配置。"));
+		char aPlain[512];
+		str_format(aPlain, sizeof(aPlain), "cl_skin_download_url %s", aBase);
+		GameServer()->SendChatTarget(ClientId, aPlain);
+		char aCommunityLine[512];
+		str_format(aCommunityLine, sizeof(aCommunityLine), "cl_skin_community_download_url %s", aCommunity);
+		GameServer()->SendChatTarget(ClientId, aCommunityLine);
 	}
 	else
 	{
 		// No format argument here, so this is a plain copy rather than
 		// `str_format`, which asserts when it has nothing to substitute.
-		str_copy(aMessage,
-			"Dou Dizhu skins / 斗地主皮肤: this server did not configure sv_ddz_skin_download_url / 服务器未配置皮肤地址。",
-			sizeof(aMessage));
+		GameServer()->SendChatTarget(ClientId,
+			doudizhu::Text(LanguageFor(ClientId),
+				"Dou Dizhu skins: this server did not configure sv_ddz_skin_download_url.",
+				"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url。"));
 	}
-	GameServer()->SendChatTarget(ClientId, aMessage);
 	log_info("doudizhu", "skin reminder; client_id=%d configured=%d tick=%d", ClientId, pUrl != nullptr && pUrl[0] != '\0' ? 1 : 0, Server()->Tick());
 }
 
@@ -4330,6 +4581,10 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	const int ServerTick = Server()->Tick();
 	// Order matters: the slot map and the freeze windows are inputs of the
 	// projection, and the projection input copies both.
+	// The language is a property of the viewer, like the projection client id, so
+	// it is set once before any builder reads the shared input. A demo client has
+	// no country and reads English.
+	m_ProjectionInput.m_Language = LanguageFor(SnappingClient);
 	UpdateVisualIds(SnappingClient);
 	UpdateFreezeWindows(ServerTick);
 	// The projection input is built for one client, and which view a client gets
@@ -4580,7 +4835,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 	// A header without substitutions: `str_format` rejects a call with no format
 	// arguments at compile time.
 	str_copy(aBuffer,
-		"tick,role,slot,id,seat,relativeSeat,cardIndex,x,y,targetX,targetY,angle,name,skin,weapon,flags,freezeStart,freezeEnd,jumpedTotal,team,score,direction,jumped,emote,attackTick,verificationRound,selectionCount\n",
+		"tick,role,slot,id,seat,relativeSeat,cardIndex,x,y,targetX,targetY,angle,name,skin,weapon,flags,freezeStart,freezeEnd,jumpedTotal,team,score,direction,jumped,emote,attackTick,verificationRound,selectionCount,seatRevealed\n",
 		sizeof(aBuffer));
 	io_write(File, aBuffer, str_length(aBuffer));
 
@@ -4597,6 +4852,18 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 		VerificationRound = Challenge.m_Round;
 		SelectionCount = Challenge.m_SelectionCount;
 	}
+
+	// Whether the seat of an object has publicly revealed its hand. This is a read
+	// only copy of the authoritative session, so a dump reader can tell a public
+	// hand from a private one instead of inferring it from a role plate or from
+	// the skin. Objects without a seat, and every object of a view without a
+	// settled landlord, carry 0. Nothing of this reaches a client snapshot: it is
+	// part of the test dump only.
+	const auto SeatRevealed = [this](const CVisualTee &Tee) -> int {
+		if(Tee.m_Seat < 0 || Tee.m_Seat >= MAX_SEATS)
+			return 0;
+		return m_Session.Seat(Tee.m_Seat).m_Revealed ? 1 : 0;
+	};
 
 	for(const CVisualTee &Tee : Projection.m_Tees)
 	{
@@ -4615,14 +4882,14 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			if(LookSeat >= 0)
 				LookDirection(0, RelativeSeat(LookSeat, ViewerSeat, m_Session.SeatCount()), &TargetX, &TargetY);
 			str_format(aBuffer, sizeof(aBuffer),
-				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 				Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
 				round_to_int(Origin.x + Tee.m_X), round_to_int(Origin.y + Tee.m_Y),
 				round_to_int(TargetX * AIM_QUANTIZATION), round_to_int(TargetY * AIM_QUANTIZATION),
 				round_to_int(angle(vec2(TargetX, TargetY)) * 256.0f),
 				Tee.m_aName, Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default", -1,
 				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, TEAM_RED, Tee.m_Score,
-				0, 0, EMOTE_NORMAL, 0, VerificationRound, SelectionCount);
+				0, 0, EMOTE_NORMAL, 0, VerificationRound, SelectionCount, SeatRevealed(Tee));
 			io_write(File, aBuffer, str_length(aBuffer));
 			continue;
 		}
@@ -4631,7 +4898,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 		const int Team = IsSpectatorPerson ? TEAM_SPECTATORS :
 			(Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR ? TEAM_RED : TEAM_BLUE);
 		str_format(aBuffer, sizeof(aBuffer),
-			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 			Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
 			round_to_int(Origin.x + Tee.m_X), round_to_int(Origin.y + Tee.m_Y),
 			round_to_int(Tee.m_TargetX * AIM_QUANTIZATION), round_to_int(Tee.m_TargetY * AIM_QUANTIZATION),
@@ -4639,7 +4906,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			RoleShowsName(Tee.m_Role) ? Tee.m_aName : "",
 			Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default",
 			IsSpectatorPerson ? Tee.m_Weapon : -1, 0, Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
-			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, Tee.m_AttackTick, VerificationRound, SelectionCount);
+			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, Tee.m_AttackTick, VerificationRound, SelectionCount, SeatRevealed(Tee));
 		io_write(File, aBuffer, str_length(aBuffer));
 	}
 

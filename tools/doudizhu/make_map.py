@@ -212,6 +212,11 @@ GOLD_RX, GOLD_RY = 344.0, 254.0
 SEAM_RX, SEAM_RY = 337.0, 247.0
 FELT_RX, FELT_RY = 330.0, 240.0
 
+# X of the two opponent seats, presentation.h CLayout::OTHER_LEFT_X/OTHER_RIGHT_X.
+# The cushions have to move with them: a fan of twenty cards reaches 140 units to
+# each side of its seat, so the seats sit at 180 to keep both fans apart.
+TABLE_OPPONENT_SEAT_X = 180.0
+
 # The floor stops short of the wall, which is the band across the top of the
 # screen; the trim hides the seam. The boundary sits above the opponents so the
 # wall reads behind them. The top of the wall band is the collision ceiling of
@@ -818,7 +823,7 @@ def table_room_quads(ox: float, oy: float) -> list[bytes]:
 	# Seat cushions: the two opponents at CLayout::OTHER_LEFT_X / OTHER_RIGHT_X
 	# and the local seat below the table centre, under the own tee at (0, 0).
 	for side in (-1.0, 1.0):
-		seat_x = ox + side * 160.0
+		seat_x = ox + side * TABLE_OPPONENT_SEAT_X
 		seat_y = oy - 240.0
 		quads += ellipse(seat_x, seat_y, 62.0, 21.0, SMALL_BANDS,
 			rgba(12, 44, 30), rgba(8, 32, 22))

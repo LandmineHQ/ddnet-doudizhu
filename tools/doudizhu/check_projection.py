@@ -64,15 +64,26 @@ REGION_ORIGIN = {
 }
 
 # Table and room layout constants, presentation.h CLayout.
-OTHER_RIGHT_X = 160.0
-OTHER_LEFT_X = -160.0
+OTHER_RIGHT_X = 180.0
+OTHER_LEFT_X = -180.0
 OTHER_Y = -260.0
 BUTTON_Y = 90.0
 TABLE_CENTER_Y = -100.0
 TABLE_CARD_STEP_X = 34.0
 TABLE_LEAVE_X = 300.0
 TABLE_LEAVE_Y = 176.0
-SEAT_LABEL_OFFSET_X = 140.0
+# Opponent fan geometry, CLayout::OPPONENT_*: two rows of ten cards at a 24 unit
+# step. A full fan reaches 140 units to each side of its seat, so the seats sit at
+# 180 and the two fans keep 80 units of clear felt in the middle.
+OPPONENT_CARDS_PER_ROW = 10
+OPPONENT_STEP_X = 24.0
+OPPONENT_ROW_STEP_Y = 34.0
+OPPONENT_FIRST_ROW_Y = 40.0
+OPPONENT_GROUP_HALF_WIDTH = (OPPONENT_CARDS_PER_ROW - 1) * OPPONENT_STEP_X * 0.5 + 32.0
+SEAT_LABEL_OFFSET_X = 110.0
+# The table switch is inset towards the middle so it stays inside the 360 unit
+# aiming radius after the seats moved out to 180.
+SEAT_TOGGLE_INSET_X = 20.0
 # The plate of the viewer's own seat sits in the lower left corner, opposite the
 # commit hint, because relative seat 0 is the anchor and has no side offset.
 SELF_SEAT_LABEL_X = -300.0
@@ -89,10 +100,12 @@ RESOURCE_STEP_X = 52.0
 RESOURCE_STEP_Y = 42.0
 RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5
 RESOURCE_FIRST_Y = -320.0
-# The caption of the resource room, presentation.h CLayout::RESOURCE_HINT_Y and
-# RESOURCE_HINT_STEP_X, and CVisualId::RESOURCE_HINTS.
+# The three hint lines are captions of the room button, presentation.h
+# CLayout::RESOURCE_HINT_Y and RESOURCE_HINT_STEP_X, and CVisualId::RESOURCE_HINTS.
+# They share the button's row, so the name plates the client draws above a body
+# sit directly above LOAD; the button is still the only hit target.
 RESOURCE_HINT_COUNT = 3
-RESOURCE_HINT_Y = -76.0
+RESOURCE_HINT_Y = BUTTON_Y
 RESOURCE_HINT_STEP_X = 140.0
 
 # Verification room, presentation.h CLayout and verification.h.
@@ -144,7 +157,9 @@ SPECTATOR_POSITIONS = 7
 SPECTATOR_SLOTS = 6
 SPECTATORS_SHOWN = 5
 SPECTATOR_OVERFLOW = 5
-SPECTATOR_OVERFLOW_TEXT = "超出5个"
+# The overflow indicator follows the language of the viewer, like every other
+# label the mod writes; a dump may carry either form.
+SPECTATOR_OVERFLOW_TEXT = ("More than 5", "超出5个")
 NEUTRAL_EYE_EMOTE = 0
 
 # Two projected watchers sit close enough together that their gaze angles differ by
@@ -863,12 +878,47 @@ class Checker:
         # a name rule would check a view the server does not send.
         self.check_names(stage, rows)
 
+        # A spectator owns no hand, so a face here is legal only when the seat that
+        # holds it publicly revealed. The dump records that fact per object in
+        # `seatRevealed`, copied from the authoritative session; a dump written
+        # before that column existed reads as 0, which keeps the older strict rule.
         faces = [row for row in rows if row["role"] == ROLE_CARD_FACE]
+        role_by_seat = {
+            int(entry["seat"]): entry["name"] for entry in rows if entry["role"] == ROLE_SEAT_LABEL
+        }
+        for entry in faces:
+            # A spectator owns no hand, so every face here has to be public
+            # information: it is legal only when the seat that holds it has
+            # publicly revealed, which the dump records in `seatRevealed` from the
+            # authoritative session. A face of a seat that did not reveal is a
+            # hidden hand, which is the leak this check exists for. The reveal
+            # mark is also cross checked against the role plate of the same
+            # snapshot: only the landlord may reveal, so a seat that reads FARMER
+            # cannot be the source of a public hand.
+            seat = int(entry["seat"])
+            if field_int(entry, "seatRevealed", 0) != 1:
+                self.fail(
+                    stage,
+                    f"spectator sees a card face owned by seat {seat} that did not reveal its hand",
+                )
+            elif role_by_seat.get(seat) == "FARMER":
+                self.fail(
+                    stage,
+                    f"spectator sees a revealed hand of seat {seat}, but its role plate says FARMER",
+                )
+            elif not FACE_SKIN.match(entry["skin"]):
+                self.fail(stage, f"revealed card face skin '{entry['skin']}' does not name a face")
         if faces:
-            self.fail(stage, f"spectator sees {len(faces)} private card face(s), expected 0")
+            self.note(f"{stage}: {len(faces)} revealed hand card(s) are public")
         for row in rows:
-            if row["role"] == ROLE_CARD_BACK and row["skin"] != BACK_SKIN:
-                self.fail(stage, f"card back skin '{row['skin']}', expected {BACK_SKIN}")
+            if row["role"] == ROLE_CARD_BACK:
+                if row["skin"] != BACK_SKIN:
+                    self.fail(stage, f"card back skin '{row['skin']}', expected {BACK_SKIN}")
+                if field_int(row, "seatRevealed", 0) == 1:
+                    self.fail(
+                        stage,
+                        f"card back of seat {row['seat']} although that seat revealed its hand",
+                    )
         if not [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave"]:
             self.fail(stage, "no LEAVE button for the spectator")
         played = [row for row in rows if row["role"] == ROLE_PLAYED_CARD]
@@ -981,8 +1031,8 @@ class Checker:
                     self.fail(stage, "overflow indicator is drawn although at most five watchers exist")
                 if row["skin"] != "default":
                     self.fail(stage, f"overflow indicator uses skin '{row['skin']}', expected default")
-                if row["name"] != SPECTATOR_OVERFLOW_TEXT:
-                    self.fail(stage, f"overflow indicator name '{row['name']}', expected {SPECTATOR_OVERFLOW_TEXT}")
+                if row["name"] not in SPECTATOR_OVERFLOW_TEXT:
+                    self.fail(stage, f"overflow indicator name '{row['name']}', expected one of {SPECTATOR_OVERFLOW_TEXT}")
                 for key, neutral in (
                     ("direction", 0),
                     ("jumped", 0),
@@ -1282,7 +1332,7 @@ class Checker:
         """The acceptance driver aims `(80,-60)`, which is a little left of straight up.
 
         The resolved seat is a decision at the table anchor, so that cursor has to
-        read as seat 1 (the right hand opponent, `OTHER_RIGHT_X` at +160). At least one
+        read as seat 1 (the right hand opponent, `OTHER_RIGHT_X` at +180). At least one
         driven watcher snapshot has to show it: a gaze that names no seat would mean
         the driver no longer produces a directional pose at all.
         """
@@ -1443,14 +1493,44 @@ class Checker:
             if int(row["seat"]) != expected_seat:
                 self.fail(stage, f"relative seat {relative} carries seat {row['seat']}, expected {expected_seat}")
 
+        role_by_seat = {
+            int(entry["seat"]): entry["name"] for entry in rows if entry["role"] == ROLE_SEAT_LABEL
+        }
         for row in rows:
             if row["role"] == ROLE_CARD_FACE:
-                if int(row["seat"]) != seat:
-                    self.fail(stage, f"sees a card face owned by seat {row['seat']}")
-                if not FACE_SKIN.match(row["skin"]):
-                    self.fail(stage, f"card face skin '{row['skin']}' does not name a face")
-            elif row["role"] == ROLE_CARD_BACK and row["skin"] != BACK_SKIN:
-                self.fail(stage, f"card back skin '{row['skin']}', expected {BACK_SKIN}")
+                # The viewer always reads its own hand. A face of another seat is
+                # legal only when that seat has publicly revealed, which the dump
+                # records in `seatRevealed` from the authoritative session. Any
+                # other foreign face is a hidden hand leaking. Only the landlord
+                # may reveal, so a mark on a seat whose plate reads FARMER is a
+                # contradiction rather than a public hand.
+                seat_here = int(row["seat"])
+                if seat_here == seat:
+                    if not FACE_SKIN.match(row["skin"]):
+                        self.fail(stage, f"card face skin '{row['skin']}' does not name a face")
+                    continue
+                if field_int(row, "seatRevealed", 0) != 1:
+                    self.fail(
+                        stage,
+                        f"sees a card face owned by seat {seat_here} that did not reveal its hand",
+                    )
+                elif role_by_seat.get(seat_here) == "FARMER":
+                    self.fail(
+                        stage,
+                        f"sees a revealed hand of seat {seat_here}, but its role plate says FARMER",
+                    )
+                elif not FACE_SKIN.match(row["skin"]):
+                    self.fail(stage, f"revealed card face skin '{row['skin']}' does not name a face")
+            elif row["role"] == ROLE_CARD_BACK:
+                if row["skin"] != BACK_SKIN:
+                    self.fail(stage, f"card back skin '{row['skin']}', expected {BACK_SKIN}")
+                # A seat that has revealed shows faces, not backs: mixing the two
+                # in one snapshot means the projection and the session disagree.
+                if field_int(row, "seatRevealed", 0) == 1:
+                    self.fail(
+                        stage,
+                        f"card back of seat {row['seat']} although that seat revealed its hand",
+                    )
         played = [row for row in rows if row["role"] == ROLE_PLAYED_CARD]
         for row in played:
             error = played_card_slide_error(row, ox, oy)

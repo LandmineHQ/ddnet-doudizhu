@@ -30,7 +30,7 @@ CSV_HEADER = [
     "targetX", "targetY", "angle", "name", "skin", "weapon", "flags",
     "freezeStart", "freezeEnd", "jumpedTotal", "team", "score",
     "direction", "jumped", "emote", "attackTick",
-    "verificationRound", "selectionCount",
+    "verificationRound", "selectionCount", "seatRevealed",
 ]
 
 # The header an older server wrote: the four pose columns were added together with
@@ -70,10 +70,29 @@ def write_dump(directory: str, base: str, rows: list[dict[str, str]]) -> None:
             writer.writerow(entry)
 
 
-def resource_rows(full: bool) -> list[dict[str, str]]:
-    """Resource room rows: the LOAD button plus (optionally) the whole 79 entry grid."""
+def resource_rows(full: bool, language: str = "en") -> list[dict[str, str]]:
+    """Resource room rows: the LOAD button, the three caption lines and the grid.
+
+    The hint lines are captions of the button, so they share its row and their
+    name plates sit directly above it; the button is still the only hit target.
+    The language picks the exact text, like the controller does per viewer.
+    """
     ox, oy = cp.REGION_ORIGIN["resource"]
-    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + 90, skin="ddz1_button_load")]
+    hints = ("F1: see PM", "Follow PM", "F1: skin URL") if language == "en" else ("按F1看私聊", "按私聊操作", "F1设皮肤URL")
+    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + cp.BUTTON_Y, skin="ddz1_button_load")]
+    for index, text in enumerate(hints):
+        rows.append(
+            row(
+                role="hint",
+                slot=40 + index,
+                id=40 + index,
+                cardIndex=index + 1,
+                x=ox + (index - 1) * cp.RESOURCE_HINT_STEP_X,
+                y=oy + cp.RESOURCE_HINT_Y,
+                name=text,
+                skin=cp.TRANSPARENT_SKIN,
+            )
+        )
     if not full:
         return rows
     manifest = cp.resource_manifest()
@@ -192,30 +211,50 @@ def verification_rows(round_index: int = 1, selection: int = 0, candidates: list
 
 def table_rows(seat: int) -> list[dict[str, str]]:
     ox, oy = cp.REGION_ORIGIN["table"]
+    right_seat = (seat + 1) % 3
+    left_seat = (seat + 2) % 3
     return [
         row(role="avatar", id=30, seat=seat, relativeSeat=0, x=ox, y=oy, name="A", skin="default"),
-        row(role="avatar", id=31, seat=(seat + 1) % 3, relativeSeat=1, x=ox + 160, y=oy - 260, name="AI B", skin="default"),
-        row(role="avatar", id=32, seat=(seat + 2) % 3, relativeSeat=2, x=ox - 160, y=oy - 260, name="AI C", skin="default"),
+        row(
+            role="avatar",
+            id=31,
+            seat=right_seat,
+            relativeSeat=1,
+            x=ox + cp.OTHER_RIGHT_X,
+            y=oy + cp.OTHER_Y,
+            name="AI B",
+            skin="default",
+        ),
+        row(
+            role="avatar",
+            id=32,
+            seat=left_seat,
+            relativeSeat=2,
+            x=ox + cp.OTHER_LEFT_X,
+            y=oy + cp.OTHER_Y,
+            name="AI C",
+            skin="default",
+        ),
         # Identity plates: a transparent body, only the name plate is visible. One
         # seat is the landlord, the other two are farmers, and the viewer's own
         # plate sits in the lower left corner because relative seat 0 is the anchor.
         row(
             role="seat-label",
             id=33,
-            seat=(seat + 1) % 3,
+            seat=right_seat,
             relativeSeat=1,
-            x=ox + 160 + cp.SEAT_LABEL_OFFSET_X,
-            y=oy - 260,
+            x=ox + cp.OTHER_RIGHT_X + cp.SEAT_LABEL_OFFSET_X,
+            y=oy + cp.OTHER_Y,
             name="LANDLORD",
             skin="ddz1_transparent",
         ),
         row(
             role="seat-label",
             id=34,
-            seat=(seat + 2) % 3,
+            seat=left_seat,
             relativeSeat=2,
-            x=ox - 160 - cp.SEAT_LABEL_OFFSET_X,
-            y=oy - 260,
+            x=ox + cp.OTHER_LEFT_X - cp.SEAT_LABEL_OFFSET_X,
+            y=oy + cp.OTHER_Y,
             name="FARMER",
             skin="ddz1_transparent",
         ),
@@ -230,7 +269,15 @@ def table_rows(seat: int) -> list[dict[str, str]]:
             skin="ddz1_transparent",
         ),
         row(role="card-face", id=40, seat=seat, cardIndex=0, x=ox, y=oy + 200, skin="ddz1_3s"),
-        row(role="card-back", id=41, seat=(seat + 1) % 3, cardIndex=0, x=ox + 160, y=oy - 200, skin="ddz1_back"),
+        row(
+            role="card-back",
+            id=41,
+            seat=right_seat,
+            cardIndex=0,
+            x=ox + cp.OTHER_RIGHT_X,
+            y=oy + cp.OTHER_Y + cp.OPPONENT_FIRST_ROW_Y,
+            skin="ddz1_back",
+        ),
         row(role="played-card", id=42, seat=seat, cardIndex=0, x=ox, y=oy - 100, skin="ddz1_ks"),
         row(role="hint", id=43, slot=9, x=ox + 300, y=oy + 90, name="SPACE / CLICK", skin="default"),
         row(role="button", id=44, slot=1, cardIndex=0, x=ox, y=oy + 90, skin="ddz1_button_play"),
@@ -334,7 +381,7 @@ def overflow_row(tick: int = 0) -> dict[str, str]:
         y=oy + offset_y,
         targetX=0,
         targetY=100,
-        name=cp.SPECTATOR_OVERFLOW_TEXT,
+        name=cp.SPECTATOR_OVERFLOW_TEXT[0],
         skin="default",
         weapon=-1,
         score=cp.SPECTATOR_OVERFLOW + 1,
@@ -425,7 +472,8 @@ class CheckerTest(unittest.TestCase):
 
     def test_resource_wrong_skin_order_fails(self) -> None:
         rows = resource_rows(full=True)
-        rows[3]["skin"] = rows[4]["skin"]
+        skins = [entry for entry in rows if entry["role"] == "resource-skin"]
+        skins[3]["skin"] = skins[4]["skin"]
         write_dump(self.dir, "projection-resource-client0", rows)
         checker = self.checker()
         checker.check_resource(0)
@@ -490,6 +538,54 @@ class CheckerTest(unittest.TestCase):
         checker = self.checker()
         checker.check_resource(0)
         self.assertTrue(any("hide names" in message for message in checker.failures))
+
+    def test_resource_hints_share_the_button_row(self) -> None:
+        # The caption lines are drawn on the button's row, so their bodies and the
+        # name plates above them read as one block instead of covering the grid.
+        write_dump(self.dir, "projection-resource-client0", resource_rows(full=True))
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertEqual(checker.failures, [])
+        hints = [entry for entry in resource_rows(full=True) if entry["role"] == "hint"]
+        self.assertEqual(len(hints), cp.RESOURCE_HINT_COUNT)
+        for entry in hints:
+            self.assertEqual(float(entry["y"]), cp.REGION_ORIGIN["resource"][1] + cp.BUTTON_Y)
+        self.assertEqual(cp.RESOURCE_HINT_Y, cp.BUTTON_Y)
+
+    def test_resource_hint_above_the_button_fails(self) -> None:
+        rows = resource_rows(full=True)
+        for entry in rows:
+            if entry["role"] == "hint":
+                entry["y"] = str(float(entry["y"]) - 76.0)
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("hint at y=" in message for message in checker.failures))
+
+    def test_resource_hints_pass_in_either_language(self) -> None:
+        # The three lines are written by the mod, so a Chinese viewer reads the
+        # Chinese form in the same three slots and at the same row.
+        for language in ("en", "zh"):
+            rows = resource_rows(full=True, language=language)
+            write_dump(self.dir, "projection-resource-client0", rows)
+            checker = self.checker()
+            checker.check_resource(0)
+            self.assertEqual(checker.failures, [], f"language {language}")
+            hints = [entry for entry in rows if entry["role"] == "hint"]
+            self.assertTrue(any("F1" in entry["name"] for entry in hints), f"language {language}")
+            for entry in hints:
+                self.assertLessEqual(len(entry["name"].encode("utf-8")), cp.MAX_NAME_BYTES)
+
+    def test_resource_hint_too_long_fails(self) -> None:
+        rows = resource_rows(full=True, language="zh")
+        for entry in rows:
+            if entry["role"] == "hint":
+                entry["name"] = "按F1查看私聊并设置皮肤地址"
+                break
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("the name field holds" in message for message in checker.failures))
 
     # ---- verification room ------------------------------------------------
     def test_verification_passes(self) -> None:
@@ -721,7 +817,52 @@ class CheckerTest(unittest.TestCase):
         write_dump(self.dir, "projection-spectator-client1", rows)
         checker = self.checker()
         checker.check_spectator(1)
-        self.assertTrue(any("private card face" in message for message in checker.failures))
+        self.assertTrue(any("did not reveal" in message for message in checker.failures))
+
+    def test_spectator_sees_a_revealed_hand(self) -> None:
+        # A reveal makes the whole hand public, so a spectator has to read it. The
+        # dump records the fact per object in `seatRevealed`, copied from the
+        # authoritative session, so the checker does not have to infer it.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = spectator_dump(0)
+        rows += [
+            row(role="card-face", id=73, seat=0, cardIndex=0, x=ox, y=oy - 220, skin="ddz1_as", seatRevealed=1),
+            row(
+                role="card-face",
+                id=74,
+                seat=0,
+                cardIndex=1,
+                x=ox + cp.OPPONENT_STEP_X,
+                y=oy - 220,
+                skin="ddz1_3s",
+                seatRevealed=1,
+            ),
+        ]
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("revealed hand card" in note for note in checker.notes))
+
+    def test_spectator_landlord_face_without_reveal_fails(self) -> None:
+        # Being the landlord is not the same as having revealed. The mark has to
+        # come from the session, so a labelled landlord with seatRevealed=0 is a
+        # hidden hand and must fail.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = spectator_dump(0)
+        rows += [
+            row(role="seat-label", id=70, seat=0, relativeSeat=0, x=ox + cp.SELF_SEAT_LABEL_X,
+                y=oy + cp.SELF_SEAT_LABEL_Y, name="LANDLORD", skin="ddz1_transparent"),
+            row(role="seat-label", id=71, seat=1, relativeSeat=1, x=ox + cp.OTHER_RIGHT_X + cp.SEAT_LABEL_OFFSET_X,
+                y=oy + cp.OTHER_Y, name="FARMER", skin="ddz1_transparent"),
+            row(role="seat-label", id=72, seat=2, relativeSeat=2, x=ox + cp.OTHER_LEFT_X - cp.SEAT_LABEL_OFFSET_X,
+                y=oy + cp.OTHER_Y, name="FARMER", skin="ddz1_transparent"),
+            row(role="card-face", id=73, seat=0, cardIndex=0, x=ox, y=oy - 220, skin="ddz1_as"),
+        ]
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertTrue(any("did not reveal" in message for message in checker.failures))
 
     def test_spectator_missing_leave_fails(self) -> None:
         rows = [entry for entry in spectator_rows() if entry["skin"] != "ddz1_button_leave"]
@@ -1034,8 +1175,28 @@ class CheckerTest(unittest.TestCase):
         ox, oy = cp.REGION_ORIGIN["table"]
         table_group = [
             row(role="avatar", tick=1500, id=40, seat=0, relativeSeat=0, x=ox, y=oy, name="AI A", skin="default"),
-            row(role="avatar", tick=1500, id=41, seat=1, relativeSeat=1, x=ox + 160, y=oy - 260, name="AI B", skin="default"),
-            row(role="avatar", tick=1500, id=42, seat=2, relativeSeat=2, x=ox - 160, y=oy - 260, name="AI C", skin="default"),
+            row(
+                role="avatar",
+                tick=1500,
+                id=41,
+                seat=1,
+                relativeSeat=1,
+                x=ox + cp.OTHER_RIGHT_X,
+                y=oy + cp.OTHER_Y,
+                name="AI B",
+                skin="default",
+            ),
+            row(
+                role="avatar",
+                tick=1500,
+                id=42,
+                seat=2,
+                relativeSeat=2,
+                x=ox + cp.OTHER_LEFT_X,
+                y=oy + cp.OTHER_Y,
+                name="AI C",
+                skin="default",
+            ),
         ]
         write_dump(self.dir, "projection-spectator-client1", watchers + table_group)
         write_dump(self.dir, "projection-spectator-client2", [dict(entry) for entry in watchers + table_group])
@@ -1319,7 +1480,61 @@ class CheckerTest(unittest.TestCase):
         write_dump(self.dir, "projection-viewer0-client0", rows)
         checker = self.checker()
         checker.check_table(0, 0)
-        self.assertTrue(any("owned by seat" in message for message in checker.failures))
+        self.assertTrue(any("did not reveal" in message for message in checker.failures))
+
+    def test_table_sees_a_revealed_hand(self) -> None:
+        # A seated viewer reads its own hand and, once a seat revealed, that hand
+        # as well. The mark is the session fact the controller copied into the
+        # dump, not a guess from the seat label.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = table_rows(0)
+        rows += [
+            row(role="card-face", id=46, seat=1, cardIndex=0, x=ox + cp.OTHER_RIGHT_X, y=oy + cp.OTHER_Y - 220,
+                skin="ddz1_as", seatRevealed=1),
+            row(role="card-face", id=47, seat=1, cardIndex=1, x=ox + cp.OTHER_RIGHT_X + cp.OPPONENT_STEP_X,
+                y=oy + cp.OTHER_Y - 220, skin="ddz1_3s", seatRevealed=1),
+        ]
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertEqual(checker.failures, [])
+
+    def test_table_sees_a_farmer_hand_fails(self) -> None:
+        # Relative seat 2 is a farmer in `table_rows`, so its faces stay hidden.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = table_rows(0)
+        rows.append(
+            row(role="card-face", id=47, seat=2, cardIndex=0, x=ox + cp.OTHER_LEFT_X, y=oy + cp.OTHER_Y - 220,
+                skin="ddz1_3s", seatRevealed=1)
+        )
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        # seatRevealed only reports what the session says; a reveal mark on a
+        # farmer contradicts the role plate of the same snapshot and is rejected.
+        self.assertTrue(any("role plate says FARMER" in message for message in checker.failures))
+
+    def test_table_landlord_back_after_reveal_fails(self) -> None:
+        # A revealed seat shows faces. A back of that seat in the same snapshot is
+        # the projection contradicting the session, not a legal intermediate state.
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = table_rows(0)
+        rows.append(
+            row(
+                role="card-back",
+                id=48,
+                seat=1,
+                cardIndex=5,
+                x=ox + cp.OTHER_RIGHT_X,
+                y=oy + cp.OTHER_Y + cp.OPPONENT_FIRST_ROW_Y,
+                skin="ddz1_back",
+                seatRevealed=1,
+            )
+        )
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertTrue(any("although that seat revealed its hand" in message for message in checker.failures))
 
     # ---- played card slide ------------------------------------------------
     def played_row(self, relative: int, x: float, y: float) -> dict[str, str]:
@@ -1327,11 +1542,17 @@ class CheckerTest(unittest.TestCase):
         return row(role="played-card", id=42, seat=0, relativeSeat=relative, cardIndex=0, x=ox + x, y=oy + y, skin="ddz1_ks")
 
     def test_played_card_slide_start_mid_and_end_pass(self) -> None:
-        # Owner relative seat 1 sits at (160, -260), the row at (0, -100).
+        # Owner relative seat 1 sits at (180, -260), the row at (0, -100).
         for progress in (0.0, 0.5, 1.0):
             rows = table_rows(0)
             rows = [entry for entry in rows if entry["role"] != "played-card"]
-            rows.append(self.played_row(1, 160.0 * (1.0 - progress), -260.0 + 160.0 * progress))
+            rows.append(
+                self.played_row(
+                    1,
+                    cp.OTHER_RIGHT_X * (1.0 - progress),
+                    cp.OTHER_Y + (cp.TABLE_CENTER_Y - cp.OTHER_Y) * progress,
+                )
+            )
             write_dump(self.dir, "projection-viewer0-client0", rows)
             checker = self.checker()
             checker.check_table(0, 0)

@@ -189,6 +189,28 @@ public:
 	 * chatter id is always passed: it is the only id Server()->ClientName knows.
 	 */
 	virtual bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) { return false; }
+	/**
+	 * Chat command hook. Called for a slash command before the console sees it,
+	 * so a game type can answer a command of its own without registering it
+	 * globally. `pText` excludes the leading slash. Returning true means the
+	 * controller consumed the line: it is not executed by the console and not
+	 * broadcast as chat. The default leaves every command to the stock path.
+	 */
+	virtual bool HandleChatCommand(int ClientId, const char *pText)
+	{
+		(void)ClientId;
+		(void)pText;
+		return false;
+	}
+	/**
+	 * The message of the day and the welcome line are configured as one string,
+	 * but a game type may need to show a viewer a language dependent variant.
+	 * Called with the connected client for a direct message; `ClientId` is -1
+	 * for a broadcast, which must stay the configured string. The defaults
+	 * return the stock configuration, so other game types are unaffected.
+	 */
+	virtual const char *MotdForClient(int ClientId) const;
+	virtual const char *WelcomeForClient(int ClientId) const;
 	// Routes the emoticon of a chatter that the receiver does not render as a real
 	// client. The stock message names one client id, so a game type that projects
 	// people under reserved ids has to send the bubble under the projected id

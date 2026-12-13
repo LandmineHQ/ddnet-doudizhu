@@ -830,7 +830,7 @@ void CGameContext::SendWeaponPickup(int ClientId, int Weapon) const
 void CGameContext::SendMotd(int ClientId) const
 {
 	CNetMsg_Sv_Motd Msg;
-	Msg.m_pMessage = g_Config.m_SvMotd;
+	Msg.m_pMessage = ClientId >= 0 && m_pController != nullptr ? m_pController->MotdForClient(ClientId) : g_Config.m_SvMotd;
 	Server()->SendPackMsg(&Msg, MSGFLAG_VITAL, ClientId);
 }
 
@@ -1811,10 +1811,16 @@ void CGameContext::OnClientEnter(int ClientId)
 		}
 	}
 
+	// The start info has been processed by now, so the country is known and a game
+	// type can pick the language of its own MOTD. Sending it from
+	// OnClientConnected would read the country of an empty slot.
+	SendMotd(ClientId);
+
 	if(!Server()->ClientPrevIngame(ClientId))
 	{
-		if(g_Config.m_SvWelcome[0] != 0)
-			SendChatTarget(ClientId, g_Config.m_SvWelcome);
+		const char *pWelcome = m_pController != nullptr ? m_pController->WelcomeForClient(ClientId) : g_Config.m_SvWelcome;
+		if(pWelcome != nullptr && pWelcome[0] != 0)
+			SendChatTarget(ClientId, pWelcome);
 
 		if(g_Config.m_SvShowOthersDefault > SHOW_OTHERS_OFF)
 		{
@@ -1913,7 +1919,8 @@ void CGameContext::OnClientConnected(int ClientId, void *pData)
 	const int StartTeam = (Spec || g_Config.m_SvTournamentMode) ? TEAM_SPECTATORS : m_pController->GetAutoTeam(ClientId);
 	CreatePlayer(ClientId, StartTeam, Afk, LastWhisperTo);
 
-	SendMotd(ClientId);
+	// The MOTD is sent from OnClientEnter, once the start info has set the
+	// country a language dependent variant is chosen from.
 	SendSettings(ClientId);
 
 	Server()->ExpireServerInfo();
@@ -2412,6 +2419,11 @@ void CGameContext::OnSayNetMessage(const CNetMsg_Cl_Say *pMsg, int ClientId, con
 
 	if(pMsg->m_pMessage[0] == '/')
 	{
+		// A game type may own a command of its own. It sees the line before the
+		// console does, so `/lang` never becomes a global console command and is
+		// never broadcast as chat.
+		if(m_pController != nullptr && m_pController->HandleChatCommand(ClientId, pMsg->m_pMessage + 1))
+			return;
 		const char *pWhisper;
 		if((pWhisper = str_startswith_nocase(pMsg->m_pMessage + 1, "w ")))
 		{

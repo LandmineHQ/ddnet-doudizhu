@@ -13,9 +13,15 @@ cmake --build build --target game-server testrunner -j 8
 ./build/testrunner.exe --gtest_filter='*DouDizhu*' --gtest_brief=1
 ```
 
-覆盖范围：规则引擎的牌型判定与比较、session 状态机的合法/非法转移、投影的 id 槽位唯一性、身份标签与提示的字段、私聊节流节奏、AI 的动作合法性与两档不变量。
+覆盖范围：规则引擎的牌型判定与比较、session 状态机的合法/非法转移、投影的 id 槽位唯一性与对手牌组几何、身份标签与提示的字段、私聊节流节奏、AI 的动作合法性与两档不变量、明牌在旁观与各上桌视角下的可见性，以及语言层：地区到语言的映射、每条规则错误的中文对应、中英两版投影标注。
 
 输出形态为 gtest 的通过计数。具体数量会随用例增减变化，因此不在文档里写死；判断标准是 `FAILED` 为 0。
+
+最近一次在 Windows/MinGW 开发机上实际运行的结果是 139 个 DouDizhu 用例全部通过、退出码 0，另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+
+本轮新增用例针对两处新行为：明牌后的地主手牌对旁观者与另外两个上桌视角都投影为牌面、地主本人不重复投影、未明牌手牌与发牌阶段仍只有牌背；以及两家对手牌组在 `OTHER_X = ±180`、`OPPONENT_STEP_X = 24`、每行 10 张两行时的组宽、中央净距、外缘不越毛毡、AI 开关仍在 360 瞄准半径内且不与牌体重叠。
+
+投影转储里的 `seatRevealed` 列（`WriteProjectionFile` 的测试 CSV 末列）取自会话 `CSeatState::m_Revealed` 的只读副本，只供 `check_projection.py` 判定「该座位确实明牌」。它不是网络协议字段，也不进入生产快照；缺该列的旧转储按 0 处理，即继续按未明牌严格校验。
 
 ### Python 静态检查
 
@@ -23,9 +29,9 @@ cmake --build build --target game-server testrunner -j 8
 python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package
 ```
 
-- `test_check_projection` 用合成投影行验证检查器本身的规则：三身份、相对座位、透明皮肤、提示长度上限、variance 与 landlord 一致性。
-- `test_package_assets` 用临时目录构造 79 个最小合法 PNG，验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径。
-- `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 normal-only 镜像：normal 与 UHD 两种路径、community 条目被跳过且不产生 `skins/community/` 目录、community 图片从未被请求、只有 community 的目录被拒收、重跑零下载、上游图片替换、本地副本丢失后恢复、`ddz1_*` 与手写文件不被删除、目录删减、下载失败保留上一版镜像、坏 PNG 与截断 PNG 拒收、路径穿越与命名空间冲突、大小写冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与 community 记录泄漏的检出。没有任何测试访问外网。
+- `test_check_projection` 用合成投影行验证检查器本身的规则：三身份、相对座位、透明皮肤、提示长度上限、variance 与 landlord 一致性、三条资源提示与 LOAD 同行（`RESOURCE_HINT_Y = BUTTON_Y`）、以及中英两版标注与「超出5个」溢出文案。
+- `test_package_assets` 用临时目录构造 79 个最小合法 PNG，验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各 79 张、内容一致、过期文件各自清理、重复运行幂等。
+- `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 `normal` 与 `community` 双类型镜像：两类各自的标准/UHD 路径、community 图片从 `/community/` 前缀请求、同名皮肤在两个分类各留一份、只有 community 记录的目录也能镜像、重跑零下载、上游图片替换、community 副本丢失后恢复、目录删减只删对应图片、下载失败保留上一版镜像、坏 community PNG 与截断 PNG 在发布前拒收、大小写冲突（含 community 内）、`ddz1_*` 与手写文件不被删除、路径穿越与命名空间冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与未知类型的检出。没有任何测试访问外网。
 - `test_check_server_package` 在临时目录合成最小 ZIP 与 tar.xz，验证服务端包校验器：合法包通过，缺地图、缺 `data/mapres/` 标记、`mapres` 内出现图片、混入皮肤/字体/音频/根级精灵、混入客户端可执行文件、多个顶层目录、缺词表、缺 `maps7`、路径穿越、空归档与未知扩展名都失败。
 - `test_container_entrypoint` 用临时目录直接运行 `tools/doudizhu/container-entrypoint.sh`，验证容器入口：首次启动补齐模板、已有文件不被覆盖、删除后重启补回、新版本新增文件进入旧卷、卷内额外文件保留、空 `mapres` 重建、嵌套目录逐级创建、同名目录/符号链接/文件占目录/不可写目录均非零退出且不启动服务端、参数透传。Windows 开发机用 Git 自带的 `sh.exe` 运行，不可写目录用例在 Windows 上跳过。
 
@@ -55,7 +61,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 `ci.yml` 在 `Package the server` 之后、上传 artifact 与构建镜像之前运行这个检查，所以泄露客户端资源的包不会进入 Release，也不会成为镜像的基础。它同样检查唯一顶层目录、重复成员与路径穿越。
 
-本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，仍是 391,022 字节、80 个成员（1 张地图 + 79 张材质）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
+本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，当前 391,111 字节、80 个成员（1 张地图 + 79 张材质，大小随地图 quads 变化）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
 
 ### 容器数据卷
 
@@ -132,6 +138,8 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **128 客户端满载**：没有做过满载延迟与稳定性测试。
 - **AI 强度对比**：没有与 DouZero、AP-MCTS 或人类高手做过对比；自对弈基准只对比本仓库的两档。
 - **跨平台一致性**：Linux 构建只在 CI 里完整跑过，本地只在 Windows/MinGW 上完整跑过。
+- **真实的多人客户端观感**：旁观者在结算后是否真的回到大厅、旁观与同桌看到的明牌是否与心跳同步、两家牌组与地图座垫挪开后实际是否不再相接，都需要真人多客户端确认。服务端侧的单测与投影检查已实际运行，但它们只能证明投影输入与几何，不能代替肉眼验收；`ddz1_transparent` 的透明效果、资源提示位置等旧项同样仍无逐像素验收。
+- **旁观结算回大厅的集成路径**：控制器 `Tick()` 的 `SETTLEMENT -> LOBBY` 分支会把仍在旁观同一局的客户端送回大厅并写日志，但本轮没有针对该分支的控制器集成测试，只有代码路径与日志字段；因此上面那条仍待人工确认。
 
 ## 四、线上发布的状态
 
@@ -152,6 +160,8 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **AI 接手后身份未更新**：座位交给 AI 后投影仍显示原玩家名称，大厅缩略图同样没有刷新。
 - **手牌点击范围偏小**：牌用圆形半径判定，导致牌的上方和下方点不到。改为按牌的完整高度做矩形判定。
 - **流程状态缺验证房间分支**：`FlowForClient` / `RegionForClient` 没有 `VERIFYING` 分支，验证房间的客户端拿到错误区域锚点。
+- **本机测试程序启动即退出**：`testrunner.exe` 与 `DDNet-Server.exe` 以 `0xC0000139`（STATUS_ENTRYPOINT_NOT_FOUND）退出、无任何输出。根因是 `build/libwinpthread-1.dll`（56,466 字节）与 MinGW UCRT 工具链自带的同名 DLL（56,832 字节）不一致，Windows 优先加载 exe 同目录的那一份。换成工具链匹配的 DLL 后两者均可启动，gtest 因此得以在本机实际执行。
+- **左侧对手牌组相接**：两家座位在 `±160`、步长 30 时，两扇 10 张牌背在中间相接。座位外移到 `±180`、步长收到 24，中央留出 80 单位净距，同时把 AI 开关向内收 20 以保持在瞄准半径内，并重新生成地图座垫。
 
 这些问题现在都有对应的单元测试或投影检查覆盖。
 

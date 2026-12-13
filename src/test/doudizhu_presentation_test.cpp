@@ -45,8 +45,9 @@ CConfig FastConfig()
 }
 
 // Drives a deterministic session to the playing phase so the projection has
-// real hands, a landlord, a bottom card set and a last play slot.
-void StartPlaying(CTableSession &Session)
+// real hands, a landlord, a bottom card set and a last play slot. With Reveal
+// set, the landlord accepts the reveal, which makes its whole hand public.
+void StartPlaying(CTableSession &Session, bool Reveal = false)
 {
 	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
 	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
@@ -80,10 +81,18 @@ void StartPlaying(CTableSession &Session)
 	}
 	if(Session.State() == ESessionState::REVEAL)
 	{
-		ASSERT_TRUE(Session.DeclineReveal(aError, sizeof(aError))) << aError;
+		if(Reveal)
+		{
+			ASSERT_TRUE(Session.Reveal(Session.LandlordSeat(), aError, sizeof(aError))) << aError;
+		}
+		else
+		{
+			ASSERT_TRUE(Session.DeclineReveal(aError, sizeof(aError))) << aError;
+		}
 	}
 
 	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+	EXPECT_EQ(Session.Seat(Session.LandlordSeat()).m_Revealed, Reveal);
 }
 
 // Local mirror of the projection input so a test can point the projection at
@@ -329,9 +338,10 @@ TEST(DouDizhuPresentation, AvatarsAreCenteredAndIdsAreUnique)
 	}
 }
 
-// Only the viewer ever sees card faces. Every other seat is reduced to backs,
-// and a public only projection has no faces at all.
-TEST(DouDizhuPresentation, CardFacesArePrivateToTheViewer)
+// A hand that has not been revealed is private to its owner. Every other seat is
+// reduced to backs, and a public only projection carries no face of a hand at
+// all. The revealed case is covered by RevealedHandIsPublicToEveryViewer.
+TEST(DouDizhuPresentation, UnrevealedHandsArePrivateToTheViewer)
 {
 	CTableSession Session;
 	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
@@ -356,6 +366,218 @@ TEST(DouDizhuPresentation, CardFacesArePrivateToTheViewer)
 	EXPECT_TRUE(Public.m_PublicOnly);
 	EXPECT_EQ(CountRole(Public, EVisualRole::CARD_FACE), 0);
 	EXPECT_EQ(Public.m_ViewerSeat, -1);
+}
+
+// A reveal makes the whole hand of the landlord public, so it is the one foreign
+// hand every view reads as faces. A hand that was not revealed stays backs, and a
+// seated landlord keeps its own visible card limit: the public hand of the others
+// must not be used to bypass it.
+TEST(DouDizhuPresentation, RevealedHandIsPublicToEveryViewer)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session, true));
+	const int Landlord = Session.LandlordSeat();
+	ASSERT_GE(Landlord, 0);
+	ASSERT_TRUE(Session.Seat(Landlord).m_Revealed);
+	const int LandlordHand = static_cast<int>(Session.Seat(Landlord).m_Hand.size());
+	ASSERT_GT(LandlordHand, 0);
+
+	// A spectator reads the public hand of the landlord and nothing else. Its id
+	// budget is the tight one: a spectator suppresses no foreign player object, so
+	// every connected client keeps its id and the tail of the last fan is the
+	// documented loss. Only a card that actually got an id may be missing.
+	{
+		CTestInput Test;
+		Test.m_Input.m_VisibleHandCards = 0;
+		const CProjection Projection = BuildProjection(Session, -1, Test.m_Input);
+		int ExpectedFaces = 0;
+		for(int Index = 0; Index < LandlordHand; Index++)
+		{
+			if(Test.m_Input.m_aVisualId[CVisualId::OpponentBack(Landlord, Index)] >= 0)
+				ExpectedFaces++;
+		}
+		EXPECT_EQ(CountRole(Projection, EVisualRole::CARD_FACE), ExpectedFaces);
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::CARD_FACE)
+				continue;
+			EXPECT_EQ(Tee.m_Seat, Landlord);
+			EXPECT_GE(Tee.m_Id, 0);
+			EXPECT_EQ(Tee.m_Slot, CVisualId::OpponentBack(Tee.m_RelativeSeat, Tee.m_CardIndex));
+			char aSkin[MAX_SKIN_LENGTH] = "";
+			FormatSkinName(Session.Seat(Landlord).m_Hand[Tee.m_CardIndex], aSkin, sizeof(aSkin));
+			EXPECT_STREQ(Tee.m_aSkin, aSkin);
+			float ExpectedX = 0.0f, ExpectedY = 0.0f;
+			CLayout::OpponentBackOffset(Tee.m_RelativeSeat, Tee.m_CardIndex, LandlordHand, &ExpectedX, &ExpectedY);
+			EXPECT_FLOAT_EQ(Tee.m_X, ExpectedX);
+			EXPECT_FLOAT_EQ(Tee.m_Y, ExpectedY);
+		}
+	}
+
+	// Every seated view: the landlord hand is public, both farmers stay hidden.
+	//
+	// A seated viewer reserves only its own client id, because every foreign player
+	// object is suppressed for it; the projection then owns all 127 remaining ids.
+	// The default CTestInput mirrors a demo instead, which keeps every real client
+	// id free and so drops the tail of the slot order. The map is therefore rebuilt
+	// the way UpdateVisualIds builds it, which is what the table actually runs.
+	for(const int Viewer : {0, 1, 2})
+	{
+		CTestInput Test;
+		Test.SyncWithSession(Session);
+		Test.m_Input.m_VisibleHandCards = 6;
+		Test.m_Input.m_ViewerClientId = Viewer;
+		bool aOccupied[MAX_CLIENTS] = {};
+		BuildVisualIdMap(aOccupied, Viewer, Test.m_Input.m_aVisualId);
+		Test.m_Input.m_aAvatarId[0] = Viewer;
+		for(int Relative = 1; Relative < 3; Relative++)
+		{
+			const int Seat = (Viewer + Relative) % 3;
+			Test.m_Input.m_aAvatarId[Relative] = Test.m_Input.m_aVisualId[CVisualId::Avatar(Seat)];
+		}
+		const CProjection Projection = BuildProjection(Session, Viewer, Test.m_Input);
+		const int RelativeLandlord = RelativeSeat(Landlord, Viewer, 3);
+
+		int OwnFaces = 0;
+		int LandlordFaces = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::CARD_FACE)
+				continue;
+			if(Tee.m_RelativeSeat == 0)
+			{
+				EXPECT_EQ(Tee.m_Seat, Viewer) << "viewer " << Viewer;
+				OwnFaces++;
+				continue;
+			}
+			EXPECT_EQ(Tee.m_Seat, Landlord) << "viewer " << Viewer << " reads a hidden hand";
+			EXPECT_EQ(Tee.m_RelativeSeat, RelativeLandlord) << "viewer " << Viewer;
+			EXPECT_EQ(Tee.m_Slot, CVisualId::OpponentBack(Tee.m_RelativeSeat, Tee.m_CardIndex));
+			LandlordFaces++;
+		}
+		// The own hand is capped by the configured limit, even when the landlord is
+		// the viewer itself; the public hand never widens that cap.
+		EXPECT_EQ(OwnFaces, std::min(6, static_cast<int>(Session.Seat(Viewer).m_Hand.size()))) << "viewer " << Viewer;
+		if(Viewer == Landlord)
+			EXPECT_EQ(LandlordFaces, 0) << "the landlord reads its own hand, not a second copy";
+		else
+			EXPECT_EQ(LandlordFaces, LandlordHand) << "viewer " << Viewer;
+
+		// The farmers keep their backs, no back carries a face skin, and neither
+		// fan loses a card of an unrevealed hand to a missing id.
+		int aBacks[3] = {};
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::CARD_BACK)
+				continue;
+			EXPECT_STREQ(Tee.m_aSkin, "ddz1_back") << "viewer " << Viewer;
+			if(Tee.m_RelativeSeat > 0 && Tee.m_RelativeSeat < 3)
+				aBacks[Tee.m_RelativeSeat]++;
+		}
+		for(const int Relative : {1, 2})
+		{
+			const int Seat = (Viewer + Relative) % 3;
+			// The landlord reads as faces for every viewer that does not hold the
+			// seat, so its fan carries no back at all in a farmer's view.
+			const int ExpectedBacks = Seat == Landlord ? 0 :
+				std::min(MAX_OPPONENT_BACKS, static_cast<int>(Session.Seat(Seat).m_Hand.size()));
+			EXPECT_EQ(aBacks[Relative], ExpectedBacks) << "viewer " << Viewer << " fan " << Relative;
+		}
+	}
+}
+
+// The two opponent fans share the width above the table. A full hand of twenty
+// backs must leave clear felt in the middle and stay clear of the watcher arc and
+// of the AI switch, which is the one clickable object up there.
+TEST(DouDizhuPresentation, OpponentFansStayApart)
+{
+	constexpr float TEE_HALF = 32.0f;
+	ASSERT_EQ(CLayout::OPPONENT_CARDS_PER_ROW * 2, MAX_OPPONENT_BACKS);
+
+	float LeftMax = -1000.0f, LeftMin = 1000.0f;
+	float RightMin = 1000.0f, RightMax = -1000.0f;
+	float TopMin = 1000.0f, BottomMax = -1000.0f;
+	for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
+	{
+		float X = 0.0f, Y = 0.0f;
+		CLayout::OpponentBackOffset(2, Index, MAX_OPPONENT_BACKS, &X, &Y);
+		LeftMin = std::min(LeftMin, X - TEE_HALF);
+		LeftMax = std::max(LeftMax, X + TEE_HALF);
+		TopMin = std::min(TopMin, Y - TEE_HALF);
+		BottomMax = std::max(BottomMax, Y + TEE_HALF);
+
+		CLayout::OpponentBackOffset(1, Index, MAX_OPPONENT_BACKS, &X, &Y);
+		RightMin = std::min(RightMin, X - TEE_HALF);
+		RightMax = std::max(RightMax, X + TEE_HALF);
+	}
+
+	// Twenty cards reach 140 units from the seat centre, so two seats 360 apart
+	// keep 80 units of felt between the fans instead of overlapping them.
+	const float ExpectedHalfWidth = (CLayout::OPPONENT_CARDS_PER_ROW - 1) * CLayout::OPPONENT_STEP_X * 0.5f + TEE_HALF;
+	EXPECT_FLOAT_EQ(CLayout::OPPONENT_GROUP_HALF_WIDTH, ExpectedHalfWidth);
+	EXPECT_FLOAT_EQ(LeftMax, CLayout::OTHER_LEFT_X + CLayout::OPPONENT_GROUP_HALF_WIDTH);
+	EXPECT_FLOAT_EQ(LeftMin, CLayout::OTHER_LEFT_X - CLayout::OPPONENT_GROUP_HALF_WIDTH);
+	EXPECT_FLOAT_EQ(RightMin, CLayout::OTHER_RIGHT_X - CLayout::OPPONENT_GROUP_HALF_WIDTH);
+	EXPECT_FLOAT_EQ(RightMax, CLayout::OTHER_RIGHT_X + CLayout::OPPONENT_GROUP_HALF_WIDTH);
+	// Two seats 360 apart with a 140 unit fan each leave 80 units of felt in the
+	// middle instead of overlapping the two groups.
+	const float CentreGap = RightMin - LeftMax;
+	EXPECT_FLOAT_EQ(CentreGap, CLayout::OTHER_RIGHT_X - CLayout::OTHER_LEFT_X - 2.0f * CLayout::OPPONENT_GROUP_HALF_WIDTH);
+	EXPECT_GT(CentreGap, 79.0f) << "the two fans must not touch in the middle";
+
+	// Both fans stay on the felt: its half width is 330, so even the outer card
+	// body ends inside the cloth.
+	EXPECT_LE(std::fabs(LeftMin), 330.0f);
+	EXPECT_LE(RightMax, 330.0f);
+
+	// The lowest drawn edge of the second row still clears the play row.
+	EXPECT_GT(CLayout::TABLE_CENTER_Y - TEE_HALF, BottomMax);
+	EXPECT_FLOAT_EQ(BottomMax, CLayout::OTHER_Y + CLayout::OPPONENT_GROUP_BOTTOM);
+	EXPECT_FLOAT_EQ(TopMin, CLayout::OTHER_Y + CLayout::OPPONENT_FIRST_ROW_Y - TEE_HALF);
+}
+
+// The opponent fan must not reach the watcher arc, and the AI switch has to stay
+// inside the default cursor distance after the seats moved out to 180.
+TEST(DouDizhuPresentation, OpponentLayoutClearsWatchersAndKeepsTheSwitchReachable)
+{
+	constexpr float TEE_HALF = 32.0f;
+	float aSeatX[3] = {};
+	float aSeatY[3] = {};
+	for(int Relative = 1; Relative <= 2; Relative++)
+	{
+		CLayout::SeatOffset(Relative, &aSeatX[Relative], &aSeatY[Relative]);
+		float ToggleX = 0.0f, ToggleY = 0.0f;
+		CLayout::SeatToggleOffset(Relative, &ToggleX, &ToggleY);
+		EXPECT_LT(std::sqrt(ToggleX * ToggleX + ToggleY * ToggleY), 360.0f) << "seat switch " << Relative;
+
+		// The switch sits above the fan, so its hit circle never covers a card.
+		for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
+		{
+			float X = 0.0f, Y = 0.0f;
+			CLayout::OpponentBackOffset(Relative, Index, MAX_OPPONENT_BACKS, &X, &Y);
+			EXPECT_GT(CardSquareDistance(X, Y, ToggleX, ToggleY), CLayout::BUTTON_HIT_RADIUS) << "switch " << Relative << " card " << Index;
+		}
+	}
+
+	// Every watcher body has to stay clear of both fans in x. Slot 0 is the
+	// closest to the table, at |x| = 480 cos 4 degrees.
+	for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
+	{
+		float X = 0.0f, Y = 0.0f;
+		CLayout::SpectatorOffset(Index, &X, &Y);
+		for(const int Relative : {1, 2})
+		{
+			// A fan occupies y in [seat + 40 - 32, seat + 74 + 32], so a watcher
+			// above or below that band cannot reach it whatever its x is.
+			const float FanTop = aSeatY[Relative] + CLayout::OPPONENT_FIRST_ROW_Y - TEE_HALF;
+			const float FanBottom = aSeatY[Relative] + CLayout::OPPONENT_GROUP_BOTTOM;
+			if(Y + TEE_HALF <= FanTop || Y - TEE_HALF >= FanBottom)
+				continue;
+			const float FanEdge = aSeatX[Relative] + (Relative == 1 ? 1.0f : -1.0f) * CLayout::OPPONENT_GROUP_HALF_WIDTH;
+			const float WatcherEdge = X + (X > 0.0f ? -TEE_HALF : TEE_HALF);
+			EXPECT_GE(std::fabs(WatcherEdge - FanEdge), 20.0f) << "watcher " << Index << " reaches the fan of " << Relative;
+		}
+	}
 }
 
 // The prototype projects a prefix of the hand, and the visible count follows
@@ -1577,12 +1799,10 @@ TEST(DouDizhuPresentation, WholeLayoutIsInsideTheAimingRadius)
 TEST(DouDizhuPresentation, TableRowClearsTheLocalTee)
 {
 	constexpr float HALF_TEE = 32.0f;
-	constexpr float BACK_ROW_STEP_Y = 34.0f;
-	constexpr float BACK_OFFSET_Y = 40.0f;
 
 	// Lowest drawn edge of the opponent back block: second row centre plus half a
 	// card.
-	const float BackBottom = CLayout::OTHER_Y + BACK_OFFSET_Y + BACK_ROW_STEP_Y + HALF_TEE;
+	const float BackBottom = CLayout::OTHER_Y + CLayout::OPPONENT_GROUP_BOTTOM;
 	const float TableTop = CLayout::TABLE_CENTER_Y - HALF_TEE;
 	EXPECT_GT(TableTop, BackBottom) << "the play row must not overlap the opponent backs";
 
@@ -2327,12 +2547,12 @@ TEST(DouDizhuPresentation, SpectatorPositionsFollowOuterArc)
 		EXPECT_GT(Distance, CLOSEST_OLD_COLUMN) << "the arc must be further out than the old columns, position " << Index;
 	}
 
-	// Clear of what the table draws at its edges: the opponent card back blocks
-	// span |x| <= 295, the identity plates sit at |x| = 300, and the played card
-	// row is the band around y = -100. One bound on |x| covers the first two.
-	// The played card row is a horizontal band of 64 unit tall cards around
-	// y = -100 that reaches |x| <= 323, so a slot is clear of it either by being
-	// outside that band or by sitting beyond its extent.
+	// Clear of what the table draws at its edges: a full opponent fan reaches
+	// |x| = 320 (a 140 unit half fan on a seat at 180), the identity plates sit
+	// at |x| = 290, and the played card row is the band around y = -100. The
+	// played row is a horizontal band of 64 unit tall cards around y = -100 that
+	// reaches |x| <= 323, so a slot is clear of it either by being outside that
+	// band or by sitting beyond its extent.
 	constexpr float PLAYED_ROW_HALF_HEIGHT = 32.0f;
 	constexpr float PLAYED_ROW_HALF_WIDTH = 323.0f;
 	for(int Index = 0; Index < 6; Index++)
@@ -2415,7 +2635,7 @@ TEST(DouDizhuPresentation, SpectatorListShowsFiveAndOneOverflow)
 			EXPECT_EQ(Count > CVisualId::SPECTATORS_SHOWN, true);
 			EXPECT_EQ(pTee->m_CardIndex, CVisualId::SPECTATOR_OVERFLOW);
 			EXPECT_EQ(pTee->m_Slot, CVisualId::Spectator(CVisualId::SPECTATOR_OVERFLOW));
-			EXPECT_STREQ(pTee->m_aName, "超出5个");
+			EXPECT_STREQ(pTee->m_aName, "More than 5");
 			EXPECT_STREQ(pTee->m_aSkin, "default");
 			EXPECT_EQ(pTee->m_Country, -1);
 			EXPECT_EQ(pTee->m_UseCustomColor, 0);
@@ -2599,7 +2819,7 @@ TEST(DouDizhuPresentation, SpectatorOverflowIsIdenticalInEveryTableView)
 	EXPECT_EQ(pOverflow->m_CardIndex, CVisualId::SPECTATOR_OVERFLOW);
 	EXPECT_EQ(pOverflow->m_Seat, -1);
 	EXPECT_EQ(pOverflow->m_RelativeSeat, -1);
-	EXPECT_STREQ(pOverflow->m_aName, "超出5个");
+	EXPECT_STREQ(pOverflow->m_aName, "More than 5");
 	EXPECT_STREQ(pOverflow->m_aSkin, "default");
 	EXPECT_EQ(pOverflow->m_Direction, 0);
 	EXPECT_EQ(pOverflow->m_Jumped, 0);
@@ -3275,4 +3495,186 @@ TEST(DouDizhuInput, NeutralizeFixedViewClearsMovementKeepsFlagsAndCursor)
 	EXPECT_EQ(Input.m_TargetX, -200) << "the table is aimed with the cursor";
 	EXPECT_EQ(Input.m_TargetY, 90);
 	EXPECT_EQ(Input.m_PlayerFlags, PLAYERFLAG_SCOREBOARD) << "clearing the flags would break chat and the scoreboard";
+}
+
+// The three room hints are captions of the room button, so they share its row
+// instead of floating in the band under the grid. Only the button is hit tested;
+// the bodies are the fully transparent skin and carry nothing but their plate.
+TEST(DouDizhuPresentation, ResourceHintsShareTheButtonRow)
+{
+	EXPECT_FLOAT_EQ(CLayout::RESOURCE_HINT_Y, CLayout::BUTTON_Y);
+
+	CProjectionInput Input = ResourceInput(5);
+	const CProjection Projection = BuildResourceProjection(Input);
+	int Hints = 0;
+	for(const CVisualTee &Tee : Projection.m_Tees)
+	{
+		if(Tee.m_Role != EVisualRole::HINT)
+			continue;
+		EXPECT_FLOAT_EQ(Tee.m_Y, CLayout::BUTTON_Y) << "hint " << Hints;
+		EXPECT_STREQ(Tee.m_aSkin, "ddz1_transparent");
+		Hints++;
+	}
+	EXPECT_EQ(Hints, CVisualId::RESOURCE_HINTS);
+
+	// The same row must not turn the hint into a pressable object. The middle
+	// line is the button itself, so its slot answers for the button; the two side
+	// lines are outside every button and answer for nothing.
+	EXPECT_EQ(HitTestButton(Input, 0.0f, CLayout::BUTTON_Y), 1);
+	EXPECT_EQ(HitTestButton(Input, -CLayout::RESOURCE_HINT_STEP_X, CLayout::BUTTON_Y), -1);
+	EXPECT_EQ(HitTestButton(Input, CLayout::RESOURCE_HINT_STEP_X, CLayout::BUTTON_Y), -1);
+}
+
+// Only the viewer's own body is replaced while that viewer spectates. Every
+// other object keeps its own skin, and the replacement is the transparent atlas,
+// so the custom colour and the real `TeeInfos` stay untouched.
+TEST(DouDizhuPresentation, LocalProjectionSkinOnlyHidesTheOwnSpectator)
+{
+	EXPECT_STREQ(LocalProjectionSkin(true, "ddz1_jb"), "ddz1_transparent");
+	EXPECT_STREQ(LocalProjectionSkin(true, ""), "ddz1_transparent");
+	EXPECT_STREQ(LocalProjectionSkin(true, nullptr), "ddz1_transparent");
+	EXPECT_STREQ(LocalProjectionSkin(false, "ddz1_jb"), "ddz1_jb");
+	EXPECT_STREQ(LocalProjectionSkin(false, ""), "default");
+	EXPECT_STREQ(LocalProjectionSkin(false, nullptr), "default");
+}
+
+// The room hints and the code prompt are written by the mod, so they follow the
+// language of the viewer. Every section is a single name field, which holds 15
+// bytes: too long a string would be cut by the client mid sequence.
+TEST(DouDizhuPresentation, WrittenLabelsFollowTheLanguage)
+{
+	const char *const s_apHintsEn[] = {"F1: see PM", "Follow PM", "F1: skin URL"};
+	const char *const s_apHintsZh[] = {"按F1看私聊", "按私聊操作", "F1设皮肤URL"};
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		CProjectionInput Input = ResourceInput(5);
+		Input.m_Language = Language;
+		const CProjection Projection = BuildResourceProjection(Input);
+		int Hints = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::HINT)
+				continue;
+			ASSERT_LT(Hints, CVisualId::RESOURCE_HINTS);
+			const char *pExpected = Language == ELanguage::ZH ? s_apHintsZh[Hints] : s_apHintsEn[Hints];
+			EXPECT_STREQ(Tee.m_aName, pExpected) << "hint " << Hints;
+			EXPECT_LE(std::strlen(Tee.m_aName), 15u) << "hint " << Hints << " is longer than a name field";
+			Hints++;
+		}
+		EXPECT_EQ(Hints, CVisualId::RESOURCE_HINTS);
+	}
+
+	const char *const s_apPromptEn[] = {"IN ORDER", "CLICK THE", "CARDS"};
+	const char *const s_apPromptZh[] = {"请按顺序", "点击以下", "卡牌"};
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		CVerificationRoom Room;
+		ASSERT_TRUE(Room.Begin(0, s_aSeed));
+		CProjectionInput Input;
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[0] = true;
+		BuildVisualIdMap(aOccupied, 0, Input.m_aVisualId);
+		Input.m_ViewerClientId = 0;
+		Input.m_SeatCount = 3;
+		Input.m_Language = Language;
+		Input.m_pVerification = &Room.Challenge(0);
+		Input.m_VerificationVisible = true;
+		Input.m_aButtons[1] = true;
+		Input.m_apButtonNames[1] = "Confirm";
+		const CProjection Projection = BuildVerificationProjection(Input);
+		int Prompt = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::HINT)
+				continue;
+			// The four hint objects are three prompt sections plus the status, so
+			// only the first three are compared against the prompt.
+			if(Prompt >= 3)
+				break;
+			const char *pExpected = Language == ELanguage::ZH ? s_apPromptZh[Prompt] : s_apPromptEn[Prompt];
+			EXPECT_STREQ(Tee.m_aName, pExpected) << "prompt " << Prompt;
+			EXPECT_LE(std::strlen(Tee.m_aName), 15u) << "prompt " << Prompt;
+			Prompt++;
+		}
+		EXPECT_EQ(Prompt, 3);
+	}
+}
+
+// The commit hint and the watcher overflow are the two remaining labels the mod
+// writes. The overflow indicator is a single object, so it is the same text in
+// every table view for one language.
+TEST(DouDizhuPresentation, HintAndOverflowFollowTheLanguage)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		CTestInput Acting;
+		Acting.SyncWithSession(Session);
+		Acting.m_Input.m_ViewerActs = true;
+		Acting.m_Input.m_Language = Language;
+		const CProjection Projection = BuildProjection(Session, 0, Acting.m_Input);
+		const char *pExpected = Language == ELanguage::ZH ? "空格/点击" : "SPACE / CLICK";
+		int Hints = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::HINT)
+				continue;
+			EXPECT_STREQ(Tee.m_aName, pExpected);
+			EXPECT_LE(std::strlen(Tee.m_aName), 15u);
+			Hints++;
+		}
+		EXPECT_EQ(Hints, 1);
+	}
+
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		CTestInput Test = MakeSpectatorInput(CVisualId::SPECTATORS_SHOWN + 1);
+		FillSpectator(Test, CVisualId::SPECTATORS_SHOWN + 1);
+		Test.m_Input.m_Language = Language;
+		const CProjection Projection = BuildProjection(CTableSession(), -1, Test.m_Input);
+		const std::vector<const CVisualTee *> Watchers = SpectatorTees(Projection);
+		ASSERT_EQ(Watchers.size(), static_cast<size_t>(CVisualId::SPECTATORS_SHOWN + 1));
+		const char *pExpected = Language == ELanguage::ZH ? "超出5个" : "More than 5";
+		EXPECT_STREQ(Watchers.back()->m_aName, pExpected);
+		EXPECT_LE(std::strlen(Watchers.back()->m_aName), 15u);
+	}
+}
+
+// A seat plate names the role in the viewer's language. The English form stays
+// the international one, and the Chinese form still fits the name field.
+TEST(DouDizhuPresentation, SeatRoleLabelsFollowTheLanguage)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	const int Landlord = Session.LandlordSeat();
+	ASSERT_GE(Landlord, 0);
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		CTestInput Test;
+		Test.SyncWithSession(Session);
+		Test.m_Input.m_Language = Language;
+		const CProjection Projection = BuildProjection(Session, 0, Test.m_Input);
+		int Roles = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role != EVisualRole::SEAT_LABEL)
+				continue;
+			const bool IsLandlord = Tee.m_Seat == Landlord;
+			const char *pExpected = Language == ELanguage::ZH ? (IsLandlord ? "地主" : "农民") :
+															(IsLandlord ? "LANDLORD" : "FARMER");
+			EXPECT_STREQ(Tee.m_aName, pExpected) << "seat " << Tee.m_Seat;
+			EXPECT_LE(std::strlen(Tee.m_aName), 15u);
+			Roles++;
+		}
+		EXPECT_EQ(Roles, 3);
+	}
+}
+
+// A projection input starts in English: the controller overwrites it with the
+// language of the viewer, and a demo client that has no country reads English.
+TEST(DouDizhuPresentation, ProjectionInputDefaultsToEnglish)
+{
+	CProjectionInput Input;
+	EXPECT_EQ(Input.m_Language, ELanguage::EN);
 }

@@ -147,7 +147,7 @@ class MirrorTestCase(unittest.TestCase):
 
 
 class InitialSync(MirrorTestCase):
-    def test_writes_normal_and_uhd_skips_community(self) -> None:
+    def test_writes_normal_community_and_uhd(self) -> None:
         self.server.add("plain")
         self.server.add("Fancy Cat", uhd=True)
         self.server.add("Holiday", skin_type="community", uhd=True)
@@ -157,32 +157,51 @@ class InitialSync(MirrorTestCase):
         self.assertTrue(self.image("plain.png"))
         self.assertTrue(self.image("Fancy Cat.png"))
         self.assertTrue(self.image("uhd/Fancy Cat.png"))
-        self.assertFalse((self.public / "skins" / "community").exists())
-        self.assertEqual(len(result.added), 3)
+        self.assertTrue(self.image("community/Holiday.png"))
+        self.assertTrue(self.image("community/uhd/Holiday.png"))
+        self.assertEqual(len(result.added), 5)
         self.assertTrue(result.changed)
         manifest = json.loads((self.mirror / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], mirror.SCHEMA_VERSION)
-        self.assertEqual(len(manifest["skins"]), 2)
-        self.assertEqual(manifest["skipped_community"], 1)
-        self.assertFalse(any(item["name"] == "Holiday" for item in manifest["skins"]))
+        self.assertEqual(len(manifest["skins"]), 3)
+        types = {item["type"] for item in manifest["skins"]}
+        self.assertEqual(types, {"normal", "community"})
         record = next(item for item in manifest["skins"] if item["name"] == "Fancy Cat")
         self.assertEqual(record["standard"]["path"], "Fancy Cat.png")
         self.assertEqual(record["uhd"]["path"], "uhd/Fancy Cat.png")
         self.assertEqual(record["license"], "CC0")
+        community = next(item for item in manifest["skins"] if item["name"] == "Holiday")
+        self.assertEqual(community["standard"]["path"], "community/Holiday.png")
+        self.assertEqual(community["standard"]["url"], self.server.base + "community/Holiday.png")
+        self.assertEqual(community["uhd"]["path"], "community/uhd/Holiday.png")
 
-    def test_community_images_are_never_requested(self) -> None:
+    def test_community_images_are_requested_from_the_community_prefix(self) -> None:
         self.server.add("plain")
         self.server.add("Holiday", skin_type="community", uhd=True)
 
         self.sync()
 
-        self.assertFalse([path for path in self.server.requests if "/community/" in path])
+        community_requests = [path for path in self.server.requests if "/community/" in path]
+        self.assertTrue(community_requests)
+        self.assertTrue(any(path.endswith("/community/Holiday.png") for path in community_requests))
+        self.assertTrue(any(path.endswith("/community/uhd/Holiday.png") for path in community_requests))
 
-    def test_only_community_catalog_is_rejected(self) -> None:
+    def test_only_community_catalog_is_mirrored(self) -> None:
         self.server.add("Holiday", skin_type="community")
-        with self.assertRaises(mirror.SyncError):
-            self.sync()
-        self.assertFalse((self.public / "skins").exists())
+        self.sync()
+        self.assertTrue(self.image("community/Holiday.png"))
+
+    def test_same_name_in_both_categories_keeps_two_files(self) -> None:
+        self.server.add("Shared")
+        self.server.add("Shared", skin_type="community")
+
+        self.sync()
+
+        self.assertTrue(self.image("Shared.png"))
+        self.assertTrue(self.image("community/Shared.png"))
+        self.assertNotEqual(self.image("Shared.png"), self.image("community/Shared.png"))
+        manifest = json.loads((self.mirror / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["skins"]), 2)
 
     def test_manifest_keeps_catalog_metadata_verbatim(self) -> None:
         self.server.add("Mystery", creator="", license="unknown")
@@ -208,8 +227,10 @@ class RepeatedSync(MirrorTestCase):
     def test_second_run_downloads_nothing(self) -> None:
         self.server.add("plain")
         self.server.add("other")
+        self.server.add("community one", skin_type="community", uhd=True)
         self.sync()
         first_bytes = self.image("plain.png")
+        community_bytes = self.image("community/community one.png")
         self.server.requests.clear()
 
         result = self.sync()
@@ -220,6 +241,17 @@ class RepeatedSync(MirrorTestCase):
         self.assertEqual(result.updated, [])
         self.assertEqual(result.downloaded_bytes, 0)
         self.assertEqual(self.image("plain.png"), first_bytes)
+        self.assertEqual(self.image("community/community one.png"), community_bytes)
+
+    def test_missing_community_copy_is_restored(self) -> None:
+        self.server.add("Holiday", skin_type="community", uhd=True)
+        self.sync()
+        (self.public / "skins" / "community" / "Holiday.png").unlink()
+        (self.public / "skins" / "community" / "uhd" / "Holiday.png").unlink()
+        result = self.sync()
+        self.assertEqual(sorted(result.added), ["community/Holiday.png", "community/uhd/Holiday.png"])
+        self.assertTrue(self.image("community/Holiday.png"))
+        self.assertTrue(self.image("community/uhd/Holiday.png"))
 
     def test_changed_upstream_image_is_replaced(self) -> None:
         self.server.add("plain")
@@ -244,9 +276,25 @@ class ScopeProtection(MirrorTestCase):
         (self.public / "skins" / "ddz1_back.png").write_bytes(make_png())
         (self.public / "skins" / "notes.txt").write_text("hand written", encoding="utf-8")
         self.server.add("plain")
+        self.server.add("Holiday", skin_type="community")
         self.sync()
         self.assertTrue((self.public / "skins" / "ddz1_back.png").is_file())
         self.assertTrue((self.public / "skins" / "notes.txt").is_file())
+        self.assertTrue((self.public / "skins" / "community" / "Holiday.png").is_file())
+
+    def test_removed_community_entry_deletes_only_its_image(self) -> None:
+        self.server.add("keep")
+        self.server.add("Holiday", skin_type="community", uhd=True)
+        self.sync()
+        community_file = self.public / "skins" / "community" / "Holiday.png"
+        community_uhd = self.public / "skins" / "community" / "uhd" / "Holiday.png"
+        self.assertTrue(community_file.is_file())
+        self.server.catalog["skins"] = [entry for entry in self.server.catalog["skins"] if entry["name"] != "Holiday"]
+        result = self.sync()
+        self.assertEqual(sorted(result.removed), ["community/Holiday.png", "community/uhd/Holiday.png"])
+        self.assertFalse(community_file.exists())
+        self.assertFalse(community_uhd.exists())
+        self.assertTrue(self.image("keep.png"))
 
     def test_removed_catalog_entry_deletes_only_its_image(self) -> None:
         self.server.add("keep")
@@ -276,6 +324,17 @@ class FailureKeepsPreviousMirror(MirrorTestCase):
         self.assertEqual(self.image("stable.png"), before)
         self.assertFalse((self.public / "skins" / "broken.png").exists())
         self.assertEqual((self.mirror / "manifest.json").read_bytes(), manifest_before)
+
+    def test_invalid_community_png_is_rejected_before_publish(self) -> None:
+        self.server.add("stable")
+        self.sync()
+        before = self.image("stable.png")
+        self.server.add("Holiday", skin_type="community")
+        self.server.images["/community/Holiday.png"] = b"not a png at all"
+        with self.assertRaises(mirror.SyncError):
+            self.sync()
+        self.assertFalse((self.public / "skins" / "community" / "Holiday.png").exists())
+        self.assertEqual(self.image("stable.png"), before)
 
     def test_invalid_png_is_rejected_before_publish(self) -> None:
         self.server.add("stable")
@@ -314,6 +373,12 @@ class CatalogValidation(MirrorTestCase):
     def test_rejects_case_only_collision(self) -> None:
         self.server.add("Tee")
         self.server.add("tee")
+        with self.assertRaises(mirror.SyncError):
+            self.sync()
+
+    def test_rejects_case_only_collision_in_community(self) -> None:
+        self.server.add("Tee", skin_type="community")
+        self.server.add("tee", skin_type="community")
         with self.assertRaises(mirror.SyncError):
             self.sync()
 
@@ -381,12 +446,12 @@ class CheckMirror(MirrorTestCase):
         # the contract, the count is reported for humans.
         mirror.check_mirror(self.public, self.mirror)
 
-    def test_rejects_manifest_with_community_records(self) -> None:
+    def test_rejects_manifest_with_unknown_type(self) -> None:
         self.server.add("plain")
         self.sync()
         path = self.mirror / "manifest.json"
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        manifest["skins"][0]["type"] = "community"
+        manifest["skins"][0]["type"] = "template"
         path.write_text(json.dumps(manifest), encoding="utf-8")
         with self.assertRaises(mirror.SyncError):
             mirror.check_mirror(self.public, self.mirror)

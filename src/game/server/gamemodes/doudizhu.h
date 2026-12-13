@@ -61,6 +61,7 @@ public:
 
 	// Snapshot value hooks.
 	void ModifyCharacterSnapshot(int SnappingClient, CCharacter *pCharacter, CNetObj_Character *pStock, CNetObj_DDNetCharacter *pDDNet) override;
+	void ModifyClientInfoSnapshot(int SnappingClient, CPlayer *pPlayer, CNetObj_ClientInfo *pInfo) override;
 	int GameInfoFlags2() const override;
 	// Real names are part of the composition now: avatars and the chat stand-ins
 	// carry them, so the cached client info must stay in sync like in any other
@@ -74,6 +75,15 @@ public:
 	// jump survive in the resource room and the lobby; the table and the
 	// spectator view lose them as well. Returns true when the packet changed.
 	bool FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput) override;
+
+	// A player who watches the table reads `/lang` to change the language of the
+	// mod's own texts. The line is consumed here and never becomes chat.
+	bool HandleChatCommand(int ClientId, const char *pText) override;
+	// The built in default strings are bilingual, which the server cannot split
+	// per receiver. A Dou Dizhu deployment that still uses them gets a single
+	// language variant; a customised string is returned untouched.
+	const char *MotdForClient(int ClientId) const override;
+	const char *WelcomeForClient(int ClientId) const override;
 
 	// Routes chat of a real client through a per receiver stand-in, because the
 	// real player objects of the table are suppressed in every foreign snapshot
@@ -105,6 +115,20 @@ private:
 	doudizhu::ERegion m_aRegion[MAX_CLIENTS] = {};
 	// Where the client stood before it started spectating. Restored on leave.
 	doudizhu::ERegion m_aSpectateReturn[MAX_CLIENTS] = {};
+	// Language of the mod's own texts per connection. The initial value is
+	// inferred from the reported country; a `/lang` choice overrides it and is
+	// kept across a map reset. Cleared on disconnect, so a reused client id
+	// does not inherit the previous player's choice.
+	doudizhu::ELanguage m_aLanguage[MAX_CLIENTS] = {};
+	bool m_aLanguageOverride[MAX_CLIENTS] = {};
+
+	// Language of one connection: the manual choice when there is one,
+	// otherwise what the country it reported implies right now.
+	doudizhu::ELanguage LanguageFor(int ClientId) const;
+	// Sends one line in the language of the receiver. The English text is the
+	// server log wording; only the player facing copy is translated.
+	void SayLang(int ClientId, const char *pEnglish, const char *pChinese);
+
 	// Display identity per seat, refreshed from the real client while it holds
 	// the seat and replaced by a generated AI identity once the server drives it.
 	doudizhu::CVisualIdentity m_aSeatIdentity[doudizhu::MAX_SEATS];

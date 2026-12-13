@@ -2,7 +2,7 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta4`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 里的 MOTD/welcome 默认值含同一版本字面量（该文件不能引用版本头，只能手写），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、材质与地图包地址、文档地址。
+当前版本：模组 `v0.0.1-beta4`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 里的 MOTD/welcome 默认值含同一版本字面量（该文件不能引用版本头，只能手写），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、材质与地图包地址、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
 CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档；`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
@@ -141,7 +141,18 @@ sv_ddz_skin_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/"
 
 地址只存在于配置，不存在于二进制。C++ 代码里没有任何部署域名，改配置即可换材质源。
 
-同一个基址还托管官方 DDNet 皮肤库中 `normal` 记录的静态镜像：`skins/<name>.png` 与 `skins/uhd/<name>.png`。`community` 皮肤走另一个客户端变量、默认关闭，本服务器也不下发，因此不在镜像范围内。这不需要客户端改动，也不需要任何重定向：玩家穿着官方库里的 normal 皮肤时，客户端请求的就是这些路径。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步，也可以用 `python tools/doudizhu/sync_official_skins.py` 手动刷新。
+同一个基址还托管官方 DDNet 皮肤库的静态镜像，覆盖目录中的 `normal` 与 `community` 两类记录：前者在 `skins/<name>.png` 与 `skins/uhd/<name>.png`，后者在 `skins/community/<name>.png` 与 `skins/community/uhd/<name>.png`。这不需要客户端改动，也不需要任何重定向：玩家穿官方库里的皮肤时，客户端请求的就是这些路径。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步，也可以用 `python tools/doudizhu/sync_official_skins.py` 手动刷新。
+
+### 私聊下发的三条消息
+
+服务端在私聊里分三条独立消息下发。开启了 community 皮肤下载的客户端只用 `cl_skin_community_download_url`，不回退到 `cl_skin_download_url`，所以两条命令都要设：
+
+```
+cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
+cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins/community/
+```
+
+第一条消息是操作说明（按 F1 后依次输入下面两条配置），第二条只含 `cl_skin_download_url` 一行，第三条只含 `cl_skin_community_download_url` 一行；分开发送是为了让客户端把每条命令单独当成一行输入。community 那一行由配置里的基址补 `community/` 得到，服务端在原基址缺尾斜杠时会先补齐；`sv_ddz_skin_download_url` 本身不需要写成 community 路径。自定义牌面同时发布在 `skins/` 与 `skins/community/` 两处，正是为了让这两种客户端都能取到 `ddz1_*`。
 
 ## 五、客户端侧的加载流程
 
@@ -154,7 +165,27 @@ sv_ddz_skin_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/"
 
 如果验证码一直没通过，服务端每 10 秒会私聊一次材质下载指引，直到进入大厅为止。
 
-## 六、本地构建
+不上桌而选 SPECTATE 时，自己的 tee 会在旁观视角里换成透明皮肤：牌桌和手牌区就在那个位置，实体 tee 会挡住它们。这只改本地看到的自己，其他玩家看到的仍是玩家设置的皮肤；旁观列表里的头像同理保留原皮肤。
+
+## 六、界面语言
+
+模组自己产生的文字有两种版本：聊天提示、错误原因、状态行、座位身份牌、材质房间与验证房间的固定标注。收件人读哪一版由服务端按上报地区推断：156（中国大陆）、344（香港）、446（澳门）、158（台湾）先用中文，其余地区与未上报地区用英文。这是一项可覆盖的偏好推断，不是读取了客户端的界面语言 —— DDNet 0.6 协议不传 `cl_languagefile`，服务端拿不到。
+
+玩家可以随时在聊天框输入：
+
+```
+/lang zh      切到中文
+/lang en      切到英文
+/lang auto    恢复按上报地区自动选择
+```
+
+`/lang` 不受禁言与刷屏检查影响，被禁言的玩家也能切换。进服 MOTD 里写明了这条命令。
+
+不翻译的内容：皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称与 AI 名字、自由聊天。这些是资源标识或玩家数据，翻译后反而对不上文件与人物。牌桌上的 `LANDLORD` / `FARMER` 身份牌属于模组文字，中文读者看到的是「地主」/「农民」。
+
+服务端所有者自己写的 `sv_motd` / `sv_welcome` 原样下发。仓库内置的那两条双语默认串是例外：检测到配置仍等于内置值时，服务端改为按语言给出单语版本。判断用精确字节比较，改过一个字符就会被当作自定义内容。
+
+## 七、本地构建
 
 ```sh
 cmake -S . -B build -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTEST=ON -DCMAKE_BUILD_TYPE=Release
@@ -165,7 +196,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 
 Windows 上需要 MSVC，并且 Rust 使用原生 MSVC 目标；如果用 MinGW 交叉编译，必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`，否则 cargo 产出 `.lib` 而链接器在找 `.a`。
 
-## 七、下一步
+## 八、下一步
 
 - 想知道房间里发生了什么：[规则与房间流程](gameplay.md)
 - 想知道画面是怎么拼出来的：[架构与投影机制](architecture.md)

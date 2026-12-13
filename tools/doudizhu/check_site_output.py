@@ -44,11 +44,16 @@ def check(dist: pathlib.Path, source: pathlib.Path, images_dir: pathlib.Path, mi
 
     expected = sorted(check_skins.manifest(source))
     skin_dir = dist / "skins"
-    skins = sorted(path.name.removesuffix(".png") for path in skin_dir.glob(f"{SKIN_PREFIX}*.png")) if skin_dir.is_dir() else []
-    if skins != expected:
-        missing = sorted(set(expected) - set(skins))
-        extra = sorted(set(skins) - set(expected))
-        raise CheckError(f"{skin_dir} does not match the manifest (missing: {missing[:5]}, extra: {extra[:5]})")
+    # The game's own skins are published at both base URLs: a client with
+    # `cl_download_community_skins 1` takes every skin, including `ddz1_*`, from
+    # `skins/community/`, and the client does not fall back to `skins/`.
+    skin_dirs = [skin_dir, skin_dir / "community"]
+    for directory in skin_dirs:
+        skins = sorted(path.name.removesuffix(".png") for path in directory.glob(f"{SKIN_PREFIX}*.png")) if directory.is_dir() else []
+        if skins != expected:
+            missing = sorted(set(expected) - set(skins))
+            extra = sorted(set(skins) - set(expected))
+            raise CheckError(f"{directory} does not match the manifest (missing: {missing[:5]}, extra: {extra[:5]})")
 
     archive_path = dist / "downloads" / "doudizhu-assets.zip"
     if not archive_path.is_file():
@@ -67,7 +72,7 @@ def check(dist: pathlib.Path, source: pathlib.Path, images_dir: pathlib.Path, mi
         )
 
     print(
-        f"site: {dist} (index.html present, {len(skins)} skins matching the manifest, "
+        f"site: {dist} (index.html present, {len(expected)} skins matching the manifest in both skin roots, "
         f"{len(deployed_images)} screenshots, archive with {len(members)} members)"
     )
     if mirror_dir is not None:

@@ -48,7 +48,7 @@ doudizhu_assets → 依赖 doudizhu_map
 - 权限位固定为 `0o100644`，`create_system = 3`。
 - 先写临时文件再 `os.replace`，失败不会留下半个包。
 
-因此同一批输入两次打包得到完全相同的 SHA-256。当前产物 391022 字节、80 个成员（1 张地图 + 79 张材质），SHA-256 `d53e61b4b1c06452e41c9a90c65217492261af9d3edb89ded6e2405cabb6ef6d`。
+因此同一批输入两次打包得到完全相同的 SHA-256。当前产物 391111 字节、80 个成员（1 张地图 + 79 张材质），SHA-256 `9a72cff2ec46670852b8e3d79985e12b1aebdd41ecca87d5f9ccdcb8ff21720e`；其中地图为 26037 字节、SHA-256 `ebf34d30583909e71cf84df73f14450164feeee2eaf5465135cf8eefb84602a5`。包大小随地图 quads 变化，改座垫等几何后这两个数值会变，不能当成固定常量。
 
 打包前会逐个校验：
 
@@ -64,10 +64,13 @@ doudizhu_assets → 依赖 doudizhu_map
 
 ```
 docs/public/skins/ddz1_*.png              79 张，供客户端逐张下载
+docs/public/skins/community/ddz1_*.png    同一批 79 张，供 community 基址下载
 docs/public/downloads/doudizhu-assets.zip 完整材质包
 ```
 
-清理时只删 `skins/` 下不在清单里的 `ddz1_*.png`，不碰目录中的其他文件。这一步是幂等的，可以反复运行。
+自定义牌面同时写入根目录与 `skins/community/`。原因是客户端变量 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`：玩家若在游戏内选中 `ddz1_*`，客户端就走 community 基址。只发布一份会让这些玩家看到默认 tee。ZIP 仍是单份，79 张只算一次。
+
+两个目录各自清理：删掉不在清单里的 `ddz1_*.png`，不碰目录中的其他文件。这一步是幂等的，可以反复运行。
 
 这样做的目的是避免再搭一个 Web 服务器：文档站本身就是材质源，客户端按 `cl_skin_download_url` 逐张下载，用户也可以直接下载整包。
 
@@ -78,38 +81,45 @@ docs/public/downloads/doudizhu-assets.zip 完整材质包
 客户端被指向本服务器后，`cl_skin_download_url` 只有一个基址，不会先试这里、失败再回退到 DDNet 官方数据库。玩家的皮肤若只存在于官方库，缺文件时客户端只会画默认 tee。`docs/public/skins/` 因此同时存放官方库的静态镜像，目录结构沿用官方路径，不需要任何重定向：
 
 ```
-docs/public/skins/<name>.png     官方 normal 皮肤
-docs/public/skins/uhd/<name>.png 同一张皮肤的 UHD 版本
+docs/public/skins/<name>.png                   官方 normal 皮肤
+docs/public/skins/uhd/<name>.png               同一张皮肤的 UHD 版本
+docs/public/skins/community/<name>.png         官方 community 皮肤
+docs/public/skins/community/uhd/<name>.png     同一张社区皮肤的 UHD 版本
+docs/public/skins/community/ddz1_*.png         自定义牌面（79 张，见上一节）
 ```
 
-只镜像目录中 `type` 为 `normal` 的记录。`community` 类型走另一个基址（客户端变量 `cl_skin_community_download_url`，默认关闭，本服务器不下发），客户端不会向本服务器请求这些路径，因此镜像不生成 `docs/public/skins/community/`。
+`normal` 与 `community` 两类都要镜像。官方库把社区投稿放在独立的 `community` 子路径下，客户端用 `cl_skin_community_download_url` 指向它；只镜像 `normal` 时，凡是皮肤来自社区库的玩家在本服务器都会退回默认 tee。
 
-镜像由 `tools/doudizhu/sync_official_skins.py` 生成，数据源是官方站自己的目录 `<https://skins.ddnet.org/skin/skins.json>`。2026-12-12 快照：目录共 2176 条记录，其中 1005 条 `normal`（含 297 条 UHD 变体），镜像产出 1302 个 PNG；1171 条 `community` 记录被跳过。
+镜像由 `tools/doudizhu/sync_official_skins.py` 生成，数据源是官方站自己的目录 `<https://skins.ddnet.org/skin/skins.json>`。2026-12-12 快照：目录共 2176 条记录，其中 1005 条 `normal`、1171 条 `community`；镜像产出 3045 个 PNG，即 normal 1005 张 + UHD 297 张、community 1171 张 + UHD 572 张。自定义牌面另占 `skins/community/` 的 79 个名字。
 
 同步是事务性的：所有新文件先下载并逐张校验（PNG 签名、chunk 链到 IEND、大小上限 20 MiB），全部通过后才落盘。中途任何失败都返回非零并保留上一版镜像，不会发布一个缺牌的目录。重跑时对已有文件发 `If-None-Match` 条件请求，官方返回 304 就不重复下载；上游图片被替换时返回 200 与新字节，脚本据此更新。
 
-`.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 运行一次，也可手动 `workflow_dispatch`。只有检测到变化才提交 `chore: sync DDNet skin mirror`，且只 `git add` 上述两个目录；提交后还有一步断言镜像中只含 `normal` 记录且不存在 `skins/community/`。这次提交会触发普通构建与 Pages 部署，工作流本身不部署。
+`.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 运行一次，也可手动 `workflow_dispatch`。只有检测到变化才提交 `chore: sync DDNet skin mirror`，且只 `git add` `docs/public/skins/` 与 `docs/public/mirrors/ddnet-skins/`。提交后还有一步断言镜像覆盖了目录中全部 `normal` 与 `community` 记录。这次提交会触发普通构建与 Pages 部署，工作流本身不部署。
+
+workflow 的提交范围有一个例外要注意：`git add docs/public/skins/` 会把 `skins/community/ddz1_*.png` 一并暂存，但这些文件由 `package_assets.py` 从 `data/skins/` 重新生成，内容相同，提交不会产生额外变化。
 
 ### 授权
 
-目录中每条被镜像记录的 `creator` 与 `license` 标签被原样写入 `docs/public/mirrors/ddnet-skins/manifest.json` 与该目录下的 `LICENSES.md`。官方库的许可并非统一：实测包含 CC BY、CC BY-SA、CC BY-NC-SA、CC BY-NC-ND、CC0、zlib 与 `unknown`。镜像不改写这些标签，不把 `unknown` 解释为可自由使用，也不代表本仓库对任何皮肤再授权。`source-skins.json` 保留完整的原始目录（含被跳过的 community 记录），便于追溯。
+目录中每条被镜像记录的 `creator` 与 `license` 标签被原样写入 `docs/public/mirrors/ddnet-skins/manifest.json` 与该目录下的 `LICENSES.md`。官方库的许可并非统一：实测包含 CC BY、CC BY-SA、CC BY-NC-SA、CC BY-NC-ND、CC0、zlib 与 `unknown`。镜像不改写这些标签，不把 `unknown` 解释为可自由使用，也不代表本仓库对任何皮肤再授权。`source-skins.json` 保留完整的原始目录，便于逐条追溯。
 
 ## 六、客户端如何取材质
 
-服务端的 `sv_ddz_skin_download_url` 通过私聊下发给客户端：
+服务端的 `sv_ddz_skin_download_url` 通过私聊下发给客户端，共三条独立消息：一条操作说明，随后两条各含一条配置：
 
 ```
 cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
+cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins/community/
 ```
 
-客户端把基址与文件名直接拼接，因此结尾的 `/` 必须保留。对应的原始文件地址形如：
+三条消息分开下发，客户端把每条命令当作单独一行输入。基址与文件名直接拼接，因此两条命令结尾的 `/` 都必须保留；community 基址由 normal 基址加 `community/` 得到，服务端在拼接时补齐尾斜杠。对应的原始文件地址形如：
 
 ```
 https://landminehq.github.io/ddnet-doudizhu/skins/ddz1_back.png
+https://landminehq.github.io/ddnet-doudizhu/skins/community/ddz1_back.png
 https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip
 ```
 
-这两个地址是部署目标。在本仓库推送并启用 GitHub Pages 之前，它们是未验证的；仓库内的构建只保证生成的静态文件结构正确。
+这几个地址是部署目标。在本仓库推送并启用 GitHub Pages 之前，它们是未验证的；仓库内的构建只保证生成的静态文件结构正确。
 
 GitHub Pages 的静态文件不需要额外 token，克隆仓库后本地也能用任意静态服务器复现同样的目录结构。
 
@@ -141,7 +151,7 @@ python tools/doudizhu/check_build_outputs.py \
   --map build/data/maps/doudizhu.map \
   --archive build/data/doudizhu-assets.zip
 
-# 刷新官方皮肤镜像（需要网络，约 3000 个文件）
+# 刷新官方皮肤镜像（需要网络，约 3000 张图片、normal 与 community 两个分类）
 python tools/doudizhu/sync_official_skins.py
 
 # 只校验现有镜像与清单是否一致，不联网

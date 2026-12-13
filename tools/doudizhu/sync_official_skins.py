@@ -7,15 +7,17 @@ the requested file is missing, GitHub Pages answers 404 and the client draws the
 default tee. This script removes that gap by copying the official database into
 the same static directory, under the names the client already requests:
 
-    skins/<name>.png       official "normal" skin
-    skins/uhd/<name>.png   the same skin, UHD variant
+    skins/<name>.png                  official "normal" skin
+    skins/uhd/<name>.png              the same skin, UHD variant
+    skins/community/<name>.png        official "community" skin
+    skins/community/uhd/<name>.png    the same skin, UHD variant
 
-That is exactly the URL layout of the official client default
-`cl_skin_download_url`, so no client change and no redirect is required. The
-catalog's `community` entries are deliberately not mirrored: they live under a
-second base URL (`cl_skin_community_download_url`) that this server does not
-hand out, so no client would ever ask for them here. The Dou Dizhu card art
-keeps its own `ddz1_*` namespace and is not touched by this script.
+That is exactly the URL layout of the official client defaults
+`cl_skin_download_url` and `cl_skin_community_download_url`, so no client change
+and no redirect is required. A client with `cl_download_community_skins 0`
+requests the first pair; one with the switch on requests the second pair. The
+Dou Dizhu card art keeps its own `ddz1_*` namespace and is not touched by this
+script.
 
 Source of truth is the catalog the official site itself loads,
 `<source-base>/skins.json`, plus one PNG per catalog entry. Each mirrored PNG is
@@ -73,11 +75,10 @@ USER_AGENT = "ddnet-doudizhu-skin-mirror/1 (+https://github.com/LandmineHQ/ddnet
 REQUEST_TIMEOUT = 30.0
 MAX_WORKERS = 8
 RETRY_DELAYS = (1.0, 2.0, 4.0)
-ALLOWED_TYPES = ("normal",)
-# Catalog types that exist upstream but stay out of the mirror. They are counted
-# and reported rather than silently dropped, and a type in neither tuple is an
+# Both official categories are mirrored. Each is served from its own base URL, so
+# the type also decides the directory prefix below. A type not listed here is an
 # error: an unknown category must not slip into `skins/`.
-SKIPPED_TYPES = ("community",)
+ALLOWED_TYPES = ("normal", "community")
 # Print a progress line every this many checked images, so a multi-minute first
 # run is not silent.
 PROGRESS_EVERY = 250
@@ -85,8 +86,10 @@ PROGRESS_EVERY = 250
 # uses spaces and mixed case, so both are allowed; separators, control
 # characters and dot-only names are not.
 INVALID_NAME = re.compile(r"[\x00-\x1f\x7f/\\]")
-# Relative directories inside the site's `skins/` tree.
-TYPE_DIRS = {"normal": ""}
+# Relative directories inside the site's `skins/` tree. The empty prefix is the
+# normal database, which is what `cl_skin_download_url` points at; `community`
+# is the second database behind `cl_skin_community_download_url`.
+TYPE_DIRS = {"normal": "", "community": "community"}
 
 
 class SyncError(RuntimeError):
@@ -126,8 +129,6 @@ class Catalog:
     entries: list[SkinEntry]
     # Declared by the server, kept for the report but not trusted on its own.
     upstream_version: str = ""
-    # Entries the catalog lists but this mirror does not publish.
-    skipped_community: int = 0
 
 
 @dataclass
@@ -272,7 +273,6 @@ def parse_catalog(payload: bytes, catalog_url: str, source_base: str) -> Catalog
         raise SyncError(f"{catalog_url}: the catalog is empty")
 
     entries: list[SkinEntry] = []
-    skipped = 0
     seen: dict[tuple[str, str], str] = {}
     # The checkout on CI is case-insensitive on macOS and Windows, so two names
     # that differ only in case would silently overwrite each other there and
@@ -285,11 +285,6 @@ def parse_catalog(payload: bytes, catalog_url: str, source_base: str) -> Catalog
         skin_type = item.get("type")
         if not isinstance(name, str) or not name:
             raise SyncError(f"{catalog_url}: entry {index} has no name")
-        if skin_type in SKIPPED_TYPES:
-            # Read nothing else from these: a malformed community entry must not
-            # block the normal skins the server actually serves.
-            skipped += 1
-            continue
         if skin_type not in ALLOWED_TYPES:
             raise SyncError(f"{catalog_url}: entry {name!r} has unsupported type {skin_type!r}")
         validate_name(name)
@@ -325,14 +320,13 @@ def parse_catalog(payload: bytes, catalog_url: str, source_base: str) -> Catalog
         entries.append(entry)
 
     if not entries:
-        raise SyncError(f"{catalog_url}: no mirrorable {ALLOWED_TYPES[0]} entries ({skipped} skipped)")
+        raise SyncError(f"{catalog_url}: no mirrorable {ALLOWED_TYPES} entries")
     return Catalog(
         source_base=source_base,
         catalog_url=catalog_url,
         raw=payload,
         entries=entries,
         upstream_version=str(document.get("version", "")),
-        skipped_community=skipped,
     )
 
 
@@ -387,16 +381,16 @@ def _licenses_markdown(catalog: Catalog, manifest: dict) -> str:
         "# DDNet skin mirror",
         "",
         "This directory is a byte-for-byte mirror of the official DDNet skin",
-        "database's `normal` entries (the ones served from the default",
-        f"`cl_skin_download_url`), generated from <{catalog.catalog_url}>; it is not a",
-        "re-licensing of them, and it does not include the catalog's `community` entries.",
+        "database: both its `normal` entries (served from the default",
+        "`cl_skin_download_url`) and its `community` entries (served from",
+        f"`cl_skin_community_download_url`), generated from <{catalog.catalog_url}>; it",
+        "is not a re-licensing of them.",
         "Each skin keeps the creator and license label the official catalog publishes.",
         "Where that label is `unknown`, this mirror makes no claim about reuse.",
         "",
         f"Catalog version: `{catalog.upstream_version or 'unspecified'}`  ",
         f"Catalog SHA-256: `{_sha256(catalog.raw)}`  ",
         f"Entries mirrored: {len(catalog.entries)}  ",
-        f"Community entries skipped: {catalog.skipped_community}  ",
         "Images: " + str(sum(len(entry.relative_paths()) for entry in catalog.entries)),
         "",
         "| Skin | Type | Creator | License | UHD | Source |",
@@ -429,7 +423,6 @@ def _manifest_document(catalog: Catalog, skins: list[dict]) -> dict:
         "catalog_url": catalog.catalog_url,
         "catalog_sha256": _sha256(catalog.raw),
         "upstream_version": catalog.upstream_version,
-        "skipped_community": catalog.skipped_community,
         "note": "Mirror of the official DDNet skin database. License labels are copied from the catalog; they are not a grant from this repository.",
         "skins": skins,
     }
@@ -478,7 +471,7 @@ def sync(
     payload = catalog_response.data
     catalog = parse_catalog(payload, catalog_url, source_base)
     log(
-        f"catalog: {len(catalog.entries)} mirrored entries, {catalog.skipped_community} community entries skipped, "
+        f"catalog: {len(catalog.entries)} mirrored entries, "
         f"version {catalog.upstream_version or 'unspecified'}, {len(payload)} bytes"
     )
 

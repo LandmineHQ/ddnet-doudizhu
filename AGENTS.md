@@ -1,0 +1,147 @@
+# AGENTS.md
+
+面向在本仓库中工作的自动化编码助手。内容只涉及本仓库的技术约定；凡与具体机器、账号或外部服务有关的信息都不写在此文件里。
+
+## 一、仓库是什么
+
+DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
+
+- 模组版本 `v0.0.1-beta4`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
+- 牌局状态只在内存里，重启即清空。
+
+主要目录：
+
+```
+src/game/server/gamemodes/doudizhu.{h,cpp}   控制器：流程、输入、快照、聊天命令
+src/game/server/doudizhu/                    模组内部：规则、牌局、投影、材质、验证、语言
+src/game/server/doudizhu/version.h           版本号与三个对外 URL
+src/test/doudizhu_*_test.cpp                 C++ 单元测试
+tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
+data/skins/                                  79 张 ddz1_*.png，唯一规范来源
+data/autoexec_server.cfg                     服务端默认配置
+data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
+docs/doudizhu/                               文档站正文
+docs/public/skins/                           客户端实际下载的静态副本
+docs/art/                                    SVG 源与 PNG 渲染产物
+```
+
+## 二、构建
+
+```sh
+cmake -S . -B build -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTEST=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target game-server testrunner doudizhu_assets
+```
+
+- 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
+- `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
+- `doudizhu_assets` 把地图与 79 张材质打成 `build/data/doudizhu-assets.zip`，并同步到 `docs/public/`。
+- `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
+- Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
+- MinGW 交叉编译 Rust 时必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
+
+## 三、测试
+
+C++：
+
+```sh
+build/testrunner --gtest_filter='*DouDizhu*' --gtest_brief=1
+```
+
+Python（六个模块，逐个传参）：
+
+```sh
+python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_check_server_package \
+  tools.doudizhu.test_container_entrypoint tools.doudizhu.test_package_assets \
+  tools.doudizhu.test_render_docs_art tools.doudizhu.test_sync_official_skins
+```
+
+- 不要用 `python -m unittest discover -s tools/doudizhu`：该目录不是可导入的包，discover 会失败。
+- `test_container_entrypoint` 需要 POSIX `sh`；不可写目录等用例在 Windows 上跳过，在 Linux 上实跑。
+- `test_render_docs_art` 会启动无头浏览器重渲染，没有浏览器时跳过并说明原因。
+
+离线校验：
+
+```sh
+python tools/doudizhu/sync_official_skins.py --check-only   # 镜像与清单是否一致，不联网
+python tools/doudizhu/check_build_outputs.py --map build/data/maps/doudizhu.map --archive build/data/doudizhu-assets.zip
+python tools/doudizhu/check_skins.py --skins data/skins --source src/game/server/doudizhu/resources.cpp
+```
+
+文档站：
+
+```sh
+npm ci --prefix docs
+DOCS_BASE=/ npm run docs:build --prefix docs
+python tools/doudizhu/check_site_output.py --dist docs/.vitepress/dist \
+  --source src/game/server/doudizhu/resources.cpp --images-dir docs/public/images \
+  --mirror-dir docs/public/mirrors/ddnet-skins
+python tools/doudizhu/check_site_links.py --dist docs/.vitepress/dist --base /
+python tools/doudizhu/render_docs_art.py --check
+```
+
+`DOCS_BASE` 在部署时是 `/<仓库名>/`，项目站点不挂在域名根下；它与 `check_site_links.py --base` 必须取同一个前缀，本地用 `/` 时两者一起改成 `/`。`render_docs_art.py` 的 `--browser` 可省略，脚本会按已知路径与 `PATH` 上的常见名称自行查找 Chromium 系浏览器；找不到时会报错并提示显式传入路径。
+
+## 四、代码与文案约束
+
+- 未经明确要求，不改牌局规则（`rules.cpp`、`session.cpp`）、AI 行为（`bot.cpp`）、`datasrc/network.py`、客户端代码或版本号。版本号只随发布一起改，且要同步 `src/engine/shared/config_variables.h` 里 MOTD/welcome 默认值中的字面量。
+- 投影里的名称字段上限 15 字节。中文一个字 3 字节，写中文标注时按字节数核对，不要按字数。
+- 皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称、AI 名字与自由聊天不翻译；它们是资源标识或玩家数据。
+- 模组自己的文字按收件人语言取一份，不要堆叠双语：`doudizhu::Text(Language, en, zh)`，错误串用 `LocalizeError`。新增规则错误时必须同时补上 `localization.cpp` 的中文条目，否则中文玩家会看到英文原文。
+- 语言由上报地区推断（156、344、446、158 为中文，其余与未知为英文），是一项可覆盖的偏好，不能表述为"读取了客户端界面语言"。
+- `/lang zh|en|auto` 的处理位于 `OnSayNetMessage` 斜杠分支最前，在禁言与刷屏检查之前；移动它会改变被禁言玩家能否切换语言。
+- MOTD 必须在 `OnClientEnter` 发送，`ClientCountry` 在更早的 start info 处理中才写入，放到 `OnClientConnected` 会读到未知地区。
+- `sv_motd` / `sv_welcome` 只在配置仍精确等于 `config_variables.h` 里的内置双语默认值时替换为单语；任何自定义字符串原样下发，不要改写。
+- 所有文本文件使用 UTF-8。`data/autoexec_server.cfg` 是 CRLF，编辑时保持原换行风格，避免整文件 diff。
+
+## 五、资源与皮肤镜像
+
+- `data/skins/` 的 79 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
+- `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
+- 原因：客户端 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`（`src/game/client/components/skins.cpp` 里是二选一的三目表达式），只发布一份会让这些玩家看到默认 tee。
+- 私聊里分三条独立消息下发：一条操作说明（按 F1 后依次输入下面两条配置），一条只含 `cl_skin_download_url <base>`，一条只含 `cl_skin_community_download_url <base>community/`。community 基址由配置基址补 `community/` 得到，缺尾斜杠时先补齐。
+- 官方镜像覆盖 `normal` 与 `community` 两类记录，布局为 `skins/<name>.png`、`skins/uhd/<name>.png`、`skins/community/<name>.png`、`skins/community/uhd/<name>.png`。同步是事务性的：先全量下载并校验，再落盘；失败保留上一版。
+- 镜像已经完整时不要重跑联网同步去"确认"。用 `--check-only`。重复下载既慢又会让上游变更混进无关改动。
+- 材质地址只存在于配置与 `version.h` 的对外 URL，不在别处硬编码域名；换托管地址是部署决策，不是代码改动。
+
+## 六、投影与布局
+
+- 几何常量集中在 `src/game/server/doudizhu/presentation.h` 的 `CLayout`。改坐标请改常量，不要在绘制与命中测试两处各写一份。
+- 资源房间三条提示与 LOAD 按钮同行：`RESOURCE_HINT_Y = BUTTON_Y`，`RESOURCE_HINT_STEP_X = 140`，中间那条在 x = 0。提示只做展示，房间的点击判定仍只回答按钮本身。
+- 旁观者自身的 tee 会被锚在牌桌中心，压在手牌区上。旁观时只把**该收件人自己快照副本**里的 `m_aSkin` 换成 `ddz1_transparent`（`ModifyClientInfoSnapshot`），条件是该收件人就是本人且流程为 `SPECTATOR`。
+- 不要为此写 `TeeInfos`：其他玩家看到的皮肤、旁观列表里的头像都来自 `TeeInfos`，写了会一起被改。也不要在快照里清空本人的 `m_aName` —— 客户端把该字段同时用于计分板与聊天，清空会让本人在这些位置显示为空。本人名称牌由客户端选项 `cl_nameplates_own` 控制，默认关闭。
+- `ddz1_transparent` 是 512×256 全透明图集，身体、脚、轮廓与眼睛都取自它，所以自定颜色相乘后仍全透明，不需要额外清 `m_UseCustomColor`。
+- 对手两家坐在 `OTHER_LEFT_X = -180`、`OTHER_RIGHT_X = 180`、`OTHER_Y = -260`，牌组每行 10 张、步长 24、两行，组半宽 140，中央净距 80，左右外缘 ±320 仍落在 `FELT_RX = 330` 内。地图座垫由 `tools/doudizhu/make_map.py` 的 `TABLE_OPPONENT_SEAT_X = 180` 同步。
+- 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
+- 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
+- 投影检查器 `tools/doudizhu/check_projection.py` 里的常量必须与 C++ 侧一致；改了几何就同步改检查器与其单测，否则验收会在错误的坐标上通过。
+
+## 七、变更纪律
+
+- 只改与任务相关的文件，不做顺手重构、全文件格式化或换行风格统一。
+- 改完至少跑一次受影响的最小集合：动了 C++ 就编译 `game-server`（必要时加 `testrunner`）；动了 Python 检查器就跑对应单测；动了文档就跑站点构建与两个站点检查器。
+- 编译成功不等于测试通过。测试没跑就写"未运行"，不要写成通过。
+- 真实客户端观感（颜色、遮挡、字号、点击手感）无法用服务端断言证明；这类结论若未做真人验收，明确写出来。
+- 未经要求不部署、不操作远端主机或容器、不提交、不推送、不打 tag、不追 CI 状态。
+- 提交前用 `git diff --check` 与 `git status --short` 复核。`git diff --check` 对既有 CRLF 文件会报行尾空白，这是换行风格导致的，先确认是否本轮引入再处理。
+- 代码风格由 `scripts/fix_style.py --dry-run`（clang-format）、`ruff format --check`、`ruff check`、`shellcheck`、`shfmt -d` 约束；`.clang-format`、`.clang-tidy`、`ruff.toml`、`.editorconfig` 是权威配置。
+
+## 八、不要把机器信息写进仓库
+
+以下内容一律不进入被跟踪的文件，也不写进提交信息、日志片段或文档示例：
+
+- 本机的绝对路径、用户名、主机名；
+- 远端主机地址、端口、账号、SSH 与容器部署命令；
+- 访问令牌、Cookie、密钥、数据库连接串；
+- 特定开发工具的安装路径、配置目录或缓存位置。
+
+需要记录机器相关的设置时，放在不入库的本地文件里（例如 `data/myServerconfig.cfg` 用于部署侧的配置覆盖，它本来就被入口与 `autoexec_server.cfg` 的 `exec` 读取）。文档与示例中一律使用仓库相对路径。
+
+## 九、相关文档
+
+- 规则与房间流程：`docs/doudizhu/gameplay.md`
+- 架构与投影机制：`docs/doudizhu/architecture.md`
+- 界面、视角与输入：`docs/doudizhu/presentation.md`
+- 地图与材质打包：`docs/doudizhu/assets.md`
+- 测试与已验证边界：`docs/doudizhu/testing.md`
+- 部署与本地构建：`docs/doudizhu/quick-start.md`

@@ -84,7 +84,7 @@ int CandidateOf(const CVerificationChallenge &Challenge, const CCard &Card)
 // A projection input that carries one challenge, on the same borrowed slots the
 // controller fills. Every slot has an id, so a missing object is a bug of the
 // builder and not of the id map.
-CProjectionInput VerificationInput(const CVerificationChallenge *pChallenge)
+CProjectionInput VerificationInput(const CVerificationChallenge *pChallenge, ELanguage Language = ELanguage::EN)
 {
 	bool aOccupied[MAX_CLIENTS] = {};
 	aOccupied[0] = true;
@@ -96,6 +96,7 @@ CProjectionInput VerificationInput(const CVerificationChallenge *pChallenge)
 	Input.m_pVerification = pChallenge;
 	Input.m_aButtons[1] = pChallenge != nullptr;
 	Input.m_apButtonNames[1] = pChallenge != nullptr ? "Confirm" : nullptr;
+	Input.m_Language = Language;
 	return Input;
 }
 
@@ -489,15 +490,31 @@ TEST(DouDizhuVerification, SelectedCandidateIsLiftedAndTheStatusReportsAFailure)
 	CLayout::VerificationCandidateOffset(0, false, &ExpectedX, &ExpectedY);
 	EXPECT_FLOAT_EQ(pPlain->m_Y, ExpectedY);
 
-	// The status line says "wrong code" only after a failed attempt.
+	// The status line says "pick in order" before an attempt and "wrong code"
+	// after a failed one. The projection carries English by default and the
+	// Chinese variant when the viewer reads Chinese.
+	//
+	// Both snapshots of the first round are read before Submit: a wrong answer
+	// replaces the whole challenge in place, so a reference taken from the room
+	// would otherwise be read after the refresh that reports the failure.
+	const CProjection Chinese = BuildVerificationProjection(VerificationInput(&Challenge, ELanguage::ZH));
+	const CVisualTee *pChineseStatus = FindSlot(Chinese, CVisualId::VerificationObjective());
+	ASSERT_NE(pChineseStatus, nullptr);
+	EXPECT_STREQ(pChineseStatus->m_aName, "依次选择");
+
 	const CVisualTee *pStatus = FindSlot(Projection, CVisualId::VerificationObjective());
 	ASSERT_NE(pStatus, nullptr);
-	EXPECT_STREQ(pStatus->m_aName, "依次选择");
+	EXPECT_STREQ(pStatus->m_aName, "Pick in order");
 	EXPECT_EQ(Room.Submit(0), CVerificationRoom::ESubmitResult::WRONG);
 	const CProjection AfterFailure = BuildVerificationProjection(VerificationInput(&Room.Challenge(0)));
 	const CVisualTee *pFailedStatus = FindSlot(AfterFailure, CVisualId::VerificationObjective());
 	ASSERT_NE(pFailedStatus, nullptr);
-	EXPECT_STREQ(pFailedStatus->m_aName, "验证码错误");
+	EXPECT_STREQ(pFailedStatus->m_aName, "Wrong code");
+
+	const CProjection ChineseFailure = BuildVerificationProjection(VerificationInput(&Room.Challenge(0), ELanguage::ZH));
+	const CVisualTee *pChineseFailed = FindSlot(ChineseFailure, CVisualId::VerificationObjective());
+	ASSERT_NE(pChineseFailed, nullptr);
+	EXPECT_STREQ(pChineseFailed->m_aName, "验证码错误");
 }
 
 // The candidate hit test covers the whole drawn square, not a circle in the

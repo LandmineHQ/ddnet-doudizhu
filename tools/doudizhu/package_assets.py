@@ -167,29 +167,40 @@ def sync_pages_public(pages_public_dir: Path, skin_paths: list[Path], output: Pa
     documentation deployment is also the skin host: no second web server and no
     token are needed. Both targets are rewritten from the canonical files, which
     makes the step idempotent.
+
+    The game's own card art is published twice, at `skins/` and at
+    `skins/community/`. A client with `cl_download_community_skins 1` takes every
+    skin, including `ddz1_*`, from the community base URL
+    (`src/game/client/components/skins.cpp` selects exactly one base URL, it does
+    not fall back), so the community copy is what keeps the cards readable for
+    those clients. The two copies stay byte for byte identical; the archive keeps
+    a single copy under `data/skins/`.
     """
-    skins_target = pages_public_dir / "skins"
+    skins_targets = [pages_public_dir / "skins", pages_public_dir / "skins" / "community"]
     downloads_target = pages_public_dir / "downloads"
-    skins_target.mkdir(parents=True, exist_ok=True)
+    for target in skins_targets:
+        target.mkdir(parents=True, exist_ok=True)
     downloads_target.mkdir(parents=True, exist_ok=True)
 
     expected = {path.name for path in skin_paths}
-    # Stale files of a previous manifest would be published but never referenced;
-    # only the game's own namespace is cleaned, nothing else in the public dir.
-    for stale in skins_target.glob("ddz1_*.png"):
-        if stale.name not in expected:
-            stale.unlink()
-    for path in skin_paths:
-        target = skins_target / path.name
-        temporary = target.with_name(target.name + ".tmp")
-        temporary.write_bytes(path.read_bytes())
-        os.replace(temporary, target)
+    for skins_target in skins_targets:
+        # Stale files of a previous manifest would be published but never
+        # referenced; only the game's own namespace is cleaned, nothing else in
+        # the public dir.
+        for stale in skins_target.glob("ddz1_*.png"):
+            if stale.name not in expected:
+                stale.unlink()
+        for path in skin_paths:
+            target = skins_target / path.name
+            temporary = target.with_name(target.name + ".tmp")
+            temporary.write_bytes(path.read_bytes())
+            os.replace(temporary, target)
 
     archive_target = downloads_target / DOWNLOAD_NAME
     temporary = archive_target.with_name(archive_target.name + ".tmp")
     temporary.write_bytes(output.read_bytes())
     os.replace(temporary, archive_target)
-    return skins_target, archive_target
+    return skins_targets[0], archive_target
 
 
 def package_assets(

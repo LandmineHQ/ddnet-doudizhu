@@ -2,11 +2,11 @@ name: Sync DDNet skin mirror
 
 # The documentation site is also the skin host the server config points clients
 # at. Both the Dou Dizhu card art (`ddz1_*`) and a mirror of the official DDNet
-# skin database's `normal` entries live under `skins/`, so a player wearing an
-# official skin still resolves after the server switched a client to this site.
-# Community skins stay out: they are served from a second base URL that this
-# server never hands out. `.github/workflows/build.yml` and the sync both fail if
-# a community entry ever reaches the mirror.
+# skin database live under `skins/`: the `normal` entries at `skins/<name>.png`
+# and the `community` entries at `skins/community/<name>.png`, matching
+# `cl_skin_download_url` and `cl_skin_community_download_url`. A client with the
+# community download switch on takes every skin from the second base URL, so the
+# card art is published there too.
 #
 # The mirror is refreshed here, once a day, rather than on every build: the
 # upstream catalog changes rarely and the checkout would otherwise carry a
@@ -53,22 +53,31 @@ jobs:
       - name: Verify the mirror against its manifest
         run: python tools/doudizhu/sync_official_skins.py --check-only
 
-      - name: Assert the mirror is normal-only
+      - name: Assert the mirror holds both official categories
         shell: bash
         run: |
           set -euo pipefail
           python - <<'PY'
           import json
           import pathlib
+          import sys
+
+          sys.path.insert(0, "tools/doudizhu")
+          import sync_official_skins as mirror
 
           manifest = json.loads(pathlib.Path("docs/public/mirrors/ddnet-skins/manifest.json").read_text(encoding="utf-8"))
           types = {record.get("type") for record in manifest["skins"]}
-          if types != {"normal"}:
-              raise SystemExit(f"mirror must hold only normal skins, found {sorted(types)}")
-          community = pathlib.Path("docs/public/skins/community")
-          if community.exists():
-              raise SystemExit(f"{community} must not exist: community skins are out of scope")
-          print(f"scope: {len(manifest['skins'])} normal entries, {manifest.get('skipped_community')} community entries skipped")
+          if types != set(mirror.ALLOWED_TYPES):
+              raise SystemExit(f"mirror must hold {sorted(mirror.ALLOWED_TYPES)}, found {sorted(types)}")
+          for skin_type, directory in mirror.TYPE_DIRS.items():
+              root = pathlib.Path("docs/public/skins") / directory
+              records = [record for record in manifest["skins"] if record.get("type") == skin_type]
+              if not records:
+                  raise SystemExit(f"no {skin_type} entries in the manifest")
+              if not any(root.glob("*.png")):
+                  raise SystemExit(f"{root} holds no {skin_type} image")
+          counts = {skin_type: sum(1 for record in manifest["skins"] if record.get("type") == skin_type) for skin_type in mirror.ALLOWED_TYPES}
+          print(f"scope: {counts} entries, {len(manifest['skins'])} total")
           PY
 
       - name: Stage the mirror

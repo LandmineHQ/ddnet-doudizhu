@@ -2,6 +2,7 @@
 #define GAME_SERVER_DOUDIZHU_PRESENTATION_H
 
 #include "cards.h"
+#include "localization.h"
 #include "resources.h"
 #include "rules.h"
 #include "session.h"
@@ -449,6 +450,9 @@ struct CProjectionInput
 	// leak into a table, lobby or spectator snapshot.
 	bool m_VerificationVisible = false;
 	const CVerificationChallenge *m_pVerification = nullptr;
+	// Language of this viewer's own texts. Cards, buttons, names and the skin
+	// names never change with it; only the labels the mod itself writes do.
+	ELanguage m_Language = ELanguage::EN;
 	// Total number of spectators, of which at most SPECTATORS_SHOWN are listed.
 	int m_SpectatorCount = 0;
 	CSpectatorVisual m_aSpectators[CVisualId::SPECTATORS_SHOWN];
@@ -480,8 +484,15 @@ struct CLayout
 	static constexpr float OWN_Y = 0.0f;
 	// The opponents sit high above the local tee, because the tee itself is fixed
 	// at the screen centre and its body covers everything around y = 0.
-	static constexpr float OTHER_LEFT_X = -160.0f;
-	static constexpr float OTHER_RIGHT_X = 160.0f;
+	//
+	// Their distance is set by the widest hand they can show. A full hand is 20
+	// cards in two rows of ten at OPPONENT_STEP_X, so one group reaches
+	// OPPONENT_GROUP_HALF_WIDTH = 140 units to each side of its seat. Two seats
+	// 360 units apart therefore keep 80 units of clear felt between the groups,
+	// while the outer edge stays at 320, inside the 330 unit half width of the
+	// felt ellipse.
+	static constexpr float OTHER_LEFT_X = -180.0f;
+	static constexpr float OTHER_RIGHT_X = 180.0f;
 	static constexpr float OTHER_Y = -260.0f;
 	// The hand is laid out in rows so the whole 20 card hand fits inside the
 	// client aiming radius. A single row of 20 cards at the old 58 unit step
@@ -505,6 +516,27 @@ struct CLayout
 	// card whose face they can see, not the one hidden underneath.
 	static constexpr float HAND_HIT_HALF_WIDTH = 32.0f;
 	static constexpr float HAND_HIT_HALF_HEIGHT = 32.0f;
+
+	// Opponent card grid: two rows of ten, centred on the seat, using the same
+	// 64 unit card body as the own hand. The step is narrower than the hand step
+	// because the two opponents share the width above the table and a full hand
+	// has to fit between its own seat and the middle of the felt.
+	//
+	// These are the only place the opponent fan is defined: the projection, the
+	// bottom card flight target, the hit free layout checks and the map preview
+	// all derive from them instead of repeating 10/24/34.
+	static constexpr int OPPONENT_CARDS_PER_ROW = 10;
+	static constexpr float OPPONENT_STEP_X = 24.0f;
+	static constexpr float OPPONENT_ROW_STEP_Y = 34.0f;
+	// First row sits just below the seat centre, so the fan hangs under the
+	// avatar instead of covering it.
+	static constexpr float OPPONENT_FIRST_ROW_Y = 40.0f;
+	// Half width of one full fan, including the drawn body of its outer card.
+	static constexpr float OPPONENT_GROUP_HALF_WIDTH =
+		(OPPONENT_CARDS_PER_ROW - 1) * OPPONENT_STEP_X * 0.5f + HAND_HIT_HALF_WIDTH;
+	// Lowest drawn edge of the second row, measured from the seat centre.
+	static constexpr float OPPONENT_GROUP_BOTTOM =
+		OPPONENT_FIRST_ROW_Y + OPPONENT_ROW_STEP_Y + HAND_HIT_HALF_HEIGHT;
 
 	// Verification room. The eight candidates form a 4x2 block below the tee and
 	// the four code cards a row above it, so the viewer reads the code and the
@@ -559,10 +591,19 @@ struct CLayout
 	// -122 < y < -64; -100 sits in the middle of the window.
 	static constexpr float TABLE_CENTER_Y = -100.0f;
 	static constexpr float TABLE_CARD_STEP_X = 34.0f;
-	// The AI switch of an opponent hovers just above its avatar. At
-	// sqrt(160^2 + 316^2) = 354 units it stays inside the 360 unit aiming radius,
-	// so the switch is clickable with the default cursor distance.
+	// The AI switch of an opponent hovers just above its avatar. The seat moved
+	// out to 180 to separate the two fans, which would put a switch on the seat
+	// axis at sqrt(180^2 + 316^2) = 363 units, past the default cursor distance.
+	// The switch is therefore inset towards the table centre by 20 units: at
+	// sqrt(160^2 + 316^2) = 354 units it stays clickable, and it still sits above
+	// the avatar rather than on the card fan below it.
 	static constexpr float SEAT_TOGGLE_OFFSET_Y = -56.0f;
+	static constexpr float SEAT_TOGGLE_INSET_X = 20.0f;
+	// Identity plate beside an opponent, on the outer side of its seat so it
+	// never covers the avatar or its card backs. The plate is display only and is
+	// never hit tested, so it may sit outside the cursor radius: at 180 + 110 it
+	// stays clear of the fan (which ends at 320) without leaving the table.
+	static constexpr float SEAT_LABEL_OFFSET_X = 110.0f;
 	// The commit hint sits on the button line, far to the right. It is read only
 	// and never hit tested, so it only has to stay inside the aiming radius and
 	// out of the card faces: 313 units from the origin.
@@ -660,12 +701,13 @@ struct CLayout
 	static constexpr float RESOURCE_STEP_Y = 42.0f;
 	static constexpr float RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5f;
 	static constexpr float RESOURCE_FIRST_Y = -320.0f;
-	// The three hint lines sit in the band between the lowest grid row and the
-	// local tee: the grid ends at -120 (half body), the tee starts at -32. A line
-	// at -76 spans [-108, -44], and its name plate is drawn about 30 units above
-	// the body, still clear of both. The room button is at BUTTON_Y = 90, so the
-	// lines read as the caption above it without covering the grid.
-	static constexpr float RESOURCE_HINT_Y = -76.0f;
+	// The three hint lines are captions of the room button: their transparent
+	// bodies share the button's row, so the name plates, which the client draws
+	// about 30 units above the body, sit directly above LOAD instead of floating
+	// in the band under the grid. The bodies are display only, and the room's
+	// hit test still answers for the button alone. The middle line shares x = 0
+	// with the button; the transparent skin makes it a caption, not a cover.
+	static constexpr float RESOURCE_HINT_Y = BUTTON_Y;
 	static constexpr float RESOURCE_HINT_STEP_X = 140.0f;
 	static void ResourceSkinOffset(int Index, int Count, float *pX, float *pY);
 };
@@ -738,6 +780,13 @@ bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float T
 // carried before a handoff, so the table and the lobby thumbnail show the AI
 // that actually plays the seat from then on.
 CVisualIdentity ServerDrivenIdentity(int Seat);
+
+// A viewer's own tee is hidden while that viewer spectates the table: the body
+// would stand on the cards and the table centre. The stock client draws the
+// local tee from the client info of its own player object, so the only place
+// the controller can change it is that snapshot. Returns the skin to send for
+// the local player of one viewer; every other object keeps its own skin.
+const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal);
 
 } // namespace doudizhu
 
