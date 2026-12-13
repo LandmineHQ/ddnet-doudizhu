@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta4`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta6`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -84,7 +84,7 @@ python tools/doudizhu/render_docs_art.py --check
 
 ## 四、代码与文案约束
 
-- 未经明确要求，不改牌局规则（`rules.cpp`、`session.cpp`）、AI 行为（`bot.cpp`）、`datasrc/network.py`、客户端代码或版本号。版本号只随发布一起改，且要同步 `src/engine/shared/config_variables.h` 里 MOTD/welcome 默认值中的字面量。
+- 未经明确要求，不改牌局规则（`rules.cpp`、`session.cpp`）、AI 行为（`bot.cpp`）、`datasrc/network.py`、客户端代码或版本号。版本号只随发布一起改，且要同步 `src/engine/shared/config_variables.h` 与 `gamemodes/doudizhu.cpp` 里 MOTD/welcome 默认值中的字面量；后者用于识别默认值，必须与配置头逐字节相同。
 - 投影里的名称字段上限 15 字节。中文一个字 3 字节，写中文标注时按字节数核对，不要按字数。
 - 皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称、AI 名字与自由聊天不翻译；它们是资源标识或玩家数据。
 - 模组自己的文字按收件人语言取一份，不要堆叠双语：`doudizhu::Text(Language, en, zh)`，错误串用 `LocalizeError`。新增规则错误时必须同时补上 `localization.cpp` 的中文条目，否则中文玩家会看到英文原文。
