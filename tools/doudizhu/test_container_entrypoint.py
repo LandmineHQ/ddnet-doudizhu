@@ -19,9 +19,12 @@ import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "container-entrypoint.sh"
 
-# The stub stands in for the server binary; the entrypoint only `exec`s it.
+# The stub stands in for the server binary; the entrypoint only `exec`s it. It
+# reports `HOME` as well, because the entrypoint has to hand the run user its own
+# home directory when it drops privileges.
 SERVER_STUB = """#!/bin/sh
 printf 'server: %s\\n' "$*"
+printf 'server home: %s\\n' "$HOME"
 """
 
 
@@ -74,10 +77,21 @@ class EntrypointTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
 
-    def run_entrypoint(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_entrypoint(
+        self,
+        *args: str,
+        path_prefix: pathlib.Path | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         environment = dict(os.environ)
         environment["DOUDIZHU_TEMPLATE_DIR"] = str(self.template)
         environment["DOUDIZHU_DATA_DIR"] = str(self.data)
+        if path_prefix is not None:
+            environment["PATH"] = os.pathsep.join(
+                [str(path_prefix), environment.get("PATH", "")]
+            )
+        if env_extra:
+            environment.update(env_extra)
         return subprocess.run(
             [self.shell, "entrypoint.sh", *args],
             cwd=self.run_dir,
@@ -203,6 +217,90 @@ class EntrypointTest(unittest.TestCase):
         result = self.run_entrypoint("-f", "custom.cfg")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("server: -f custom.cfg", result.stdout)
+
+    def test_the_root_branch_hands_the_server_the_run_users_home(self) -> None:
+        """The image starts the entrypoint as root, so this branch has to work.
+
+        `setpriv` changes the identity but keeps the environment, so a server
+        started from a root entrypoint would keep `HOME=/root` and fail to create
+        its user directory. The fakes on `PATH` run the root branch as an
+        ordinary user: `id` reports 0, `chown` does nothing, `getent` answers with
+        the temporary home directory. Git's `sh` on Windows puts its own tools
+        ahead of `PATH`, so this case only runs where that does not happen. The
+        image smoke test in `ci.yml` covers the same property with a real
+        `setpriv` and a real volume.
+        """
+        home = self.root / "home"
+        home.mkdir()
+        bin_dir = self.write_fakes(home)
+        result = self.run_entrypoint(path_prefix=bin_dir, env_extra={"HOME": "/root"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"server home: {home}", result.stdout)
+        self.assertNotIn("server home: /root", result.stdout)
+
+    def test_an_unknown_run_user_home_stops_the_start(self) -> None:
+        bin_dir = self.write_fakes(None)
+        result = self.run_entrypoint(path_prefix=bin_dir)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot determine the home directory", result.stderr)
+        self.assertNotIn("server:", result.stdout)
+
+    def write_fakes(self, home: pathlib.Path | None) -> pathlib.Path:
+        """Write a `bin` directory that makes the root branch runnable here."""
+        bin_dir = self.root / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        # The script only asks `id -u`, and only to learn whether it is root.
+        self.write(bin_dir / "id", b"#!/bin/sh\nprintf '0\\n'\n")
+        self.write(bin_dir / "chown", b"#!/bin/sh\nexit 0\n")
+        # `setpriv` is replaced by a shim that drops the options it is given and
+        # runs the rest, which is exactly what the script asks of it.
+        self.write(
+            bin_dir / "setpriv",
+            b"#!/bin/sh\n"
+            b'while [ "$#" -gt 0 ]; do\n'
+            b'\tcase "$1" in\n'
+            b"\t--reuid|--regid) shift 2 ;;\n"
+            b"\t--init-groups) shift ;;\n"
+            b"\t*) break ;;\n"
+            b"\tesac\n"
+            b"done\n"
+            b'exec "$@"\n',
+        )
+        self.write(
+            bin_dir / "fake-home.txt",
+            b"" if home is None else str(home).encode() + b"\n",
+        )
+        self.write(
+            bin_dir / "getent",
+            b"#!/bin/sh\n"
+            b'dir=$(dirname "$0")\n'
+            b'home=$(cat "$dir/fake-home.txt")\n'
+            b'[ -n "$home" ] || exit 2\n'
+            b"printf 'ddnet:x:10001:10001::%s:/bin/sh\\n' \"$home\"\n",
+        )
+        for name in ("id", "chown", "setpriv", "getent"):
+            (bin_dir / name).chmod(0o755)
+        self.require_honoured_path(bin_dir)
+        return bin_dir
+
+    def require_honoured_path(self, bin_dir: pathlib.Path) -> None:
+        """Skip when `PATH` is not enough to shadow the system tool.
+
+        Linux `sh` searches `PATH` in order, so the fakes win. Git's `sh` on
+        Windows reorders it, so the cases that need the root branch are reported
+        as skipped there instead of failing for the wrong reason. The Linux CI job
+        runs them, and the image smoke test checks the same property end to end.
+        """
+        probe = subprocess.run(
+            [self.shell, "-c", "command -v id"],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+            check=False,
+        )
+        resolved = (probe.stdout or "").strip()
+        if "fake-bin" not in resolved:
+            self.skipTest(f"this shell does not search the given PATH first ({resolved or 'none'})")
 
 
 if __name__ == "__main__":

@@ -11,16 +11,18 @@
 
 ### 方式一：容器镜像（推荐）
 
-镜像内置服务端、全部牌面材质与程序化生成的地图，宿主机不需要安装构建依赖：
+镜像内置服务端、服务端地图与默认配置，宿主机不需要安装构建依赖：
 
 ```sh
 docker pull ghcr.io/landminehq/ddnet-doudizhu:latest
-docker run --rm --name ddnet-doudizhu -p 8303:8303/udp ghcr.io/landminehq/ddnet-doudizhu:latest
+docker run -d --name ddnet-doudizhu -p 8303:8303/udp \
+  --mount source=ddnet-server-data,target=/opt/ddnet/data \
+  ghcr.io/landminehq/ddnet-doudizhu:latest
 ```
 
 端口是 **UDP**（`8303/udp`），不是 TCP；客户端的服务器地址写 `主机:8303`。
 
-镜像把 `data/` 放在镜像内部，不要把空宿主目录挂载到 `data/`，否则服务端会在缺少地图与材质的情况下启动。
+`/opt/ddnet/data` 是命名卷，保存配置与地图，容器重建不丢失。每次启动时入口只向卷里补缺失的文件：已有文件永不覆盖，删掉的文件会补回，镜像升级新增的地图也会进入旧卷；路径类型冲突或卷无法写入时容器报错退出，不会带残缺数据启动。入口以 root 补卷后降为 `ddnet` 运行服务端。配置改卷内的 `autoexec_server.cfg`，容器内不含牌面材质，客户端按服务端下发的地址从文档站下载。详见[快速开始](docs/doudizhu/quick-start.md)。
 
 ### 方式二：二进制包
 

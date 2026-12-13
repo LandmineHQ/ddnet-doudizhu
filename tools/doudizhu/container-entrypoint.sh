@@ -26,9 +26,11 @@
 # In the image the script starts as root because a fresh named volume is owned by
 # root, so only root can add the entries it is missing. It changes nothing about
 # entries that already exist and drops to the unprivileged account before the
-# server runs, so the server itself never has root. Started as an ordinary user
-# (the test suite does that) it only copies, which works as long as that user can
-# write the data directory.
+# server runs, so the server itself never has root. Dropping the identity is not
+# enough: `setpriv` keeps the environment, so the home directory has to be handed
+# over explicitly, which is why the last block reads it from the passwd entry.
+# Started as an ordinary user (the test suite does that) it only copies, which
+# works as long as that user can write the data directory.
 #
 # `DOUDIZHU_TEMPLATE_DIR`, `DOUDIZHU_DATA_DIR` and `DOUDIZHU_RUN_USER` exist for
 # the tests; the image needs none of them.
@@ -121,9 +123,22 @@ $(list -type f)
 EOF
 
 # The server must not keep the privileges this script needed for the volume.
+#
+# `setpriv` changes the identity but not the environment, so the server would
+# keep the `HOME` of the account the entrypoint started as and write its user
+# directory there; as root that is `/root`, which the unprivileged account cannot
+# create, and the server exits with `failed to initialize storage` before it
+# serves anything. The home directory therefore comes from the passwd entry of
+# the run user instead of a path repeated here, and the server gets it through
+# `env`.
 if [ "${AM_ROOT}" = "true" ]; then
+	run_home=$(getent passwd "${RUN_USER}" | cut -d: -f6)
+	[ -n "${run_home}" ] ||
+		fail "cannot determine the home directory of ${RUN_USER}"
+	[ -d "${run_home}" ] ||
+		fail "the home directory ${run_home} of ${RUN_USER} is missing"
 	exec setpriv --reuid "${RUN_USER}" --regid "${RUN_USER}" --init-groups \
-		./DDNet-Server "$@"
+		env HOME="${run_home}" ./DDNet-Server "$@"
 fi
 
 exec ./DDNet-Server "$@"

@@ -373,7 +373,10 @@ jobs:
             test -f /opt/ddnet/server-data-template/wordlist.txt &&
             test -L "/opt/ddnet/${DDNET_PACKAGE_DIR}/data" &&
             test "$(readlink "/opt/ddnet/${DDNET_PACKAGE_DIR}/data")" = /opt/ddnet/data &&
-            test "$(id -u)" = 0'
+            test "$(id -u)" = 0 &&
+            test "${HOME}" = /home/ddnet &&
+            test -d /home/ddnet &&
+            test "$(stat -c %u /home/ddnet)" = 10001'
 
       # The image is started the way a deployment starts it, with a named
       # volume on the data directory, so the test covers the entrypoint as well
@@ -414,6 +417,19 @@ jobs:
             test "$(stat -c %u /data)" = 10001 &&
             test "$(stat -c %u /data/autoexec_server.cfg)" = 10001 &&
             test "$(stat -c %u /data/maps)" = 10001'
+          # The entrypoint starts as root, so `HOME` is only correct because the
+          # image sets it; the server derives its user directory from it. A
+          # volume filled but a server that cannot write its user directory is
+          # still a failed start, so the server has to be running and to say so.
+          test "$(docker inspect -f '{{.State.Status}}' doudizhu-smoke)" = running
+          test "$(docker exec doudizhu-smoke sh -c 'printf %s "$HOME"')" = /home/ddnet
+          grep -q "added path '\$USERDIR' ('/home/ddnet/.local/share/ddnet')" smoke.log
+          grep -q "server name is 'DouDizhu'" smoke.log
+          grep -q 'controller initialized' smoke.log
+          if grep -q 'failed to initialize storage' smoke.log; then
+            echo 'the server could not initialize its storage' >&2
+            exit 1
+          fi
           # The server process must not keep the root the entrypoint needed. The
           # entrypoint itself starts as root, so `docker exec id -u` is not a
           # valid check; read the effective uid of the running server instead.

@@ -63,6 +63,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 - 首次启动后卷内有 `autoexec_server.cfg`、`maps/doudizhu.map`、`wordlist.txt`，`mapres/` 存在且为空；
 - 入口新建的目录和文件属主为 `ddnet`（uid 10001），服务端进程的 effective uid 也是 10001，而不是入口用过的 root；
+- 容器内 `HOME=/home/ddnet` 且家目录属主为 uid 10001，日志里 `$USERDIR` 为 `/home/ddnet/.local/share/ddnet`，同时出现 `server name is 'DouDizhu'` 与 `controller initialized`：补完卷不一定意味着服务端能启动，这两行证明它真的跑起来了；
 - 修改卷内 `autoexec_server.cfg` 并删除地图和词表后重启：日志出现 `entrypoint: restored maps/doudizhu.map` 与 `entrypoint: restored wordlist.txt`，被删文件恢复、改动保留、文件属主不变；
 - 把 `wordlist.txt` 位置建成目录后启动：容器非零退出，日志含 `entrypoint:` 与 `not a regular file`。
 
@@ -72,7 +73,9 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 python -m unittest tools.doudizhu.test_container_entrypoint
 ```
 
-真实容器验证只能在 Linux 上做，本地开发机没有 Docker，因此 `setpriv` 降权与卷属主这两项**只在 CI 上验过**，请勿当成已本地验证。
+共 15 条用例。其中 root 降权分支的两条（把运行用户的家目录交给服务端、取不到家目录即拒绝启动）通过 `PATH` 上的替身 `id`/`chown`/`setpriv`/`getent` 模拟，不需要真实 root；Windows 的 Git `sh` 会把 `/usr/bin` 排在传入的 `PATH` 之前，替身无法生效，因此这两条在 Windows 上跳过、在 Linux CI 上实跑。
+
+真实容器验证只能在 Linux 上做，本地开发机没有 Docker，因此 `setpriv` 降权、卷属主与容器内 `HOME`/`$USERDIR` 三项**只在 CI 上验过**，请勿当成已本地验证。
 
 ### 地图可复现
 

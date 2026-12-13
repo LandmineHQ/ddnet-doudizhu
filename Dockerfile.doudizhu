@@ -67,7 +67,10 @@ RUN chmod 0755 /opt/ddnet/container-entrypoint.sh
 # in the service range and the assignment is checked in the same layer instead
 # of being assumed.
 RUN useradd --create-home --uid 10001 ddnet \
+    && install -d -o ddnet -g ddnet /home/ddnet \
     && test "$(id -u ddnet)" = 10001 \
+    && test -d /home/ddnet \
+    && test "$(stat -c %u /home/ddnet)" = 10001 \
     && chown -R ddnet:ddnet /opt/ddnet
 
 # Fail here, not at the first start, if the runtime packages above do not cover
@@ -85,7 +88,17 @@ RUN cd "/opt/ddnet/${DDNET_PACKAGE_DIR}" \
 # drop, so the image checks it exists instead of discovering it at the first
 # start.
 RUN command -v setpriv >/dev/null \
+    && command -v env >/dev/null \
+    && command -v getent >/dev/null \
     && setpriv --reuid ddnet --regid ddnet --init-groups id -u ddnet | grep -qx 10001
+
+# `USER root` makes Docker set `HOME` to `/root`. The server derives its user
+# directory from `HOME` (`src/base/fs.cpp`), so the entrypoint, which drops to
+# `ddnet` before exec, would hand it a directory that account cannot write and
+# the server would exit with `failed to initialize storage`. Point `HOME` at the
+# account's own home instead; the entrypoint sets the same value explicitly for
+# the dropped process, so the two cannot drift apart.
+ENV HOME=/home/ddnet
 
 USER root
 WORKDIR /opt/ddnet/${DDNET_PACKAGE_DIR}

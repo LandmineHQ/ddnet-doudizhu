@@ -57,7 +57,7 @@ docker run -d --name ddnet-doudizhu --restart unless-stopped \
 | 牌局状态 | 否，全在内存里，重启即清空 |
 | 服务端日志 | 否，`logfile` 为空，写标准输出，由 `docker compose logs` 读取 |
 | 配置与地图 | 是，位于卷内 `/opt/ddnet/data/` |
-| DDNet 通用 SQLite 排名库 | 是，`sv_sqlite_file` 默认 `ddnet-server.sqlite`，位于 `/home/ddnet/.local/share/DDNet/`；斗地主不使用它 |
+| DDNet 通用 SQLite 排名库 | 是，`sv_sqlite_file` 默认 `ddnet-server.sqlite`，位于 `/home/ddnet/.local/share/ddnet/`；斗地主不使用它 |
 
 每次容器启动时，入口脚本会先对比镜像内的只读模板与卷内内容，只补卷中缺失的普通文件：
 
@@ -65,7 +65,7 @@ docker run -d --name ddnet-doudizhu --restart unless-stopped \
 - 手动删掉的文件会在下次启动时补回，新版本新增的地图或配置文件也会进入旧卷；
 - 空目录 `mapres/` 会保留：DDNet 只靠它识别数据目录，服务端不读取其中任何图片；
 - 如果模板需要文件的位置在卷里是目录或符号链接、卷不可写或复制失败，容器打印 `entrypoint:` 开头的错误并以非零状态退出，不会带着残缺数据启动；
-- 入口需要以 root 补卷，补完后用 `setpriv` 降为 `ddnet`（uid 10001）再启动服务端；已存在文件的属主和权限不改，新建文件和目录归 `ddnet` 所有。
+- 入口需要以 root 补卷，补完后用 `setpriv` 降为 `ddnet`（uid 10001）再启动服务端；已存在文件的属主和权限不改，新建文件和目录归 `ddnet` 所有。降权时同时把 `HOME` 设为 `/home/ddnet`，DDNet 的运行时状态目录 `$USERDIR` 因此落在 `/home/ddnet/.local/share/ddnet/`，与 `/opt/ddnet/data` 卷分开：卷里放的是配置和地图，运行时状态不进卷。
 
 配置项直接改卷内的 `data/autoexec_server.cfg`。命名卷不在宿主机的普通路径下，用项目镜像把文件取出来改，再放回去；不需要额外镜像，也不需要容器内有编辑器：
 
