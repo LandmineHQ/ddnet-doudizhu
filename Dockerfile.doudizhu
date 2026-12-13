@@ -11,15 +11,25 @@
 #
 # The package directory carries the version in its name, which changes with
 # every release, so its name is passed in instead of being guessed here.
-FROM debian:12-slim
+#
+# The runtime base has to match the system the package was linked against.
+# `ci.yml` builds the Linux package on GitHub's `ubuntu-26.04` runner, so the
+# server binary requires the glibc of that release (it asks for GLIBC_2.43 in
+# libm and GLIBC_2.39 in libc). An older base such as Debian 12 starts the
+# container and then fails in the dynamic loader before `main` runs, which is
+# what the smoke test reports as "version `GLIBC_2.43' not found". Raise this
+# tag together with the runner image, never below it.
+FROM ubuntu:26.04
 
 ARG DDNET_PACKAGE_DIR=DDNet-20.3-linux_x86_64
 
+# Ubuntu 24.04 renamed libcurl and libsqlite3 to the `t64` variants; the base
+# above is newer than that, so those are the names it carries.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
-        libcurl4 \
-        libsqlite3-0 \
+        libcurl4t64 \
+        libsqlite3-0t64 \
     && rm -rf /var/lib/apt/lists/*
 
 # `ADD` unpacks a local tarball, including xz compressed ones, so the image
@@ -30,6 +40,16 @@ COPY doudizhu-server.cfg /opt/ddnet/doudizhu-server.cfg
 
 RUN useradd --create-home --uid 1000 ddnet \
     && chown -R ddnet:ddnet /opt/ddnet
+
+# Fail here, not at the first start, if the runtime packages above do not cover
+# every shared library the package needs. The loader message the smoke test
+# would otherwise print names the libraries but not the packages.
+RUN cd "/opt/ddnet/${DDNET_PACKAGE_DIR}" \
+    && if ldd ./DDNet-Server | grep -q 'not found'; then \
+         ldd ./DDNet-Server >&2; \
+         echo 'missing shared libraries: install the packages that provide them' >&2; \
+         exit 1; \
+       fi
 
 USER ddnet
 WORKDIR /opt/ddnet/${DDNET_PACKAGE_DIR}
