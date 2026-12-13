@@ -468,6 +468,10 @@ jobs:
           docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' doudizhu-smoke || true
           grep -q 'entrypoint: restored maps/doudizhu.map' smoke.log
           grep -q 'entrypoint: restored wordlist.txt' smoke.log
+          # The restarted server has to come up, not only fill the volume.
+          test "$(docker inspect -f '{{.State.Status}}' doudizhu-smoke)" = running
+          grep -q "server name is 'DouDizhu'" smoke.log
+          grep -q 'controller initialized' smoke.log
           docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
             'grep -q "# operator edit" /data/autoexec_server.cfg && test -f /data/maps/doudizhu.map && test -f /data/wordlist.txt'
           # The restored files belong to the server account, and the file the
@@ -476,7 +480,15 @@ jobs:
             test "$(stat -c %u /data/maps/doudizhu.map)" = 10001 &&
             test "$(stat -c %u /data/wordlist.txt)" = 10001'
           test "$(docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c 'stat -c "%u:%g" /data/autoexec_server.cfg')" = "$(cat autoexec-owner.txt)"
-          test "$(docker exec doudizhu-smoke id -u)" = 10001
+          # `docker exec` runs as the container's user, which is root, so it
+          # cannot show what the server runs as; read the effective uid of the
+          # server process instead.
+          SERVER_UID=$(docker exec doudizhu-smoke sh -c '
+            for status in /proc/[0-9]*/status; do
+              [ "$(sed -n "s/^Name:[[:space:]]*//p" "${status}")" = DDNet-Server ] || continue
+              sed -n "s/^Uid:[[:space:]]*\([0-9]*\).*/\1/p" "${status}"
+            done' | sort -u)
+          test "${SERVER_UID}" = 10001
 
       # A path the template needs as a file but the volume holds as a directory
       # must stop the start, not be papered over.
