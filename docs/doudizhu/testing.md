@@ -75,13 +75,22 @@ python tools/doudizhu/check_site_output.py \
 
 - **Windows 11 实机**：CI 在 `windows-latest`（Windows Server）上构建 x64 目标，没有在 Windows 11 桌面实机运行过。工作流里的 `_WIN32_WINNT` 与 `NTDDI_VERSION` 只是把目标版本声明为 Windows 10/11，不等于实机验证。
 - **真实鼠标与手感**：所有输入路径都由合成输入或单元测试覆盖，没有真人逐像素点击的验收记录。
-- **容器镜像**：本机没有 Docker/Podman，`Dockerfile.doudizhu` 没有被实际构建或运行过，只做了静态审查。
-- **线上 Pages / Release / GHCR**：仓库尚未推送，工作流没有在 GitHub 上运行过，因此线上站点、Release 资产和镜像都未发布、未验证。
+- **容器镜像**：本机没有 Docker/Podman，没有 `docker pull` 过任何已发布的镜像，也没有在本机运行过容器。镜像本身在 GitHub runner 上构建并烟测：`ci.yml` 的 `Build the container image` job 用 CI 产出的 Linux 包构建镜像，再启动容器读取启动日志。run `49066963380` 的该 job 全部 11 步成功，日志含 `server: Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`server: version 20.3 on linux amd64`、`server: Found 20 maps for maplist`，容器状态为 `running exit=0`。运行基座是 `ubuntu:26.04`，与构建 runner 的 glibc 一致（二进制要求 `GLIBC_2.43`/`2.39`，Debian 12 的基座在动态加载阶段即失败）；Dockerfile 里的 `ldd` 步骤负责在构建期暴露缺库。
 - **128 客户端满载**：没有做过满载延迟与稳定性测试。
 - **AI 强度对比**：没有与 DouZero、AP-MCTS 或人类高手做过对比；自对弈基准只对比本仓库的两档。
-- **跨平台一致性**：Linux 构建在 CI 中配置，但本地只在 Windows/MinGW 上完整跑过。
+- **跨平台一致性**：Linux 构建只在 CI 里完整跑过，本地只在 Windows/MinGW 上完整跑过。
 
-## 四、验收发现的真实缺陷
+## 四、线上发布的状态
+
+仓库已推送到 GitHub，站点与版本都已发布。以下状态按发布时的实际接口核对过，不是计划：
+
+- **文档站点**：`https://landminehq.github.io/ddnet-doudizhu/`，Pages 的 `build_type` 为 `workflow`；站点根与 `downloads/doudizhu-assets.zip` 均返回 HTTP 200，该 zip 为 391022 B。
+- **Release**：`v0.0.1-beta0` 到 `v0.0.1-beta4` 全部为 pre-release、非草稿，各带三个附件：`doudizhu-windows-x64.zip`、`doudizhu-linux-x64.tar.xz`、`doudizhu-assets.zip`。
+- **GHCR 镜像**：只有 `v0.0.1-beta3` 与 `v0.0.1-beta4` 真正推送成功（各同时更新 `latest`）。`v0.0.1-beta0` 到 `v0.0.1-beta2` 的 Release 正文提到镜像，但当时镜像推送失败，对应 tag 在 GHCR 上不存在。
+- **版本号一致性**：`v0.0.1-beta1` 到 `v0.0.1-beta3` 的二进制是在同步 `version.h` 之前构建的，启动日志里仍是 `v0.0.1-beta0`；`v0.0.1-beta4` 起二进制内版本与 tag 一致，已由烟测日志核到。
+- **发布流程**：`v0.0.1-beta4` 起使用 `ci.yml` + `publish-binaries.yml` + `publish-docker-image.yml`。tag 只触发两个发布工作流，它们查找该 commit 已成功的 CI run 并复用其 artifact，发布阶段不编译。`v0.0.1-beta4` 的镜像在 `Verify the image archive matches this run` 首次失败（元数据里记的是带 `ghcr.io/` 前缀的完整名，断言比的是不带前缀的仓库名），修正断言后用 `workflow_dispatch`（`ci_run_id=49066963380`）补发，产物本身没有变化。
+
+## 五、验收发现的真实缺陷
 
 这个项目在开发过程中出现过若干只有靠日志才能定位的问题，记录在此以免重复：
 
@@ -93,7 +102,7 @@ python tools/doudizhu/check_site_output.py \
 
 这些问题现在都有对应的单元测试或投影检查覆盖。
 
-## 五、如何复跑
+## 六、如何复跑
 
 最小复跑集合：
 
@@ -117,7 +126,7 @@ python tools/doudizhu/check_site_output.py --dist docs/.vitepress/dist
 
 如果要跑真实对局，用 `bohrium/Play_DouDizhu.cmd` 启动一个服务端与一个客户端，或按 [快速开始](quick-start.md) 的说明用容器。
 
-## 六、相关页面
+## 七、相关页面
 
 - 被测试的对象：[规则与房间流程](gameplay.md)、[架构与投影机制](architecture.md)
 - AI 的证据与限制：[AI 档位与决策](ai.md)
