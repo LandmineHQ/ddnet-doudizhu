@@ -137,10 +137,16 @@ jobs:
           # The archive reports the commit and run it was built from, so an
           # archive that matches neither is refused rather than pushed under a
           # tag it does not belong to.
+          #
+          # `ci.yml` records the full registry name (the same value it exports
+          # as GHCR_IMAGE), while IMAGE here is the bare repository that the
+          # registry API expects. Add the prefix back for this comparison
+          # instead of weakening it: the published target is exactly
+          # `ghcr.io/${IMAGE}`.
           jq -e \
             --arg commit "${HEAD_SHA}" \
             --arg run_id "${RUN_ID}" \
-            --arg image "${IMAGE}" \
+            --arg image "ghcr.io/${IMAGE}" \
             --arg platform "linux/amd64" \
             '.commit == $commit
              and (.run_id | tostring) == $run_id
