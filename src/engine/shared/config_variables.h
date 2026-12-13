@@ -271,7 +271,23 @@ MACRO_CONFIG_INT(ClSkipStartMenu, cl_skip_start_menu, 0, 0, 1, CFGFLAG_CLIENT | 
 
 // server
 MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of seconds to do warmup before round starts")
-MACRO_CONFIG_STR(SvMotd, sv_motd, 900, "", CFGFLAG_SERVER, "Message of the day to display for the clients")
+// These are server only strings (CFGFLAG_SERVER); the client never reads them.
+// Keep the version in sync with src/game/server/doudizhu/version.h when cutting
+// a release, because this file is expanded into the shared config by both sides
+// and must stay free of extra includes.
+MACRO_CONFIG_STR(SvMotd, sv_motd, 900,
+	"Dou Dizhu v0.0.1-beta0 / DDNet 20.3\n"
+	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
+	"牌面皮肤由服务端自动下发，无需手动安装。\n"
+	"Card skins are downloaded automatically by the server.\n"
+	"若牌面显示为默认小人，请按 F1 输入：\n"
+	"If cards show as default tees, press F1 and run:\n"
+	"cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/\n\n"
+	"皮肤与地图包下载 / Skins + map archive:\n"
+	"https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip\n\n"
+	"玩法说明与文档 / How to play and docs:\n"
+	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start",
+	CFGFLAG_SERVER, "Message of the day to display for the clients")
 MACRO_CONFIG_STR(SvGametype, sv_gametype, 32, "ddnet", CFGFLAG_SERVER, "Game type (ddnet, mod)")
 MACRO_CONFIG_INT(SvTournamentMode, sv_tournament_mode, 0, 0, 1, CFGFLAG_SERVER, "Tournament mode. When enabled, players joins the server as spectator")
 MACRO_CONFIG_INT(SvSpamprotection, sv_spamprotection, 1, 0, 1, CFGFLAG_SERVER, "Spam protection for: team change, chat, skin change, emotes and votes")
@@ -596,8 +612,11 @@ MACRO_CONFIG_STR(DbgStressServer, dbg_stress_server, 32, "localhost", CFGFLAG_DE
 
 MACRO_CONFIG_INT(HttpAllowInsecure, http_allow_insecure, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SERVER, "Allow insecure HTTP protocol in addition to the secure HTTPS one. Mostly useful for testing.")
 
-// DDRace
-MACRO_CONFIG_STR(SvWelcome, sv_welcome, 256, "", CFGFLAG_SERVER, "Message that will be displayed to players who join the server")
+// Server only (CFGFLAG_SERVER). Keep the version in sync with
+// src/game/server/doudizhu/version.h when cutting a release.
+MACRO_CONFIG_STR(SvWelcome, sv_welcome, 256,
+	"Dou Dizhu v0.0.1-beta0 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.",
+	CFGFLAG_SERVER, "Message that will be displayed to players who join the server")
 MACRO_CONFIG_INT(SvReservedSlots, sv_reserved_slots, 0, 0, SERVER_MAX_CLIENTS, CFGFLAG_SERVER, "The number of slots that are reserved for special players")
 MACRO_CONFIG_STR(SvReservedSlotsPass, sv_reserved_slots_pass, 256, "", CFGFLAG_SERVER | CFGFLAG_NONTEEHISTORIC, "The password that is required to use a reserved slot")
 MACRO_CONFIG_STR(SvReservedSlotsAuthLevel, sv_reserved_slots_auth_level, 256, "helper", CFGFLAG_SERVER, "Minimum rcon auth level needed to use a reserved slot. \"\" = rcon auth disabled")

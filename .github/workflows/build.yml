@@ -293,8 +293,10 @@ jobs:
             dist/doudizhu-linux-x64.tar.xz
             dist/doudizhu-assets.zip
           fail_on_unmatched_files: true
+          prerelease: true
           generate_release_notes: true
           body: |
+            DDNet Dou Dizhu server mod ${{ github.ref_name }}, based on DDNet 20.3.
             Windows and Linux x64 builds of the DDNet server with the server side
             Dou Dizhu game mode, plus the skin and map archive.
 

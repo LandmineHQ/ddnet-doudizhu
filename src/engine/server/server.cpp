@@ -45,6 +45,7 @@
 
 #include <generated/protocol.h>
 
+#include <game/server/doudizhu/version.h>
 #include <game/version.h>
 
 #include <zlib.h>
@@ -3470,6 +3471,7 @@ int CServer::Run()
 	{
 		m_RunServer = STOPPING;
 	}
+	Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", "Dou Dizhu mod " DOUDIZHU_VERSION " / DDNet " GAME_RELEASE_VERSION);
 	Console()->Print(IConsole::OUTPUT_LEVEL_STANDARD, "server", "version " GAME_RELEASE_VERSION " on " CONF_PLATFORM_STRING " " CONF_ARCH_STRING);
 	if(GIT_SHORTREV_HASH)
 	{

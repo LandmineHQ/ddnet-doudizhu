@@ -325,7 +325,10 @@ void CConfigManager::Init()
 	const auto &&AddStringVariable = [this, AddVariable](const char *pScriptName, int Flags, const char *pDesc, char *pVariable, size_t Len, const char *pDefault) {
 		dbg_assert(Len > 0 && Len <= 16 * 1024, "MACRO_CONFIG_STR(%s): length (%" PRIzu ") is invalid.", pScriptName, Len);
 
-		char aHelp[512];
+		// The default value is part of the help text, so a longer server MOTD
+		// must fit here in full. The bilingual default of `sv_motd` exceeds the
+		// historical 512 byte buffer, which tripped the truncation assert below.
+		char aHelp[1024];
 		const size_t HelpSize = str_format(aHelp, sizeof(aHelp), "%s (default: \"%s\", max length: %" PRIzu ")", pDesc, pDefault, Len - 1);
 		dbg_assert(HelpSize < sizeof(aHelp) - UTF8_BYTE_LENGTH - 1, "MACRO_CONFIG_STR(%s): help text possibly truncated. Increase size of aHelp.", pScriptName);
 

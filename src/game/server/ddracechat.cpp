@@ -9,6 +9,7 @@
 #include <engine/shared/config.h>
 #include <engine/shared/protocol.h>
 
+#include <game/server/doudizhu/version.h>
 #include <game/server/entities/character.h>
 #include <game/server/gamemodes/ddnet.h>
 #include <game/server/teams.h>
@@ -18,16 +19,19 @@
 
 void CGameContext::ConInfo(IConsole::IResult *pResult, void *pUserData)
 {
-	log_info("chatresp", "DDraceNetwork Mod. Version: " GAME_VERSION);
+	log_info("chatresp", "%s", DOUDIZHU_VERSION_LABEL);
+	log_info("chatresp", "Server-side Dou Dizhu mod. Version: " DOUDIZHU_VERSION " / DDNet: " GAME_RELEASE_VERSION);
 	if(GIT_SHORTREV_HASH)
 	{
 		char aBuf[64];
 		str_format(aBuf, sizeof(aBuf), "Git revision hash: %s", GIT_SHORTREV_HASH);
 		log_info("chatresp", "%s", aBuf);
 	}
-	log_info("chatresp", "Official site: DDNet.org");
+	log_info("chatresp", "Card skins: %s", DOUDIZHU_SKIN_URL);
+	log_info("chatresp", "Skins + map archive: %s", DOUDIZHU_ASSETS_URL);
+	log_info("chatresp", "How to play and docs: %s", DOUDIZHU_DOCS_URL);
+	log_info("chatresp", "Based on DDraceNetwork. Official site: DDNet.org");
 	log_info("chatresp", "For more info: /cmdlist");
-	log_info("chatresp", "Or visit DDNet.org");
 }
 
 void CGameContext::ConList(IConsole::IResult *pResult, void *pUserData)
