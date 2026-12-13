@@ -319,7 +319,7 @@ jobs:
               generated `doudizhu.map`.
 
             The container image is published alongside this release as
-            `ghcr.io/${{ github.repository }}:${{ github.ref_name }}` and `:latest`.
+            `ghcr.io/landminehq/ddnet-doudizhu:${{ github.ref_name }}` and `:latest`.
   container:
     name: Publish container image
     needs: build
@@ -363,6 +363,10 @@ jobs:
               sys.exit(f"expected one top level directory in {archive}, got {sorted(top_level)}")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               env.write(f"DDNET_PACKAGE_DIR={top_level.pop()}\n")
+              # GHCR rejects an image name that is not all lowercase, and
+              # GITHUB_REPOSITORY keeps the owner's casing (LandmineHQ/...).
+              image = os.environ["GITHUB_REPOSITORY"].lower()
+              env.write(f"GHCR_IMAGE=ghcr.io/{image}\n")
           PY
           ls -l image-context
 
@@ -385,5 +389,5 @@ jobs:
           build-args: |
             DDNET_PACKAGE_DIR=${{ env.DDNET_PACKAGE_DIR }}
           tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+            ${{ env.GHCR_IMAGE }}:${{ github.ref_name }}
+            ${{ env.GHCR_IMAGE }}:latest
