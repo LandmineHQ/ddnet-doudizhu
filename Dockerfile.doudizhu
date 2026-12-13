@@ -23,13 +23,15 @@ FROM ubuntu:26.04
 
 ARG DDNET_PACKAGE_DIR=DDNet-20.3-linux_x86_64
 
-# Ubuntu 24.04 renamed libcurl and libsqlite3 to the `t64` variants; the base
-# above is newer than that, so those are the names it carries.
+# The base carries libcurl under its `t64` name, which is how the release after
+# the 64-bit `time_t` transition names it. SQLite kept `libsqlite3-0`; the
+# package list below was checked against the release's own `Packages` index
+# rather than assumed from the transition.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libcurl4t64 \
-        libsqlite3-0t64 \
+        libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # `ADD` unpacks a local tarball, including xz compressed ones, so the image
