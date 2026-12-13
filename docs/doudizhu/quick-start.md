@@ -1,6 +1,10 @@
 # 快速开始
 
-本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
+本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
+
+当前版本：模组 `v0.0.1-beta0`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、材质与地图包地址、文档地址。
+
+客户端库（Android、Emscripten、iOS）的构建工作流已移除；CI 只构建 `game-server`、`testrunner` 与材质包，产物为 Windows/Linux 服务端包和 `doudizhu-assets.zip`。
 
 ## 一、使用容器镜像
 
