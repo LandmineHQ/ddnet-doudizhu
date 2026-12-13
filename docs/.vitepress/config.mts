@@ -26,6 +26,19 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#2f6f4f' }],
   ],
   themeConfig: {
+    // The icon in the top bar. It points at the repository root, not at the
+    // published site, so a reader can find the sources and the issues.
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/LandmineHQ/ddnet-doudizhu' },
+    ],
+    // Every page gets an edit link. `:path` is resolved against the site source
+    // directory, which is `docs/`, so the URL keeps that leading `docs/`. The
+    // Pages `base` (`/ddnet-doudizhu/`) is a publish path and must not appear
+    // here; the two are unrelated.
+    editLink: {
+      pattern: 'https://github.com/LandmineHQ/ddnet-doudizhu/edit/main/docs/:path',
+      text: '在 GitHub 上编辑此页',
+    },
     nav: [
       { text: '首页', link: '/' },
       { text: '快速开始', link: '/doudizhu/quick-start' },
