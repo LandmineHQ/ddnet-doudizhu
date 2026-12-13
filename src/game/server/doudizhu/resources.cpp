@@ -2,6 +2,7 @@
 
 #include <base/str.h>
 
+#include <algorithm>
 #include <cstring>
 #include <iterator>
 
