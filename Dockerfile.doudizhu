@@ -40,7 +40,13 @@ ADD doudizhu-linux-x64.tar.xz /opt/ddnet/
 
 COPY doudizhu-server.cfg /opt/ddnet/doudizhu-server.cfg
 
-RUN useradd --create-home --uid 1000 ddnet \
+# The base image already gives UID 1000 to its own `ubuntu` account, so the
+# previous fixed 1000 aborted with `useradd: UID 1000 is not unique`. The image
+# only needs one unprivileged owner for /opt/ddnet, so the account is created
+# in the service range and the assignment is checked in the same layer instead
+# of being assumed.
+RUN useradd --create-home --uid 10001 ddnet \
+    && test "$(id -u ddnet)" = 10001 \
     && chown -R ddnet:ddnet /opt/ddnet
 
 # Fail here, not at the first start, if the runtime packages above do not cover
