@@ -3148,6 +3148,8 @@ if(SERVER)
     doudizhu/cards.cpp
     doudizhu/cards.h
     doudizhu/input.h
+    doudizhu/hint.cpp
+    doudizhu/hint.h
     doudizhu/localization.cpp
     doudizhu/localization.h
     doudizhu/presentation.cpp
@@ -3529,6 +3531,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     datafile_test.cpp
     dbg_test.cpp
     doudizhu_bot_test.cpp
+    doudizhu_hint_test.cpp
     doudizhu_localization_test.cpp
     doudizhu_points_test.cpp
     doudizhu_presentation_test.cpp

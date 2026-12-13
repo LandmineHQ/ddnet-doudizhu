@@ -662,7 +662,7 @@ def room_collision_quads(
 
 
 def resource_room_quads(ox: float, oy: float) -> list[bytes]:
-	"""Cold exhibition hall that holds the 79 skin entries and the LOAD button.
+	"""Cold exhibition hall that holds the 80 skin entries and the LOAD button.
 
 	The skin grid of the projection covers x in [-416, 416] and y in [-368, -56],
 	and the LOAD button sits at (0, 90). The floor is therefore drawn from well

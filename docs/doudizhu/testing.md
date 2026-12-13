@@ -30,7 +30,7 @@ python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_pack
 ```
 
 - `test_check_projection` 用合成投影行验证检查器本身的规则：三身份、相对座位、透明皮肤、提示长度上限、variance 与 landlord 一致性、三条资源提示与 LOAD 同行（`RESOURCE_HINT_Y = BUTTON_Y`）、以及中英两版标注与「超出5个」溢出文案。
-- `test_package_assets` 用临时目录构造 79 个最小合法 PNG，验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各 79 张、内容一致、过期文件各自清理、重复运行幂等。
+- `test_package_assets` 用临时目录构造一份缩小的合成清单（65 张最小合法 PNG，8 个按钮标签）验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各与合成清单项数相同、内容一致、过期文件各自清理、重复运行幂等。合成清单只为覆盖路径，与真实的 80 张清单无关，断言一律以清单长度而不是硬编码数字为准。
 - `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 `normal` 与 `community` 双类型镜像：两类各自的标准/UHD 路径、community 图片从 `/community/` 前缀请求、同名皮肤在两个分类各留一份、只有 community 记录的目录也能镜像、重跑零下载、上游图片替换、community 副本丢失后恢复、目录删减只删对应图片、下载失败保留上一版镜像、坏 community PNG 与截断 PNG 在发布前拒收、大小写冲突（含 community 内）、`ddz1_*` 与手写文件不被删除、路径穿越与命名空间冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与未知类型的检出。没有任何测试访问外网。
 - `test_check_server_package` 在临时目录合成最小 ZIP 与 tar.xz，验证服务端包校验器：合法包通过，缺地图、缺 `data/mapres/` 标记、`mapres` 内出现图片、混入皮肤/字体/音频/根级精灵、混入客户端可执行文件、多个顶层目录、缺词表、缺 `maps7`、路径穿越、空归档与未知扩展名都失败。
 - `test_container_entrypoint` 用临时目录直接运行 `tools/doudizhu/container-entrypoint.sh`，验证容器入口：首次启动补齐模板、已有文件不被覆盖、删除后重启补回、新版本新增文件进入旧卷、卷内额外文件保留、空 `mapres` 重建、嵌套目录逐级创建、同名目录/符号链接/文件占目录/不可写目录均非零退出且不启动服务端、参数透传。Windows 开发机用 Git 自带的 `sh.exe` 运行，不可写目录用例在 Windows 上跳过。
@@ -61,7 +61,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 `ci.yml` 在 `Package the server` 之后、上传 artifact 与构建镜像之前运行这个检查，所以泄露客户端资源的包不会进入 Release，也不会成为镜像的基础。它同样检查唯一顶层目录、重复成员与路径穿越。
 
-本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，当前 391,111 字节、80 个成员（1 张地图 + 79 张材质，大小随地图 quads 变化）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
+本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，当前 392,852 字节、81 个成员（1 张地图 + 80 张材质，大小随地图 quads 变化）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
 
 ### 容器数据卷
 

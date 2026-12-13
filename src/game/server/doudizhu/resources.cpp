@@ -24,7 +24,7 @@ const char *const s_apSuitKeys[] = {"s", "h", "c", "d"};
 const char *const s_apButtonLabels[] = {
 	"ready", "bid1", "bid2", "bid3", "nobid", "rob", "norob", "show", "noshow",
 	"double", "play", "pass", "ai", "human", "skins", "join", "exit",
-	"load", "spectate", "leave", "verify", "confirm"};
+	"load", "spectate", "leave", "verify", "confirm", "hint"};
 static_assert(std::size(s_apButtonLabels) == RESOURCE_LABELLED_BUTTONS, "one label per labelled button");
 
 struct CResourceTable

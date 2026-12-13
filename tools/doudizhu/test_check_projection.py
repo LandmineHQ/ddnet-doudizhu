@@ -453,15 +453,15 @@ class CheckerTest(unittest.TestCase):
         return cp.Checker(self.dir, self.log)
 
     # ---- manifest ---------------------------------------------------------
-    def test_manifest_has_79_unique_entries(self) -> None:
+    def test_manifest_has_80_unique_entries(self) -> None:
         manifest = cp.resource_manifest()
-        self.assertEqual(len(manifest), 79)
-        self.assertEqual(len(set(manifest)), 79)
+        self.assertEqual(len(manifest), 80)
+        self.assertEqual(len(set(manifest)), 80)
         self.assertEqual(manifest[0], "ddz1_3s")
         self.assertEqual(manifest[51], "ddz1_2d")
         self.assertEqual(manifest[52:57], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"])
         self.assertEqual(manifest[57], "ddz1_button_ready")
-        self.assertEqual(manifest[-2:], ["ddz1_button_verify", "ddz1_button_confirm"])
+        self.assertEqual(manifest[-3:], ["ddz1_button_verify", "ddz1_button_confirm", "ddz1_button_hint"])
 
     # ---- resource room ----------------------------------------------------
     def test_resource_full_grid_passes(self) -> None:

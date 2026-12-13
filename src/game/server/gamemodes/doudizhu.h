@@ -466,6 +466,11 @@ private:
 	// id and lets every other driven client act as a spectator probe. Deciding by
 	// id keeps the two clients from racing for the seat in the same tick.
 	int LowestClientId() const;
+	// Replaces the selection of a seat with one legal play, chosen at random from
+	// the plays that can follow the previous one. Does nothing when the seat is
+	// not to act or when the seat has to lead, because then every play is legal
+	// and a suggestion would be arbitrary.
+	void ApplyHint(int Seat);
 	// Presses a button of the current non table view.
 	bool TryPressRoomButton(int ClientId, const vec2 &ViewerRelativeTarget);
 	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection);

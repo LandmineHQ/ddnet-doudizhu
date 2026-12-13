@@ -1,6 +1,7 @@
 #include "doudizhu.h"
 
 #include <game/gamecore.h>
+#include <game/server/doudizhu/hint.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/ready.h>
 #include <game/server/doudizhu/rules.h>
@@ -2681,6 +2682,14 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 				m_ProjectionInput.m_aButtons[BUTTON_SLOT_2] = true;
 				m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_2] = "Double";
 			}
+			// A hint is only offered when somebody else opened the round: a seat
+			// that leads may play anything, so there is nothing to suggest. The
+			// fourth slot is free in this phase, because BIDDING is over.
+			if(!m_Session.IsRoundOpen())
+			{
+				m_ProjectionInput.m_aButtons[BUTTON_SLOT_3] = true;
+				m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_3] = "Hint";
+			}
 		}
 		break;
 	default:
@@ -4967,6 +4976,13 @@ bool CGameControllerDouDizhu::TryPressButton(int Seat, const vec2 &ViewerRelativ
 	}
 	else if(str_comp(pLabel, "Pass") == 0)
 		Applied = m_Session.Pass(Seat, aError, sizeof(aError));
+	else if(str_comp(pLabel, "Hint") == 0)
+	{
+		// A hint only changes the selection, so it has no session result to
+		// report. Its own messages cover both the empty and the leading case.
+		ApplyHint(Seat);
+		return true;
+	}
 	else
 		return false;
 
@@ -4982,6 +4998,71 @@ bool CGameControllerDouDizhu::TryPressButton(int Seat, const vec2 &ViewerRelativ
 	if(str_comp(pLabel, "Play") == 0)
 		ClearSelection(Seat);
 	return true;
+}
+
+// Replaces the selection with one play that can follow the previous one. A player
+// who leads has every card available and no single suggestion is better than
+// another, so the hint is only about the follow up case. The choice is uniform
+// over the legal plays, and the play itself is mapped back to hand indices before
+// it is shown, so the selection is exactly the cards of that play.
+void CGameControllerDouDizhu::ApplyHint(int Seat)
+{
+	if(Seat < 0 || Seat >= MAX_SEATS)
+		return;
+	const int ClientId = m_Session.ClientInSeat(Seat);
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	// The button only exists for the seat that is to act, but the projection is
+	// rebuilt from the session, so the check is repeated here rather than trusted.
+	if(m_Session.State() != ESessionState::PLAYING || m_Session.ActingSeat() != Seat)
+		return;
+	if(m_Session.IsRoundOpen())
+	{
+		SayLang(ClientId, "doudizhu: you lead this round, so there is nothing to follow. Pick any cards.",
+			"斗地主：本轮由你领出，只需任意选牌，没有提示。");
+		return;
+	}
+
+	const CCardList &Hand = m_Session.Seat(Seat).m_Hand;
+	const std::vector<CPlay> Responses = LegalResponses(Hand, m_Session.LastPlay());
+	if(Responses.empty())
+	{
+		// Clearing the selection would be wrong here: the player may still want to
+		// press Pass with nothing selected, and an empty selection is already that.
+		SayLang(ClientId, "doudizhu: no card can beat the last play. Pass is the only move.",
+			"斗地主：没有能压过上家的牌，只能 Pass。");
+		return;
+	}
+
+	const CPlay &Choice = Responses[secure_rand_below(static_cast<int>(Responses.size()))];
+	bool aSelected[MAX_HAND_CARDS] = {};
+	int Count = 0;
+	if(!HintSelection(Hand, Choice.m_Cards, aSelected, MAX_HAND_CARDS, &Count))
+	{
+		// The enumeration and the mapping must agree; a mismatch means one of them
+		// is wrong, so it is logged instead of silently selecting nothing.
+		log_error("doudizhu", "hint play is not a subset of the hand; seat=%d hand=%d play=%d", Seat,
+			static_cast<int>(Hand.size()), static_cast<int>(Choice.m_Cards.size()));
+		return;
+	}
+
+	// Every previous selection is dropped first, so the marked cards are exactly
+	// the play the hint chose, never a mixture with an earlier pick.
+	ClearSelection(Seat);
+	const int HandSize = std::min(static_cast<int>(Hand.size()), MAX_HAND_CARDS);
+	std::copy(aSelected, aSelected + HandSize, m_aSelected[Seat]);
+	m_aSelectedCount[Seat] = Count;
+	EndDrag(ClientId);
+
+	char aCards[128];
+	FormatCards(Choice.m_Cards, aCards, sizeof(aCards));
+	char aEnglish[192];
+	char aChinese[192];
+	str_format(aEnglish, sizeof(aEnglish), "doudizhu: hint selected %s. Click Play to play it.", aCards);
+	str_format(aChinese, sizeof(aChinese), "斗地主：提示已选中 %s，点 Play 出牌。", aCards);
+	SayLang(ClientId, aEnglish, aChinese);
+	log_info("doudizhu", "hint; seat=%d client_id=%d cards=%d combo=%s", Seat, ClientId,
+		static_cast<int>(Choice.m_Cards.size()), CombinationName(Choice.m_Combination));
 }
 
 void CGameControllerDouDizhu::ApplyInputAction(int Seat, bool Confirm)

@@ -584,7 +584,7 @@ def deployment(outliner: Outliner) -> str:
 
     body.append(card(1032, 232, 328, 214, RED))
     body.append(text(outliner, 1064, 274, "客户端材质", BODY, INK))
-    body.append(lines(outliner, 1064, 306, ["由文档站托管：", "docs/public/skins/", "79 张牌面与整包 ZIP"], TINY, MUTED, 26))
+    body.append(lines(outliner, 1064, 306, ["由文档站托管：", "docs/public/skins/", "80 张牌面与整包 ZIP"], TINY, MUTED, 26))
     body.append(text(outliner, 1064, 418, "不在镜像或服务端包内", TINY, RED))
 
     rules = (

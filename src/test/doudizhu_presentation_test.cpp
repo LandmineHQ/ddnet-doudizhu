@@ -3049,13 +3049,14 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 TEST(DouDizhuPresentation, ResourceButtonsCarryTheirLabels)
 {
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON), "ready");
-	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS - 1), "confirm");
-	// The room flow tail, in manifest order: LOAD, SPECTATE, LEAVE, VERIFY, CONFIRM.
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_SKIN_COUNT - 5);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_SKIN_COUNT - 4);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_SKIN_COUNT - 3);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_SKIN_COUNT - 2);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_SKIN_COUNT - 1);
+	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS - 1), "hint");
+	// The room flow tail, in manifest order: LOAD, SPECTATE, LEAVE, VERIFY, CONFIRM, HINT.
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_SKIN_COUNT - 6);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_SKIN_COUNT - 5);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_SKIN_COUNT - 4);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_SKIN_COUNT - 3);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_SKIN_COUNT - 2);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_hint"), RESOURCE_SKIN_COUNT - 1);
 	// Card faces, the back, the transparent skin and the empty frame carry no label.
 	EXPECT_STREQ(ResourceButtonLabel(0), "");
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_BACK_INDEX), "");

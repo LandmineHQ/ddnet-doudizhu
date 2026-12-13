@@ -18,7 +18,7 @@ src/game/server/doudizhu/                    模组内部：规则、牌局、�
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
-data/skins/                                  79 张 ddz1_*.png，唯一规范来源
+data/skins/                                  80 张 ddz1_*.png，唯一规范来源
 data/autoexec_server.cfg                     服务端默认配置
 data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
 docs/doudizhu/                               文档站正文
@@ -35,7 +35,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 
 - 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
 - `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
-- `doudizhu_assets` 把地图与 79 张材质打成 `build/data/doudizhu-assets.zip`，并同步到 `docs/public/`。
+- `doudizhu_assets` 把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并同步到 `docs/public/`。
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
 - MinGW 交叉编译 Rust 时必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
@@ -96,7 +96,7 @@ python tools/doudizhu/render_docs_art.py --check
 
 ## 五、资源与皮肤镜像
 
-- `data/skins/` 的 79 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
+- `data/skins/` 的 80 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
 - 原因：客户端 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`（`src/game/client/components/skins.cpp` 里是二选一的三目表达式），只发布一份会让这些玩家看到默认 tee。
 - 私聊里分三条独立消息下发：一条操作说明（按 F1 后依次输入下面两条配置），一条只含 `cl_skin_download_url <base>`，一条只含 `cl_skin_community_download_url <base>community/`。community 基址由配置基址补 `community/` 得到，缺尾斜杠时先补齐。
@@ -115,6 +115,7 @@ python tools/doudizhu/render_docs_art.py --check
 - 对手两家坐在 `OTHER_LEFT_X = -180`、`OTHER_RIGHT_X = 180`、`OTHER_Y = -260`，牌组每行 10 张、步长 24、两行，组半宽 140，中央净距 80，左右外缘 ±320 仍落在 `FELT_RX = 330` 内。地图座垫由 `tools/doudizhu/make_map.py` 的 `TABLE_OPPONENT_SEAT_X = 180` 同步。
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
+- 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单第 80 项 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。
 
 ## 七、积分
 
@@ -138,6 +139,17 @@ python tools/doudizhu/render_docs_art.py --check
 - 脱离卡死由 `ResetClientFlow` 实现：座位经 `HandOffSeat`（大厅释放、牌局中交给 AI），清材质/验证房间、手势与输入门限、验收脚手架、旁观路由、聊天替身，`SetInitialAfk(false)`、`OverrideDefaultEmote(EMOTE_NORMAL, …)`、清 `m_pLastTarget`，队伍复位后 `SetFlow` + `PlaceCharacter`。**不得**触碰 `m_Points`、`m_aLanguage*`、`m_aHandId`；`sv_ddz_resource_room 0` 时退化为回大厅。
 - 自动准备：`doudizhu/ready.h` 的纯函数给出时间表（已过秒数 0,10,20,25,26,27,28,29 ↔ 剩余 30,20,10,5,4,3,2,1），`TickAutoReady` 在 `Tick` 中位于 `FillBots`/`StartHandWhenLobbyReady` 之前，用 `while` 补齐跳帧后到期调用 `m_Session.Ready`。状态是 `m_aReadyStartTick`（-1 表示未运行）与 `m_aReadyReminder`（下一个提醒索引），提示走系统私聊。
 - 取消点：手动 Ready（`TryPressButton` 的 `"Ready"` 与 `ApplyInputAction` 的 `LOBBY` 分支）、`ReleaseSeatToLobby`、`HandOffSeat` 的牌局分支、`OnReset`、以及 `TickAutoReady` 内座位失效的分支。新增座位释放路径时要一并取消，否则旧倒计时会落到下一任座位上。
+
+## 七之三、出牌提示
+
+- 按钮在 `UpdateProjectionInput` 的 `PLAYING` 分支点亮，点击走 `TryPressButton` 的 `"Hint"` 标签分支，转给 `ApplyHint(Seat)`。不要在绘制侧另写命中坐标：按钮位置由 `CLayout::ButtonOffset` 唯一决定。
+- `ApplyHint` 先校验座位与客户端有效、`State() == PLAYING`、`ActingSeat() == Seat`。`IsRoundOpen()` 时只回答「本轮由你领出，任意选牌」，不改任何状态；这条分支和投影里的按钮条件必须同时成立，任何一侧单独放宽都会让提示落到无意义的牌局状态上。
+- 枚举用 `LegalResponses(Hand, m_Session.LastPlay())`（`rules.cpp`）。结果为空时**不清空**玩家已有选择，只告知只能 Pass：玩家可能已经手动选好了要弃的牌，清掉反而破坏他的操作。
+- 非空时用 `Responses[secure_rand_below((int)Responses.size())]` 等概率取一套，不按牌力挑最优。`secure_rand_below` 带 `dbg_assert(below > 0)`，只能在非空分支调用。
+- `doudizhu/hint.h` 的 `HintSelection(Hand, Play, pSelected, HandLimit, pSelectedCount)` 先 `std::fill(pSelected, pSelected + HandLimit, false)` 清空调用方声明的整个范围，**不是**只清 `Hand.size()`：`m_aSelected[Seat]` 是 `MAX_HAND_CARDS` 定长数组，残留的旧标记会被下一次提交当成选中。清空后按多重集匹配把出牌里的每张牌对应到一个手牌索引，每个索引最多用一次，因此对子、炸弹里的重复牌各占一个位置。入参非法或任一张牌匹配不到时返回 `false`，此时已清空且计数保持 0。越出 `HandLimit` 的索引一律不写。
+- 成功后 `ClearSelection(Seat)` → `std::copy` 回 `m_aSelected[Seat]` → 写 `m_aSelectedCount[Seat]` → `EndDrag(ClientId)`，再用 `SayLang` 告知选中的牌（`FormatCards`）与「点 Play 出牌」，并记一行 `hint; seat= client_id= cards= combo=`。
+- 提示永不调用 `Session.Play`，也不改轮次、积分与计时：选中的牌仍要玩家自己点 Play，服务端照常校验。
+- `src/test/doudizhu_hint_test.cpp` 覆盖索引映射、对子与炸弹的重复牌匹配、越界与空出牌的拒绝、既有选择被清除、`HandLimit` 之外的索引不被写入、以及 `LegalResponses` 的每套结果都能映回手牌。
 
 ## 八、变更纪律
 

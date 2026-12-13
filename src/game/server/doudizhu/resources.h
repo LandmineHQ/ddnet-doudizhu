@@ -12,9 +12,9 @@ namespace doudizhu
 // per action the table can offer.
 //
 // 54 card faces (52 suited cards plus both jokers), the card back, the
-// transparent label skin, the empty button frame and 22 labelled buttons. 79
+// transparent label skin, the empty button frame and 23 labelled buttons. 80
 // entries, every name unique and within MAX_SKIN_LENGTH.
-constexpr int RESOURCE_SKIN_COUNT = 79;
+constexpr int RESOURCE_SKIN_COUNT = 80;
 
 // Number of card faces at the head of the list: 52 suited cards, then the two
 // jokers. The resource room draws them as a block so the deck reads as a deck.
@@ -24,7 +24,7 @@ constexpr int RESOURCE_SUITED_CARDS = 52;
 // Number of labelled buttons at the tail of the list. The empty frame sits
 // right before them, so a client can show what a button looks like without a
 // label.
-constexpr int RESOURCE_LABELLED_BUTTONS = 22;
+constexpr int RESOURCE_LABELLED_BUTTONS = 23;
 // Index of the card back, the transparent label skin, the empty button frame
 // and the first labelled button. Kept as named constants because the projection
 // groups the grid by them and the tests assert the grouping.
@@ -36,7 +36,7 @@ constexpr int RESOURCE_FIRST_LABELLED_BUTTON = RESOURCE_EMPTY_BUTTON_INDEX + 1;
 // Server ticks between two resource entries becoming visible. The whole list is
 // shown item by item instead of appearing at once, so a client that is still
 // loading the skin files has time to finish before the last entry is drawn.
-// 8 ticks per entry spreads 79 entries over about 13 seconds: long enough that
+// 8 ticks per entry spreads 80 entries over about 13 seconds: long enough that
 // the reveal reads as loading rather than as a single frame, which is what the
 // room is for.
 constexpr int RESOURCE_REVEAL_STEP_TICKS = 8;

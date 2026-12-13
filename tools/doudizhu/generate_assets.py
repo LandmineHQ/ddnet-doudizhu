@@ -191,6 +191,9 @@ BUTTON_LABELS = (
 	# ordered card selection.
 	"verify",
 	"confirm",
+	# A hint offers one play that can follow the previous one. It is a button of
+	# the table, so it needs a skin like every other action.
+	"hint",
 )
 
 # The server's manifest is the source of truth: 54 card faces, the back, the fully
@@ -199,7 +202,7 @@ BUTTON_LABELS = (
 # the client cannot load.
 RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + len(BUTTON_LABELS)
 
-assert RESOURCE_SKIN_COUNT == 79, "resources.h RESOURCE_SKIN_COUNT must match this list"
+assert RESOURCE_SKIN_COUNT == 80, "resources.h RESOURCE_SKIN_COUNT must match this list"
 
 
 def draw_button(label: str = "") -> Image.Image:

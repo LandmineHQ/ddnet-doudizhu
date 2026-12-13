@@ -1,7 +1,7 @@
 """Tests for tools/doudizhu/package_assets.py.
 
 The tests build their own inputs in a temporary directory, so they neither need
-the real 79 skins nor a compiled server. The PNG files are valid headers only: the
+the real 80 skins nor a compiled server. The PNG files are valid headers only: the
 packager checks the signature, the IHDR chunk and the canvas size, which is what a
 wrong generator produces, and it deliberately does not decode pixels.
 """
