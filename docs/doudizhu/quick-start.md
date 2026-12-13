@@ -12,12 +12,47 @@ CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与
 
 镜像里已经有服务端、牌面材质和程序化生成的地图，宿主机不需要任何构建依赖。
 
-```sh
-docker pull ghcr.io/landminehq/ddnet-doudizhu:latest
-docker run --rm --name ddnet-doudizhu -p 8303:8303/udp ghcr.io/landminehq/ddnet-doudizhu:latest
+推荐用 Docker Compose 部署：把下面的内容保存为 `compose.yaml`，之后用 `docker compose` 管理启动、日志与停止。
+
+```yaml
+services:
+  ddnet-doudizhu:
+    image: ghcr.io/landminehq/ddnet-doudizhu:latest
+    container_name: ddnet-doudizhu
+    restart: unless-stopped
+    ports:
+      - "8303:8303/udp"
 ```
 
+```sh
+docker compose up -d      # 拉取镜像并在后台启动
+docker compose logs -f    # 跟踪服务端日志，第一次启动时用它确认版本与地图加载
+docker compose down       # 停止并删除容器
+```
+
+正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta4`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
+
+不用 Compose 时，等价的单条命令是：
+
+```sh
+docker run -d --name ddnet-doudizhu --restart unless-stopped -p 8303:8303/udp ghcr.io/landminehq/ddnet-doudizhu:latest
+```
+
+这里的 `--restart` 与 `--rm` 不能同时使用，因此用 `-d` 让容器常驻；停止后执行 `docker rm -f ddnet-doudizhu` 清理。
+
 端口是 **UDP**，`8303/udp` 不是 TCP。客户端的服务器地址写 `主机:8303`。
+
+模板没有挂载卷，因为牌局本身不落盘：牌局状态全在内存里，容器内的 `logfile` 为空表示日志直接写标准输出，由 `docker compose logs` 读取，重启容器不会保留上一局的记录。容器里唯一会写文件的是 DDNet 通用服务端的 SQLite 排名库（`sv_sqlite_file` 默认 `ddnet-server.sqlite`），按 `$HOME` 落在 `/home/ddnet/.local/share/DDNet/`；斗地主不使用这个库，删掉容器不影响牌局。要保留它，就在同一个 service 下补 `volumes`，并在文件顶层的 `volumes` 里声明具名卷：
+
+```yaml
+services:
+  ddnet-doudizhu:
+    volumes:
+      - ddnet-data:/home/ddnet/.local/share/DDNet
+
+volumes:
+  ddnet-data:
+```
 
 镜像内的 `data/` 是只读的产品数据，不要把空的宿主目录挂载到 `data/`，否则服务端会在缺少地图和材质的情况下启动。
 
