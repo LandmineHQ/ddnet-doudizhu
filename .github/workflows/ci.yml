@@ -447,7 +447,7 @@ jobs:
           test "$(docker inspect -f '{{.State.Status}}' doudizhu-smoke)" = running
           test "$(docker exec doudizhu-smoke sh -c 'printf %s "$HOME"')" = /home/ddnet
           grep -q "added path '\$USERDIR' ('/home/ddnet/.local/share/ddnet')" smoke.log
-          grep -q "server name is 'DouDizhu'" smoke.log
+          grep -q "server name is '斗地主 DouDiZhu - 来一盘斗地主吧！'" smoke.log
           grep -q 'controller initialized' smoke.log
           if grep -q 'failed to initialize storage' smoke.log; then
             echo 'the server could not initialize its storage' >&2
@@ -493,7 +493,7 @@ jobs:
           grep -q 'entrypoint: restored wordlist.txt' smoke.log
           # The restarted server has to come up, not only fill the volume.
           test "$(docker inspect -f '{{.State.Status}}' doudizhu-smoke)" = running
-          grep -q "server name is 'DouDizhu'" smoke.log
+          grep -q "server name is '斗地主 DouDiZhu - 来一盘斗地主吧！'" smoke.log
           grep -q 'controller initialized' smoke.log
           docker run --rm -v "${VOLUME}:/data" --entrypoint /bin/sh doudizhu-server:ci -c \
             'grep -q "# operator edit" /data/autoexec_server.cfg && test -f /data/maps/doudizhu.map && test -f /data/wordlist.txt'

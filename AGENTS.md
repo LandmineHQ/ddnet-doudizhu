@@ -102,7 +102,9 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - `data/skins/` 的 80 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
 - 原因：客户端 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`（`src/game/client/components/skins.cpp` 里是二选一的三目表达式），只发布一份会让这些玩家看到默认 tee。
-- 私聊里分三条独立消息下发：一条操作说明（按 F1 后依次输入下面两条配置），一条只含 `cl_skin_download_url <base>`，一条只含 `cl_skin_community_download_url <base>community/`。community 基址由配置基址补 `community/` 得到，缺尾斜杠时先补齐。
+- 两个基址各自可配：`sv_ddz_skin_download_url` 与 `sv_ddz_skin_community_download_url`（`src/engine/shared/config_variables.h`，二进制默认均为空，部署值在 `data/autoexec_server.cfg`）。两者互相独立，可以指向不同主机或目录。
+- community 基址留空而普通基址有值时，由 `doudizhu::ResolveSkinDownloadUrls`（`src/game/server/doudizhu/resources.{h,cpp}`）按 `普通基址 + community/` 推导，缺尾斜杠先补齐；两个基址都空时，`SendSkinReminder` 只告知客户端未配置地址（不退回硬编码域名）；入服欢迎文本与 `/info` 则退回 `version.h` 的公开 URL。新增下发路径必须走这个函数，不要在各处重复拼接。
+- 私聊里分独立消息下发：一条操作说明（按 F1 后依次输入下列配置），之后每个有值的基址各一条，只含对应的 `cl_skin_*_download_url <base>` 一行。
 - 这些私聊走「收到私聊」通道 `TEAM_WHISPER_RECV`（客户端会高亮并带提示音），不用 `SendChatTarget`；发送人是服务端为该快照构造的系统身份，中文客户端显示 `系统`，其余显示 `system`，不借用任何真实玩家 id。普通流程提示（上座、准备、阶段状态、错误原因）仍走 `SayLang` 的普通服务器消息。
 - 官方镜像覆盖 `normal` 与 `community` 两类记录，布局为 `skins/<name>.png`、`skins/uhd/<name>.png`、`skins/community/<name>.png`、`skins/community/uhd/<name>.png`。同步是事务性的：先全量下载并校验，再落盘；失败保留上一版。
 - 镜像已经完整时不要重跑联网同步去"确认"。用 `--check-only`。重复下载既慢又会让上游变更混进无关改动。
@@ -138,6 +140,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 默认 `data/autoexec_server.cfg` 先 `clear_votes`，只留两个版块：语言（「中文（简体）」「English」）与异常处理（「脱离卡死 / Unstuck」）。这些条目不是真投票：`OnCallVoteNetMessage` 在 `DoSeeOthers`、`RateLimitPlayerVote`、`m_VoteCloseTime` 之前，按描述在 `m_pVoteOptionFirst` 里解析出条目，把**命令**（不是显示名）交给 `IGameController::HandleVoteOption`。控制器消费即返回，不发起投票、不执行命令、不受投票冷却与他人投票阻塞。
 - 菜单命令是三个保留 token：`ddz_lang_zh`、`ddz_lang_en`、`ddz_reset`。`add_vote` 会先用 `Console()->LineIsValid` 校验命令，未注册的名字会被静默丢弃（该段之后紧跟 `stdout_output_level -1`，日志里看不到），所以三个 token 在 `OnConsoleInit` 注册为空参数命令，回调 `ConDdzMenuToken` 只记一行日志。投票路径在命令执行前就拦截，因此手动输入 token 无副作用，**不要**把它实现成有副作用的真实命令。
 - 改菜单文案只改 `add_vote` 的显示名；改行为要同时改 token 与控制器里的比较。
+- 清空投票选项只影响菜单，不影响原生的踢人与旁观投票：`sv_vote_kick` 与 `sv_vote_spectate` 的默认值仍是 `1`，不写进 cfg。
+- 复决权在 `data/autoexec_server.cfg` 的 CUSTOM VOTES 段设为 `sv_vote_veto_time 0` 关闭，不改 `src/engine/shared/config_variables.h` 的上游默认值（20）。上游语义：在线满该分钟数、非旁观且在动的玩家可对非踢人/非旁观投票行使一票否决（反对立即否决，弃权阻断通过）。
 - 语言切换集中在 `SetLanguage`，`/lang zh|en` 与菜单共用，确认走系统私聊。
 - 脱离卡死由 `ResetClientFlow` 实现：座位经 `HandOffSeat`（大厅释放、牌局中交给 AI），清材质/验证房间、手势与输入门限、验收脚手架、旁观路由、聊天替身，`SetInitialAfk(false)`、`OverrideDefaultEmote(EMOTE_NORMAL, …)`、清 `m_pLastTarget`，队伍复位后 `SetFlow` + `PlaceCharacter`。**不得**触碰 `m_Points`、`m_aLanguage*`、`m_aHandId`；`sv_ddz_resource_room 0` 时退化为回大厅。
 - 自动准备：`doudizhu/ready.h` 的纯函数给出时间表（已过秒数 0,10,20,25,26,27,28,29 ↔ 剩余 30,20,10,5,4,3,2,1），`TickAutoReady` 在 `Tick` 中位于 `FillBots`/`StartHandWhenLobbyReady` 之前，用 `while` 补齐跳帧后到期调用 `m_Session.Ready`。状态是 `m_aReadyStartTick`（-1 表示未运行）与 `m_aReadyReminder`（下一个提醒索引），提示走系统私聊。

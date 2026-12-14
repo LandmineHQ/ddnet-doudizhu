@@ -546,6 +546,14 @@ MACRO_CONFIG_INT(SvDdzResourceRoom, sv_ddz_resource_room, 0, 0, 1, CFGFLAG_SERVE
 // configurations carry the default and an operator can override it without a
 // rebuild.
 MACRO_CONFIG_STR(SvDdzSkinDownloadUrl, sv_ddz_skin_download_url, 256, "", CFGFLAG_SERVER, "Dou Dizhu only: base URL of the skin files, with a trailing slash; clients receive it as cl_skin_download_url")
+// Base URL the resource room tells clients to download the community skins
+// from, sent as `cl_skin_community_download_url`. A client with
+// `cl_download_community_skins 1` reads every skin from this address and never
+// falls back to `cl_skin_download_url`. Empty in the binary for the same reason
+// as `sv_ddz_skin_download_url`; when it is left empty while the plain base is
+// set, the server falls back to `<sv_ddz_skin_download_url>community/`, so an
+// existing configuration keeps working without a migration.
+MACRO_CONFIG_STR(SvDdzSkinCommunityDownloadUrl, sv_ddz_skin_community_download_url, 256, "", CFGFLAG_SERVER, "Dou Dizhu only: base URL of the community skin files, with a trailing slash; clients receive it as cl_skin_community_download_url (empty falls back to <sv_ddz_skin_download_url>community/)")
 // Stake of one hand. The base score is multiplied by the bidding level, every
 // bomb and rob, the landlord reveal and spring, and then capped, so the cap is
 // what bounds the score of a single hand. Both only affect the doudizhu game

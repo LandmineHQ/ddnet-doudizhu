@@ -103,14 +103,14 @@ workflow 的提交范围有一个例外要注意：`git add docs/public/skins/` 
 
 ## 六、客户端如何取材质
 
-服务端的 `sv_ddz_skin_download_url` 通过私聊下发给客户端，共三条独立消息：一条操作说明，随后两条各含一条配置：
+服务端的 `sv_ddz_skin_download_url` 与 `sv_ddz_skin_community_download_url` 通过私聊下发给客户端：一条操作说明，之后每个有值的基址各一条独立消息：
 
 ```
 cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
 cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins/community/
 ```
 
-三条消息分开下发，客户端把每条命令当作单独一行输入。基址与文件名直接拼接，因此两条命令结尾的 `/` 都必须保留；community 基址由 normal 基址加 `community/` 得到，服务端在拼接时补齐尾斜杠。对应的原始文件地址形如：
+消息分开下发，客户端把每条命令当作单独一行输入。基址与文件名直接拼接，因此两条命令结尾的 `/` 都必须保留，服务端在下发前会补齐缺失的尾斜杠。两个基址互相独立；community 基址留空而普通基址有值时，服务端按 `普通基址 + community/` 推导。对应的原始文件地址形如：
 
 ```
 https://landminehq.github.io/ddnet-doudizhu/skins/ddz1_back.png
@@ -129,7 +129,7 @@ GitHub Pages 的静态文件不需要额外 token，克隆仓库后本地也能�
 - 分叉仓库必须改源码才能用自己的地址。
 - 无法同时支持公有部署与私有部署。
 
-所以 C++ 里内置值为空字符串，默认值写在 `data/autoexec_server.cfg` 与容器配置中。服务端读取 `Config()->m_SvDdzSkinDownloadUrl`，为空时只告诉客户端"服务器未配置地址"，不会退回某个硬编码域名。
+所以 C++ 里两个内置值都是空字符串，默认值写在 `data/autoexec_server.cfg` 与容器配置中。服务端读取 `Config()->m_SvDdzSkinDownloadUrl` 与 `Config()->m_SvDdzSkinCommunityDownloadUrl`，经 `doudizhu::ResolveSkinDownloadUrls` 归一化后下发；两者都为空时只告诉客户端"服务器未配置地址"，不会退回某个硬编码域名。
 
 ## 八、构建命令
 

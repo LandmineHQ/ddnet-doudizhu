@@ -92,6 +92,41 @@ const char *ResourceButtonLabel(int Index)
 	return s_apButtonLabels[LabelIndex];
 }
 
+namespace
+{
+// Copies a configured base into the destination and makes sure it ends in `/`,
+// because the client appends the file name without adding a separator. Returns
+// false for an empty or missing value, which leaves the destination empty.
+bool NormalizeBaseUrl(const char *pUrl, char *pOut, int OutSize)
+{
+	pOut[0] = '\0';
+	if(pUrl == nullptr || pUrl[0] == '\0')
+		return false;
+	str_copy(pOut, pUrl, OutSize);
+	const int Length = str_length(pOut);
+	if(Length > 0 && pOut[Length - 1] != '/')
+		str_append(pOut, "/", OutSize);
+	return true;
+}
+} // namespace
+
+CSkinDownloadUrls ResolveSkinDownloadUrls(const char *pBaseUrl, const char *pCommunityUrl)
+{
+	CSkinDownloadUrls Result;
+	Result.m_HasBase = NormalizeBaseUrl(pBaseUrl, Result.m_aBase, sizeof(Result.m_aBase));
+	Result.m_HasCommunity = NormalizeBaseUrl(pCommunityUrl, Result.m_aCommunity, sizeof(Result.m_aCommunity));
+	// The community base used to be derived from the plain one, and a configuration
+	// written for that behaviour only sets the plain base. Deriving it here keeps
+	// such a deployment working, and it matches how the site publishes the files:
+	// the same card faces sit under `skins/` and `skins/community/`.
+	if(!Result.m_HasCommunity && Result.m_HasBase)
+	{
+		str_format(Result.m_aCommunity, sizeof(Result.m_aCommunity), "%scommunity/", Result.m_aBase);
+		Result.m_HasCommunity = true;
+	}
+	return Result;
+}
+
 bool CResourceRoom::InRoom(int ClientId) const
 {
 	if(!InRange(ClientId))

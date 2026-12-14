@@ -143,28 +143,31 @@ sv_ddz_max_multiplier 64
 
 ## 四、材质地址
 
-客户端用 `cl_skin_download_url` 下载牌面材质，这个地址由服务端配置 `sv_ddz_skin_download_url` 下发。二进制内置值为空，默认部署值写在 `data/autoexec_server.cfg` 和容器配置里：
+客户端从两个基址下载牌面材质：`cl_skin_download_url` 取普通皮肤，开启 community 皮肤下载后改用 `cl_skin_community_download_url`。两个基址分别由 `sv_ddz_skin_download_url` 与 `sv_ddz_skin_community_download_url` 下发。二进制内置值均为空，默认部署值写在 `data/autoexec_server.cfg` 和容器配置里：
 
 ```
 sv_ddz_skin_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/"
+sv_ddz_skin_community_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/community/"
 ```
 
-结尾的 `/` 是必需的。客户端直接把这个基址与文件名拼接成 `基址 + 文件名`，少了斜杠就会拼出错误地址。私有部署时把它改成自己托管的目录，只要其中放有同一批 `ddz1_*.png` 即可，完整材质包见 Release 中的 `doudizhu-assets.zip`。
+两个基址互相独立，可以指向不同主机或不同目录；community 基址留空而普通基址有值时，服务端按 `普通基址 + community/` 推导，已在运行的容器卷不需要迁移。
 
-地址只存在于配置，不存在于二进制。C++ 代码里没有任何部署域名，改配置即可换材质源。
+结尾的 `/` 是必需的。客户端直接把这个基址与文件名拼接成 `基址 + 文件名`，少了斜杠就会拼出错误地址；服务端会先补齐缺失的尾斜杠再下发。私有部署时把它们改成自己托管的目录，只要其中放有同一批 `ddz1_*.png` 即可，完整材质包见 Release 中的 `doudizhu-assets.zip`。
+
+地址只存在于配置，不存在于二进制。C++ 代码里没有任何部署域名，改配置即可换材质源，配置项到客户端指令的归一化集中在 `doudizhu::ResolveSkinDownloadUrls`。
 
 同一个基址还托管官方 DDNet 皮肤库的静态镜像，覆盖目录中的 `normal` 与 `community` 两类记录：前者在 `skins/<name>.png` 与 `skins/uhd/<name>.png`，后者在 `skins/community/<name>.png` 与 `skins/community/uhd/<name>.png`。这不需要客户端改动，也不需要任何重定向：玩家穿官方库里的皮肤时，客户端请求的就是这些路径。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步，也可以用 `python tools/doudizhu/sync_official_skins.py` 手动刷新。
 
-### 私聊下发的三条消息
+### 私聊下发的消息
 
-服务端用收到私聊（客户端高亮并带提示音）分三条独立消息下发，发送人名称随收件人语言显示为 `系统` 或 `system`。开启了 community 皮肤下载的客户端只用 `cl_skin_community_download_url`，不回退到 `cl_skin_download_url`，所以两条命令都要设：
+服务端用收到私聊（客户端高亮并带提示音）下发，发送人名称随收件人语言显示为 `系统` 或 `system`。开启了 community 皮肤下载的客户端只用 `cl_skin_community_download_url`，不回退到 `cl_skin_download_url`，所以两条命令都要设：
 
 ```
 cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/
 cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins/community/
 ```
 
-第一条消息是操作说明（按 F1 后依次输入下面两条配置），第二条只含 `cl_skin_download_url` 一行，第三条只含 `cl_skin_community_download_url` 一行；分开发送是为了让客户端把每条命令单独当成一行输入。community 那一行由配置里的基址补 `community/` 得到，服务端在原基址缺尾斜杠时会先补齐；`sv_ddz_skin_download_url` 本身不需要写成 community 路径。自定义牌面同时发布在 `skins/` 与 `skins/community/` 两处，正是为了让这两种客户端都能取到 `ddz1_*`。
+第一条消息是操作说明（按 F1 后依次输入下面的配置），之后每个有值的基址各占一条独立消息，只含对应的 `cl_skin_*_download_url` 一行；分开发送是为了让客户端把每条命令单独当成一行输入。两条都未配置时只告知客户端服务器未配置皮肤地址，不会退回任何硬编码域名。自定义牌面同时发布在 `skins/` 与 `skins/community/` 两处，正是为了让这两种客户端都能取到 `ddz1_*`。
 
 ## 五、客户端侧的加载流程
 

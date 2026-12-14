@@ -9,6 +9,7 @@
 #include <engine/shared/config.h>
 #include <engine/shared/protocol.h>
 
+#include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/version.h>
 #include <game/server/entities/character.h>
 #include <game/server/gamemodes/ddnet.h>
@@ -27,7 +28,10 @@ void CGameContext::ConInfo(IConsole::IResult *pResult, void *pUserData)
 		str_format(aBuf, sizeof(aBuf), "Git revision hash: %s", GIT_SHORTREV_HASH);
 		log_info("chatresp", "%s", aBuf);
 	}
-	log_info("chatresp", "Card skins: %s", DOUDIZHU_SKIN_URL);
+	const doudizhu::CSkinDownloadUrls SkinUrls = doudizhu::ResolveSkinDownloadUrls(
+		g_Config.m_SvDdzSkinDownloadUrl, g_Config.m_SvDdzSkinCommunityDownloadUrl);
+	log_info("chatresp", "Card skins: %s", SkinUrls.m_HasBase ? SkinUrls.m_aBase : DOUDIZHU_SKIN_URL);
+	log_info("chatresp", "Community card skins: %s", SkinUrls.m_HasCommunity ? SkinUrls.m_aCommunity : DOUDIZHU_SKIN_COMMUNITY_URL);
 	log_info("chatresp", "Skins + map archive: %s", DOUDIZHU_ASSETS_URL);
 	log_info("chatresp", "How to play and docs: %s", DOUDIZHU_DOCS_URL);
 	log_info("chatresp", "Based on DDraceNetwork. Official site: DDNet.org");

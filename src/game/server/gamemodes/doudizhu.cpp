@@ -4,6 +4,7 @@
 #include <game/server/doudizhu/hint.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/ready.h>
+#include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/version.h>
 #include <game/server/entities/character.h>
@@ -164,7 +165,14 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 	}
 	// The client concatenates the configured base and the file name directly.
 	// With `cl_download_community_skins 1` it looks up every skin under the
-	// community base, the plain ones included, so both addresses are given.
+	// community base, the plain ones included, so both addresses are given. Each
+	// base comes from its own option when the deployment set one; only an unset
+	// pair falls back to the addresses of `version.h`, which are the same ones the
+	// repository ships in its configuration.
+	const doudizhu::CSkinDownloadUrls Urls = doudizhu::ResolveSkinDownloadUrls(
+		g_Config.m_SvDdzSkinDownloadUrl, g_Config.m_SvDdzSkinCommunityDownloadUrl);
+	const char *pSkinUrl = Urls.m_HasBase ? Urls.m_aBase : DOUDIZHU_SKIN_URL;
+	const char *pCommunityUrl = Urls.m_HasCommunity ? Urls.m_aCommunity : DOUDIZHU_SKIN_COMMUNITY_URL;
 	if(Language == doudizhu::ELanguage::ZH)
 	{
 		str_format(s_aBuffer, sizeof(s_aBuffer),
@@ -172,13 +180,13 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"斗地主服务端模组\n\n"
 			"牌面皮肤由服务端自动下发。若牌面显示为默认小人，请按 F1 输入：\n"
 			"cl_skin_download_url %s\n"
-			"cl_skin_community_download_url %scommunity/\n\n"
+			"cl_skin_community_download_url %s\n\n"
 			"皮肤与地图包（发布页）：\n"
 			"%s\n\n"
 			"玩法与文档：\n"
 			"%s\n\n"
 			"界面语言按上报的地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复自动。",
-			DOUDIZHU_VERSION_LABEL, DOUDIZHU_SKIN_URL, DOUDIZHU_SKIN_URL, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
+			DOUDIZHU_VERSION_LABEL, pSkinUrl, pCommunityUrl, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
 	}
 	else
 	{
@@ -187,13 +195,13 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"Server-side Dou Dizhu mode\n\n"
 			"Card skins are downloaded automatically. If cards show as default tees, press F1 and run:\n"
 			"cl_skin_download_url %s\n"
-			"cl_skin_community_download_url %scommunity/\n\n"
+			"cl_skin_community_download_url %s\n\n"
 			"Skins + map archive (Releases):\n"
 			"%s\n\n"
 			"How to play and docs:\n"
 			"%s\n\n"
 			"Language follows your reported region. Type /lang zh or /lang en to override it, /lang auto to follow the region again.",
-			DOUDIZHU_VERSION_LABEL, DOUDIZHU_SKIN_URL, DOUDIZHU_SKIN_URL, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
+			DOUDIZHU_VERSION_LABEL, pSkinUrl, pCommunityUrl, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
 	}
 	return s_aBuffer;
 }
@@ -4806,52 +4814,57 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 	if(!m_ResourceRoom.ShouldSendSkinReminder(ClientId, Server()->Tick(), Server()->TickSpeed()))
 		return;
 
-	const char *pUrl = Config()->m_SvDdzSkinDownloadUrl;
-	if(pUrl != nullptr && pUrl[0] != '\0')
+	const doudizhu::CSkinDownloadUrls Urls = doudizhu::ResolveSkinDownloadUrls(
+		Config()->m_SvDdzSkinDownloadUrl, Config()->m_SvDdzSkinCommunityDownloadUrl);
+	if(Urls.m_HasBase || Urls.m_HasCommunity)
 	{
 		// The client concatenates the configured base and the file name directly.
 		// With `cl_download_community_skins 1` it looks up every skin under the
-		// community base, the plain ones included, so the custom card faces are
-		// published in both directories and both lines are given here. The base is
-		// still used as configured; only a missing trailing slash is added,
-		// because the client would otherwise glue the file name onto the last
-		// path segment.
-		char aBase[512];
-		str_copy(aBase, pUrl, sizeof(aBase));
-		const size_t BaseLength = str_length(aBase);
-		if(BaseLength > 0 && aBase[BaseLength - 1] != '/')
-			str_append(aBase, "/", sizeof(aBase));
-		char aCommunity[512];
-		str_format(aCommunity, sizeof(aCommunity), "%scommunity/", aBase);
-		// The address is never baked into the binary: it is a deployment decision
-		// and these lines are the only place it reaches a client.
+		// community base, the plain ones included, so both addresses are given
+		// when the deployment configured them. Each base is used as configured;
+		// only a missing trailing slash is added, because the client would
+		// otherwise glue the file name onto the last path segment.
 		//
-		// Three separate messages: the localized instruction, then the plain base,
-		// then the community base. Both bases are needed because a client with
-		// community downloads reads only the community one. They go through the
-		// private message channel of the "system" author, which is what the client
-		// shows most prominently and what the connection instructions refer to.
+		// The addresses are never baked into the binary: they are deployment
+		// decisions and these lines are the only place they reach a client.
+		//
+		// Separate messages: the localized instruction, then one message per
+		// base. A client that reads community skins only follows the community
+		// line, so both are needed. They go through the private message channel
+		// of the "system" author, which is what the client shows most prominently
+		// and what the connection instructions refer to.
 		QueueSystemWhisper(ClientId,
-			"Dou Dizhu skins: press F1, then enter the configuration below.",
-			"斗地主皮肤：按 F1 后依次输入下面两条配置。");
-		char aPlain[512];
-		str_format(aPlain, sizeof(aPlain), "cl_skin_download_url %s", aBase);
-		// A command line is copied verbatim in both languages: translating it would
-		// change the text the player has to type.
-		QueueSystemWhisper(ClientId, aPlain, aPlain);
-		char aCommunityLine[512];
-		str_format(aCommunityLine, sizeof(aCommunityLine), "cl_skin_community_download_url %s", aCommunity);
-		QueueSystemWhisper(ClientId, aCommunityLine, aCommunityLine);
+			Urls.m_HasBase && Urls.m_HasCommunity ?
+				"Dou Dizhu skins: press F1, then enter the two configurations below." :
+				"Dou Dizhu skins: press F1, then enter the configuration below.",
+			Urls.m_HasBase && Urls.m_HasCommunity ?
+				"斗地主皮肤：按 F1 后依次输入下面两条配置。" :
+				"斗地主皮肤：按 F1 后输入下面这条配置。");
+		if(Urls.m_HasBase)
+		{
+			char aPlain[512];
+			str_format(aPlain, sizeof(aPlain), "cl_skin_download_url %s", Urls.m_aBase);
+			// A command line is copied verbatim in both languages: translating it
+			// would change the text the player has to type.
+			QueueSystemWhisper(ClientId, aPlain, aPlain);
+		}
+		if(Urls.m_HasCommunity)
+		{
+			char aCommunityLine[512];
+			str_format(aCommunityLine, sizeof(aCommunityLine), "cl_skin_community_download_url %s", Urls.m_aCommunity);
+			QueueSystemWhisper(ClientId, aCommunityLine, aCommunityLine);
+		}
 	}
 	else
 	{
 		// No format argument here, so this is a plain copy rather than
 		// `str_format`, which asserts when it has nothing to substitute.
 		QueueSystemWhisper(ClientId,
-			"Dou Dizhu skins: this server did not configure sv_ddz_skin_download_url.",
-			"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url。");
+			"Dou Dizhu skins: this server configured neither sv_ddz_skin_download_url nor sv_ddz_skin_community_download_url.",
+			"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url，也未配置 sv_ddz_skin_community_download_url。");
 	}
-	log_info("doudizhu", "skin reminder; client_id=%d configured=%d tick=%d", ClientId, pUrl != nullptr && pUrl[0] != '\0' ? 1 : 0, Server()->Tick());
+	log_info("doudizhu", "skin reminder; client_id=%d configured=%d community_configured=%d tick=%d", ClientId,
+		Urls.m_HasBase ? 1 : 0, Urls.m_HasCommunity ? 1 : 0, Server()->Tick());
 }
 
 // True when the table is still in its lobby and a seat is free, which is exactly

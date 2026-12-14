@@ -43,17 +43,18 @@ DDNet-Server.exe -f data/autoexec_server.cfg        # Windows 11 x64
 
 ### 材质地址
 
-客户端通过 `cl_skin_download_url` 下载牌面材质，该地址由服务端配置 `sv_ddz_skin_download_url` 下发。二进制内置值为空，默认部署值写在 `data/autoexec_server.cfg` 与容器配置里，指向本仓库的文档站：
+客户端从两个基址下载牌面材质：`cl_skin_download_url` 取普通皮肤，开启 community 皮肤下载后改用 `cl_skin_community_download_url`。两个基址分别由 `sv_ddz_skin_download_url` 与 `sv_ddz_skin_community_download_url` 下发，二进制内置值均为空，默认部署值写在 `data/autoexec_server.cfg` 与容器配置里，指向本仓库的文档站：
 
 ```
 sv_ddz_skin_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/"
+sv_ddz_skin_community_download_url "https://landminehq.github.io/ddnet-doudizhu/skins/community/"
 ```
 
-结尾的 `/` 必需，客户端直接把基址与文件名拼接。私有部署时改成自己托管的目录，只要其中放有同一批 `ddz1_*.png` 即可；完整材质包见 Release 中的 `doudizhu-assets.zip`。
+两个基址互相独立，可以指向不同主机或目录；community 基址留空而普通基址有值时，服务端按 `普通基址 + community/` 推导。结尾的 `/` 必需，客户端直接把基址与文件名拼接，服务端在下发前会补齐缺失的尾斜杠。私有部署时改成自己托管的目录，只要其中放有同一批 `ddz1_*.png` 即可；完整材质包见 Release 中的 `doudizhu-assets.zip`。
 
-同一批材质与材质包提交在仓库的 `docs/public/` 下，克隆后把静态服务器指向该目录就能得到与文档站相同的目录结构。
+逐张皮肤提交在仓库的 `docs/public/skins/` 与 `docs/public/skins/community/` 下，克隆后把静态服务器指向 `docs/public/` 就能得到与文档站相同的目录结构；整包不进站点，只作为 Release 附件发布。
 
-`docs/public/skins/` 同时存放官方 DDNet 皮肤库中 `normal` 记录的静态镜像（`<name>.png` 与其 `uhd/<name>.png`），由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步并提交。`community` 记录不在镜像范围内。官方库的许可不统一，每条记录的 `creator` 与 `license` 标签原样保存在 `docs/public/mirrors/ddnet-skins/manifest.json` 与同目录的 `LICENSES.md`；本仓库不对任何皮肤再授权。
+`docs/public/skins/` 同时存放官方 DDNet 皮肤库的静态镜像，覆盖 `normal` 与 `community` 两类记录：前者在 `skins/<name>.png` 与 `skins/uhd/<name>.png`，后者在 `skins/community/<name>.png` 与 `skins/community/uhd/<name>.png`。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步并提交。官方库的许可不统一，每条记录的 `creator` 与 `license` 标签原样保存在 `docs/public/mirrors/ddnet-skins/manifest.json` 与同目录的 `LICENSES.md`；本仓库不对任何皮肤再授权。
 
 ### 斗地主服务端文档
 

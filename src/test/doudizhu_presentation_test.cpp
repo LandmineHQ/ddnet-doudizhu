@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace doudizhu;
@@ -3435,6 +3436,68 @@ TEST(DouDizhuPresentation, ResourceSkinReminderPacing)
 	EXPECT_TRUE(Room.ShouldSendSkinReminder(6, 1, TickSpeed)) << "a cleared connection reminds at once";
 	EXPECT_FALSE(Room.ShouldSendSkinReminder(6, 1 + Interval - 1, TickSpeed));
 	EXPECT_TRUE(Room.ShouldSendSkinReminder(6, 1 + Interval, TickSpeed));
+}
+
+// The two download bases a client is told to use come from two independent
+// options. A missing trailing slash is added because the client glues the file
+// name onto the base, and an unset community base keeps deriving the path the
+// previous revision hard-coded, so an older configuration still works.
+TEST(DouDizhuPresentation, ResolveSkinDownloadUrls)
+{
+	// Nothing configured: both bases absent and empty, so the caller can fall back
+	// to the addresses of `version.h` or report the missing configuration.
+	for(const auto &[pBase, pCommunity] : {std::pair<const char *, const char *>{"", ""}, {nullptr, nullptr}})
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls(pBase, pCommunity);
+		EXPECT_FALSE(Urls.m_HasBase);
+		EXPECT_FALSE(Urls.m_HasCommunity);
+		EXPECT_STREQ(Urls.m_aBase, "");
+		EXPECT_STREQ(Urls.m_aCommunity, "");
+	}
+
+	// A plain base without the community option derives `<base>community/`, which
+	// is what the site publishes and what the previous revision assumed.
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls("https://example.com/skins", "");
+		EXPECT_TRUE(Urls.m_HasBase);
+		EXPECT_STREQ(Urls.m_aBase, "https://example.com/skins/");
+		EXPECT_TRUE(Urls.m_HasCommunity);
+		EXPECT_STREQ(Urls.m_aCommunity, "https://example.com/skins/community/");
+	}
+
+	// An already terminated base must not gain a second slash in the derived path.
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls("https://example.com/skins/", "");
+		EXPECT_STREQ(Urls.m_aBase, "https://example.com/skins/");
+		EXPECT_STREQ(Urls.m_aCommunity, "https://example.com/skins/community/");
+	}
+
+	// A configured community base is used as given: a separate host or path stays
+	// separate, and no `community/` is appended to it.
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls("https://cdn1.example/skins", "https://cdn2.example/comm");
+		EXPECT_TRUE(Urls.m_HasBase);
+		EXPECT_STREQ(Urls.m_aBase, "https://cdn1.example/skins/");
+		EXPECT_TRUE(Urls.m_HasCommunity);
+		EXPECT_STREQ(Urls.m_aCommunity, "https://cdn2.example/comm/");
+	}
+
+	// Terminated inputs stay untouched; a missing slash is the only thing added.
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls("https://cdn1.example/skins/", "https://cdn2.example/comm/");
+		EXPECT_STREQ(Urls.m_aBase, "https://cdn1.example/skins/");
+		EXPECT_STREQ(Urls.m_aCommunity, "https://cdn2.example/comm/");
+	}
+
+	// Only the community base configured: the plain one stays absent, and no
+	// community path is derived from a base that does not exist.
+	{
+		const CSkinDownloadUrls Urls = ResolveSkinDownloadUrls("", "https://cdn2.example/comm");
+		EXPECT_FALSE(Urls.m_HasBase);
+		EXPECT_STREQ(Urls.m_aBase, "");
+		EXPECT_TRUE(Urls.m_HasCommunity);
+		EXPECT_STREQ(Urls.m_aCommunity, "https://cdn2.example/comm/");
+	}
 }
 
 // The two walkable rooms are the only views that keep DDNet's own movement. A

@@ -69,7 +69,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 - 首次启动后卷内有 `autoexec_server.cfg`、`maps/doudizhu.map`、`wordlist.txt`，`mapres/` 存在且为空；
 - 入口新建的目录和文件属主为 `ddnet`（uid 10001），服务端进程的 effective uid 也是 10001，而不是入口用过的 root（从 `/proc/*/status` 读 `DDNet-Server` 的 `Uid:`，因为 `docker exec` 以容器的 root 运行，不能用来判断服务端身份）；
-- 容器内 `HOME=/home/ddnet` 且家目录属主为 uid 10001，日志里 `$USERDIR` 为 `/home/ddnet/.local/share/ddnet`，同时出现 `server name is 'DouDizhu'` 与 `controller initialized`：补完卷不一定意味着服务端能启动，这两行证明它真的跑起来了；
+- 容器内 `HOME=/home/ddnet` 且家目录属主为 uid 10001，日志里 `$USERDIR` 为 `/home/ddnet/.local/share/ddnet`，同时出现 `server name is '斗地主 DouDiZhu - 来一盘斗地主吧！'` 与 `controller initialized`：补完卷不一定意味着服务端能启动，这两行证明它真的跑起来了；
 - 修改卷内 `autoexec_server.cfg` 并删除地图和词表后重启：日志出现 `entrypoint: restored maps/doudizhu.map` 与 `entrypoint: restored wordlist.txt`，被删文件恢复、改动保留、文件属主不变；
 - 把 `wordlist.txt` 位置建成目录后启动：容器非零退出，日志含 `entrypoint:` 与 `not a regular file`。
 

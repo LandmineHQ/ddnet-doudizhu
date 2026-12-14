@@ -56,6 +56,27 @@ int ResourceSkinIndex(const char *pName);
 // the entry is not a labelled button.
 const char *ResourceButtonLabel(int Index);
 
+// The two skin download bases a client is told to use, resolved from the
+// configuration once so every message that mentions them agrees. A base is only
+// marked present when a non-empty value was configured or derived; the caller
+// decides what to show when one is absent.
+struct CSkinDownloadUrls
+{
+	char m_aBase[320] = "";
+	char m_aCommunity[320] = "";
+	bool m_HasBase = false;
+	bool m_HasCommunity = false;
+};
+
+// Normalizes the configured official and community skin download bases for the
+// client commands `cl_skin_download_url` and `cl_skin_community_download_url`.
+// The client glues the file name onto the base verbatim, so a present base always
+// ends in `/`. When the community base is empty while the plain one is set, it
+// falls back to `<base>community/`: the shipped site publishes the card faces in
+// both directories, and a configuration written before the community base was
+// configurable keeps working without a migration.
+CSkinDownloadUrls ResolveSkinDownloadUrls(const char *pBaseUrl, const char *pCommunityUrl);
+
 enum class EResourcePhase : unsigned char
 {
 	// The client is in the resource room and has not pressed LOAD yet.
