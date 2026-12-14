@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta12`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta13`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -18,7 +18,7 @@ src/game/server/doudizhu/                    模组内部：规则、牌局、�
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
-data/skins/                                  103 张 ddz1_*.png，唯一规范来源
+data/skins/                                  103 张 ddz1_*.png（每语言房间加载 80 张），唯一规范来源
 data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
 data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
@@ -92,8 +92,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 投影里的名称字段上限 15 字节。中文一个字 3 字节，写中文标注时按字节数核对，不要按字数。
 - 皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称、AI 名字与自由聊天不翻译；它们是资源标识或玩家数据。
 - 模组自己的文字按收件人语言取一份，不要堆叠双语：`doudizhu::Text(Language, en, zh)`，错误串用 `LocalizeError`。新增规则错误时必须同时补上 `localization.cpp` 的中文条目，否则中文玩家会看到英文原文。
-- 语言由上报地区推断（156、344、446、158 为中文，其余与未知为英文），是一项可覆盖的偏好，不能表述为"读取了客户端界面语言"。
-- `/lang zh|en|auto` 的处理位于 `OnSayNetMessage` 斜杠分支最前，在禁言与刷屏检查之前；移动它会改变被禁言玩家能否切换语言。
+- 语言由玩家在进服语言选择房间选择（左侧中国球 skin `china` 名称「中文」，右侧美国球 skin `united_states` 名称 `English`，配 broadcast 提示），也可随时经 F3 投票菜单切换；不能用"读取了客户端界面语言"表述（0.6 协议不携带）。
+- `/lang` 聊天指令已删除；`HandleChatCommand` 只保留 `/points`，调用点仍在 `OnSayNetMessage` 斜杠分支最前。
 - MOTD 必须在 `OnClientEnter` 发送，`ClientCountry` 在更早的 start info 处理中才写入，放到 `OnClientConnected` 会读到未知地区。
 - `sv_motd` / `sv_welcome` 只在配置仍精确等于 `config_variables.h` 里的内置双语默认值时替换为单语；任何自定义字符串原样下发，不要改写。
 - 所有文本文件使用 UTF-8。`data/autoexec_server.cfg` 是 CRLF，编辑时保持原换行风格，避免整文件 diff。
@@ -123,6 +123,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 对手两家坐在 `OTHER_LEFT_X = -180`、`OTHER_RIGHT_X = 180`、`OTHER_Y = -260`，牌组每行 10 张、步长 24、两行，组半宽 140，中央净距 80，左右外缘 ±320 仍落在 `FELT_RX = 330` 内。地图座垫由 `tools/doudizhu/make_map.py` 的 `TABLE_OPPONENT_SEAT_X = 180` 同步。
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
+- 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
 - 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单第 80 项 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。
 
 ## 七、积分
@@ -134,7 +135,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 负分合法：不阻止上桌、准备或继续扣分，没有破产判定。
 - `sv_ddz_base_score`（默认 10）与 `sv_ddz_max_multiplier`（默认 64）只在 `LOBBY` 生效；手牌进行中调用 `SetStakeConfig` 必须返回 `false` 且不改变当前配置。农民的单独加倍作用在自己那份底注上，位于封顶之外；三家增减始终零和。
 - 积分增减用系统私聊（`TEAM_WHISPER_RECV`，作者 `系统`/`system`），正文不重复发送人名；入服时的积分说明用普通消息。
-- `/points` 与 `/lang` 共用控制器 `HandleChatCommand`，调用点在 `OnSayNetMessage` 的斜杠命令分支（`gamecontext.cpp`）。该调用在普通聊天的广播、禁言与刷屏检查之前，也先于斜杠消息按长度计算的刷屏检查；因此禁言玩家仍能查分与切语言。移动调用点会同时改变这两条命令的可用性。
+- `/points` 走控制器 `HandleChatCommand`，调用点在 `OnSayNetMessage` 的斜杠命令分支（`gamecontext.cpp`）。该调用在普通聊天的广播、禁言与刷屏检查之前，也先于斜杠消息按长度计算的刷屏检查；因此禁言玩家仍能查分。移动调用点会改变这条命令的可用性。
 - 表结构与四阶段写入的说明在 `docs/DATABASE.md`。
 - 投影检查器 `tools/doudizhu/check_projection.py` 里的常量必须与 C++ 侧一致；改了几何就同步改检查器与其单测，否则验收会在错误的坐标上通过。
 
@@ -145,8 +146,9 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 改菜单文案只改 `add_vote` 的显示名；改行为要同时改 token 与控制器里的比较。
 - 清空投票选项只影响菜单，不影响原生的踢人与旁观投票：`sv_vote_kick` 与 `sv_vote_spectate` 的默认值仍是 `1`，不写进 cfg。
 - 复决权在 `data/autoexec_server.cfg` 的 CUSTOM VOTES 段设为 `sv_vote_veto_time 0` 关闭，不改 `src/engine/shared/config_variables.h` 的上游默认值（20）。上游语义：在线满该分钟数、非旁观且在动的玩家可对非踢人/非旁观投票行使一票否决（反对立即否决，弃权阻断通过）。
-- 语言切换集中在 `SetLanguage`，`/lang zh|en` 与菜单共用，确认走系统私聊。
-- 脱离卡死由 `ResetClientFlow` 实现：座位经 `HandOffSeat`（大厅释放、牌局中交给 AI），清材质/验证房间、手势与输入门限、验收脚手架、旁观路由、聊天替身，`SetInitialAfk(false)`、`OverrideDefaultEmote(EMOTE_NORMAL, …)`、清 `m_pLastTarget`，队伍复位后 `SetFlow` + `PlaceCharacter`。**不得**触碰 `m_Points`、`m_aLanguage*`、`m_aHandId`；`sv_ddz_resource_room 0` 时退化为回大厅。
+- 语言切换集中在 `SetLanguage`，进服语言房间点击两侧国家球与 F3 投票菜单共用；在语言房间内选完（点击球或菜单）即推进到材质房间（或 `sv_ddz_resource_room 0` 时直接进大厅），确认走系统私聊。语言房间期间不推进资源加载、不发皮肤 URL 私聊。
+- `ShouldSendSkinReminder` 只在 `EResourcePhase::PENDING`（尚未点 LOAD）每 10 秒提醒；点 LOAD 进入 `LOADING` 后立即停止，不再提醒。
+- 脱离卡死由 `ResetClientFlow` 实现：座位经 `HandOffSeat`（大厅释放、牌局中交给 AI），清材质/验证房间、手势与输入门限、验收脚手架、旁观路由、聊天替身，`SetInitialAfk(false)`、`OverrideDefaultEmote(EMOTE_NORMAL, …)`、清 `m_pLastTarget`，队伍复位后 `SetFlow` + `PlaceCharacter`。**不得**触碰 `m_Points`、`m_aLanguage*`、`m_aHandId`；尚未选语言时回到语言选择房间，`sv_ddz_resource_room 0` 时退化为回大厅。
 - 自动准备：`doudizhu/ready.h` 的纯函数给出时间表（已过秒数 0,10,20,25,26,27,28,29 ↔ 剩余 30,20,10,5,4,3,2,1），`TickAutoReady` 在 `Tick` 中位于 `FillBots`/`StartHandWhenLobbyReady` 之前，用 `while` 补齐跳帧后到期调用 `m_Session.Ready`。状态是 `m_aReadyStartTick`（-1 表示未运行）与 `m_aReadyReminder`（下一个提醒索引），提示走系统私聊。
 - 取消点：手动 Ready（`TryPressButton` 的 `"Ready"` 与 `ApplyInputAction` 的 `LOBBY` 分支）、`ReleaseSeatToLobby`、`HandOffSeat` 的牌局分支、`OnReset`、以及 `TickAutoReady` 内座位失效的分支。新增座位释放路径时要一并取消，否则旧倒计时会落到下一任座位上。
 

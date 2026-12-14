@@ -20,12 +20,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 
-MAP_WIDTH = 480
+MAP_WIDTH = 608
 MAP_HEIGHT = 100
 TILE_SIZE = 32
 WORLD_LEFT = 0
 WORLD_TOP = 0
-REGION_ORIGINS = (1536, 5632, 9728, 13824)
+REGION_ORIGINS = (1536, 5632, 9728, 13824, 17920)
 REGION_Y = 1024
 QUAD_BYTES = 152
 HEADER_SIZE = 4 + 8 * 4

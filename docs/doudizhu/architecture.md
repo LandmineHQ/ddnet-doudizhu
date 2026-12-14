@@ -39,7 +39,7 @@ AI 因此与真人走完全相同的入口。它没有后门，也不会产生�
 Snap(SnappingClient)
   ├── UpdateVisualIds(SnappingClient)        分配该视角用的快照 id
   ├── UpdateFreezeWindows(Tick)              结算倒计时
-  ├── 选择 Flow                              RESOURCE / VERIFICATION / LOBBY / SEATED / SPECTATOR
+  ├── 选择 Flow                              LANGUAGE / RESOURCE / VERIFICATION / LOBBY / SEATED / SPECTATOR
   ├── BuildProjection(...)                   生成 tee 列表
   └── SnapProjection(...)                    把每个 tee 写成四类快照对象
 ```
@@ -68,17 +68,20 @@ Snap(SnappingClient)
 | --- | --- | --- |
 | `CNetObj_ClientInfo` | 名称、皮肤、颜色 | 非人物对象的名称与氏族置空，避免名称牌盖住牌面 |
 | `CNetObj_PlayerInfo` | 队伍、分数 | 人物用红队进玩家列表，牌与按钮用蓝队不进列表；人物的分数位显示积分（不计时间，也不写 clan），超出显示范围只截断显示值 |
-| `CNetObj_Character` | 坐标、朝向、动作 | 非旁观人物 `m_Weapon = -1` 隐藏武器，`m_Direction/m_Jumped` 归零防抖动 |
+| `CNetObj_Character` | 坐标、朝向、动作 | 非旁观人物 `m_Weapon = -1` 隐藏武器，`m_Direction/m_Jumped` 归零防抖动；所有人物投影（`AVATAR`、`LOBBY_AVATAR`、`SPECTATOR_AVATAR`）携带其真实角色的眼表情 `DetermineEyeEmote`，牌与按钮保持中性 |
 | `CNetObj_DDNetCharacter` | 冻结、朝向向量 | `m_Flags = 0` 避免半透明或禁move 的渲染，`m_JumpedTotal = 0` 让客户端采用 `m_TargetX/Y` |
 
 `m_TargetX/m_TargetY` 是朝向的真实来源。客户端只有在 `m_JumpedTotal != -1` 时才用它们替代旧的 `m_Angle` 字段。朝向量化到 `AIM_QUANTIZATION`，因此投影里的角度是离散的，测试里也用同一量化值比较。
 
+气泡表情（`Sv_Emoticon`）按接收者经 `RouteEmoticon` 转发：`Snap` 根据本次实际构建出的 `CProjection` 通过 `CaptureEmoticonRoutes` 记录人物投影的 `(真实 client id, 投影 id)` 映射（`SPECTATOR_AVATAR` 覆盖旁观者与上桌玩家视角的旁观栏，`AVATAR`/`LOBBY_AVATAR` 覆盖上桌玩家在对方、旁观与大厅视角里的座位头像）。旁观者自己的气泡也发往其弧线上的 `SPECTATOR_AVATAR`，因为本人真实 tee 在牌桌中心被透明皮肤隐藏；不渲染该说话者的接收者直接丢弃气泡，避免占用他人投影槽位。眼表情由 `UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 同步到 `AVATAR` 与 `LOBBY_AVATAR`。
+
 ## 六、区域与锚点
 
-地图里有四个互不重叠的区域，各自有一个世界坐标锚点：
+地图里有五个互不重叠的区域，各自有一个世界坐标锚点：
 
 | 区域 | 用途 |
 | --- | --- |
+| `LANGUAGE` | 进服语言选择房间（17920, 1024） |
 | `RESOURCE` | 材质房间 |
 | `VERIFICATION` | 验证码房间 |
 | `LOBBY` | 大厅 |
@@ -88,7 +91,15 @@ Snap(SnappingClient)
 
 材质房间和大厅是唯二可以走动的房间：两者都有地板，角色在那里保留左右移动与跳跃，投影也锚定在区域而不是角色身上，所以角色走动不会带动画面。这两个房间同时向同房间的其他玩家放行彼此的原生 `CPlayer` / `CCharacter` 快照，因此站在原地能看到旁边的人；两者之间按自己的 ID 预算设人数上限（材质房 39 位同伴、大厅 66 位同伴，让 80 项资源网格与全部投影对象、四个 `ChatHead` 聊天槽都不被挤占），超出的后来者不显示。放行的角色仍然无碰撞、无钩子、无武器，不会互相推挤或干扰按钮。
 
-验证码房间、牌桌与旁观视图是固定构图：角色被钉在锚点上，每 tick 重新放回，只呈现自己与投影对象，看不到其他房间或同房间的人。这也意味着四个区域彼此隔离，不会透过墙看到对方。
+语言选择房间、验证码房间、牌桌与旁观视图是固定构图：角色被钉在锚点上，每 tick 重新放回，只呈现自己与投影对象，看不到其他房间或同房间的人。这也意味着五个区域彼此隔离，不会透过墙看到对方。
+
+## 六之二、语言选择房间与按语言加载
+
+进服后客户端先进入 `LANGUAGE` 房间，投影只有两个国家球选项：左侧 `china` 皮肤、名称「中文」（`ELanguage::ZH`），右侧 `united_states` 皮肤、名称 `English`（`ELanguage::EN`），同时每 8 秒向该客户端发一次 broadcast 提示（客户端广播持续 10 秒，8 秒刷新保持不淡出）。两个选项借用了按钮槽位 `Button(0)` / `Button(1)`，不占用 `ChatHead` 槽。点击后设语言并推进到材质房间（或 `sv_ddz_resource_room 0` 时直接进大厅）；F3 投票菜单的语言项仍可随时切换。
+
+材质房间对每个观看者只投影其语言的 80 条清单：57 条语言无关皮肤（54 张牌面、卡背、透明皮肤、空白按钮）加 23 个该语言按钮。清单顺序由 `ResourceSkinNameForLanguage` 给出；完整 103 条清单仍用于磁盘皮肤校验与打包。网格为 16 列 × 5 行。
+
+皮肤 URL 系统私聊只在 `EResourcePhase::PENDING`（点击 LOAD 之前）每 10 秒发送；点 LOAD 进入 `LOADING` 后立即停止。
 
 ## 七、验证码房间
 
@@ -117,7 +128,7 @@ Snap(SnappingClient)
 
 规范来源分三处，互不重叠：`src/game/server/doudizhu/sound.h` 定义 31 个 `ESound` 与它们的名字，`tools/doudizhu/make_map.py` 的 `SOUND_MANIFEST` 按同一顺序写出 `MAPITEMTYPE_SOUND`（声音 id 就是下标），`data/sounds/doudizhu/<name>.opus` 是被嵌入的字节。三者由 `tools/doudizhu/test_audio.py` 交叉校验，顺序或名字对不上会直接失败。
 
-**背景音乐**走 `LAYERTYPE_SOUNDS`：每个房间在自己的锚点上放一个循环源，`m_Loop = 1`、`m_Pan = 0`、`SHAPE_RECTANGLE`、`m_Falloff = 255`。最后一项是关键——矩形声场的衰减公式在 `m_Falloff = 255` 时整块内部恒为 1.0，房间内音量处处相同，走到墙边不会变小声；矩形之外直接静音。箱体取 3600 × 3200，房宽 1216 加准星最大偏移仍在其内，而四房锚点相距 4096 大于箱宽，所以最近的一对矩形也不会重叠，跨房串音为零。全部曲目都带 `LOOP_START=0` 注释，循环点由解码器精确对齐到采样。BGM 由客户端的 `snd_ambient_volume` 控制，与服务端无关，也不占任何网络带宽。
+**背景音乐**走 `LAYERTYPE_SOUNDS`：每个房间在自己的锚点上放一个循环源，`m_Loop = 1`、`m_Pan = 0`、`SHAPE_RECTANGLE`、`m_Falloff = 255`。最后一项是关键——矩形声场的衰减公式在 `m_Falloff = 255` 时整块内部恒为 1.0，房间内音量处处相同，走到墙边不会变小声；矩形之外直接静音。箱体取 3600 × 3200，房宽 1216 加准星最大偏移仍在其内，而五房锚点相距 4096 大于箱宽，所以最近的一对矩形也不会重叠，跨房串音为零。全部曲目都带 `LOOP_START=0` 注释，循环点由解码器精确对齐到采样。BGM 由客户端的 `snd_ambient_volume` 控制，与服务端无关，也不占任何网络带宽。
 
 六个循环源是同一个房间的两套编排：`bgm_calm` / `bgm_lobby` / `bgm_table` 是电子 Remix 编配，`bgm_calm_midi` / `bgm_lobby_midi` / `bgm_table_midi` 是同一房间的经典 General MIDI 编配（钢琴、拨奏弦乐、木琴、铜管、手风琴、立式贝斯与轻型原声鼓组）。两套音源同锚点重叠放置，靠音源自带的 `m_SoundEnv` 轮流发声：地图写两条 90 秒周期的声量包络（`MAPITEMTYPE_ENVELOPE` 加一个共用的 `MAPITEMTYPE_ENVPOINTS`），前 45 秒 Remix 为 1、MIDI 为 0，后 45 秒互换，两个交接处各用 2 秒 Hermite 平滑交叉淡化，任意时刻两者之和恒为 1。客户端 `CMapSounds::OnRender` 每帧把包络红通道写进 voice 音量，所以轮换不需要客户端改动、不需要服务端发包，也不需要每个房间多开一层音频层。`make_map.py` 的 `check_map` 用与客户端相同的求值规则（含对末点取模与 SMOOTH 曲线）逐点校验互补性，包络写错会让地图生成直接失败。
 
@@ -133,7 +144,8 @@ Snap(SnappingClient)
 - `seat assigned`：玩家上桌。
 - `bot action`：AI 的动作、档位、世界数、候选数、节点数。
 - `hand finished`：一手牌结算，含地主座位与倍数。
-- `skin reminder`：每 10 秒一次的材质提醒，含是否已配置地址。
+- `skin reminder`：点击 LOAD 之前每 10 秒一次的材质提醒，含是否已配置地址。
+- `language room enter` / `language set`：进入语言选择房间与选择语言。
 
 这些日志是自动化验收的主要证据来源，因为客户端截图像素在无窗口环境下拿不到。
 

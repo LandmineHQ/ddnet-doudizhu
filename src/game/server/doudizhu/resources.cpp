@@ -76,6 +76,17 @@ const char *ResourceSkinName(int Index)
 	return Table().m_aNames[Index];
 }
 
+const char *ResourceSkinNameForLanguage(ELanguage Language, int Index)
+{
+	if(Index < 0 || Index >= RESOURCE_LANGUAGE_SKIN_COUNT)
+		return "";
+	if(Index < RESOURCE_FIRST_LABELLED_BUTTON)
+		return Table().m_aNames[Index];
+	const int Offset = Index - RESOURCE_FIRST_LABELLED_BUTTON;
+	const int TableIndex = (Language == ELanguage::ZH ? RESOURCE_FIRST_ZH_LABELLED_BUTTON : RESOURCE_FIRST_LABELLED_BUTTON) + Offset;
+	return Table().m_aNames[TableIndex];
+}
+
 int ResourceSkinIndex(const char *pName)
 {
 	if(pName == nullptr || pName[0] == '\0')
@@ -205,7 +216,7 @@ bool CResourceRoom::Tick(int ClientId, int Tick)
 		return false;
 	// The last entry has settled once its flight finished, so the list is
 	// complete exactly when the last settle window closed.
-	if(SettledCount(ClientId, Tick) < RESOURCE_SKIN_COUNT)
+	if(SettledCount(ClientId, Tick) < RESOURCE_LANGUAGE_SKIN_COUNT)
 		return false;
 	m_aPhase[ClientId] = EResourcePhase::READY;
 	return true;
@@ -253,11 +264,11 @@ int CResourceRoom::VisibleCount(int ClientId, int Tick) const
 	if(Phase == EResourcePhase::PENDING)
 		return 0;
 	if(Phase == EResourcePhase::READY || Phase == EResourcePhase::VERIFYING || Phase == EResourcePhase::ENTERED)
-		return RESOURCE_SKIN_COUNT;
+		return RESOURCE_LANGUAGE_SKIN_COUNT;
 	const int Elapsed = std::max(0, Tick - m_aLoadingStartTick[ClientId]);
 	// Entry 0 appears with the press, entry 1 one step later.
 	const int Revealed = Elapsed / RESOURCE_REVEAL_STEP_TICKS + 1;
-	return std::min(RESOURCE_SKIN_COUNT, Revealed);
+	return std::min(RESOURCE_LANGUAGE_SKIN_COUNT, Revealed);
 }
 
 int CResourceRoom::SettledCount(int ClientId, int Tick) const
@@ -268,7 +279,7 @@ int CResourceRoom::SettledCount(int ClientId, int Tick) const
 	if(Phase == EResourcePhase::PENDING)
 		return 0;
 	if(Phase == EResourcePhase::READY || Phase == EResourcePhase::VERIFYING || Phase == EResourcePhase::ENTERED)
-		return RESOURCE_SKIN_COUNT;
+		return RESOURCE_LANGUAGE_SKIN_COUNT;
 	const int Elapsed = std::max(0, Tick - m_aLoadingStartTick[ClientId]);
 	// An entry settles once it has been visible for a full flight. The subtraction
 	// is clamped before the division on purpose: C++ truncates towards zero, so
@@ -290,10 +301,9 @@ bool CResourceRoom::ShouldSendSkinReminder(int ClientId, int Tick, int TickSpeed
 {
 	if(!InRange(ClientId))
 		return false;
-	// A client that finished the room may sit down or watch at once, so the phase
-	// is the stop condition, not the flow: a seated or spectating client must not
-	// keep receiving a loading instruction.
-	if(m_aPhase[ClientId] == EResourcePhase::ENTERED)
+	// Once LOAD has been pressed the client has the instructions and the room is
+	// loading, so PENDING is the only phase that still needs the reminder.
+	if(m_aPhase[ClientId] != EResourcePhase::PENDING)
 		return false;
 	const int Interval = SkinReminderInterval(TickSpeed);
 	if(Interval <= 0)

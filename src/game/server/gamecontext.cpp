@@ -2420,7 +2420,7 @@ void CGameContext::OnSayNetMessage(const CNetMsg_Cl_Say *pMsg, int ClientId, con
 	if(pMsg->m_pMessage[0] == '/')
 	{
 		// A game type may own a command of its own. It sees the line before the
-		// console does, so `/lang` never becomes a global console command and is
+		// console does, so `/points` never becomes a global console command and is
 		// never broadcast as chat.
 		if(m_pController != nullptr && m_pController->HandleChatCommand(ClientId, pMsg->m_pMessage + 1))
 			return;
@@ -3049,14 +3049,16 @@ void CGameContext::OnEmoticonNetMessage(const CNetMsg_Cl_Emoticon *pMsg, int Cli
 	{
 		for(int i = 0; i < MAX_CLIENTS; ++i)
 		{
-			if(m_apPlayers[i] && pChr->CanSnapCharacter(i) && pChr->IsSnappingCharacterInView(i))
-			{
-				// A game type that projects the speaker under a reserved id sends
-				// the bubble itself for this receiver.
-				if(m_pController != nullptr && m_pController->RouteEmoticon(ClientId, pMsg->m_Emoticon, i))
-					continue;
+			if(m_apPlayers[i] == nullptr)
+				continue;
+			// A game type that projects the speaker under a reserved id sends
+			// the bubble itself for this receiver, even when the speaker's real
+			// character is not snapped to them. This has to run before the stock
+			// visibility gate below.
+			if(m_pController != nullptr && m_pController->RouteEmoticon(ClientId, pMsg->m_Emoticon, i))
+				continue;
+			if(pChr->CanSnapCharacter(i) && pChr->IsSnappingCharacterInView(i))
 				SendEmoticon(ClientId, pMsg->m_Emoticon, i);
-			}
 		}
 	}
 	else

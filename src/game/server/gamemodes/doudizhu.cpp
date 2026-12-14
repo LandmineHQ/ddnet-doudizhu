@@ -127,7 +127,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta12 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta13 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -139,7 +139,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta12 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta13 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -152,8 +152,8 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 	{
 		str_format(s_aBuffer, sizeof(s_aBuffer),
 			Language == doudizhu::ELanguage::ZH ?
-				"%s — 进服后按私聊提示完成皮肤加载与验证码。输入 /lang zh 或 /lang en 切换界面语言。" :
-				"%s — Follow the private chat to load skins and pass the card captcha. Type /lang zh or /lang en to switch the interface language.",
+				"%s — 进服后先选择语言，再按私聊提示完成皮肤加载与验证码。" :
+				"%s — Choose your language first, then follow the private chat to load skins and pass the card captcha.",
 			DOUDIZHU_VERSION_LABEL);
 		return s_aBuffer;
 	}
@@ -179,7 +179,7 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"%s\n\n"
 			"玩法与文档：\n"
 			"%s\n\n"
-			"界面语言按上报的地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复自动。",
+			"进服后可先选择界面语言，之后也可按 F3 在投票菜单中随时切换。",
 			DOUDIZHU_VERSION_LABEL, pSkinUrl, pCommunityUrl, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
 	}
 	else
@@ -194,7 +194,7 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"%s\n\n"
 			"How to play and docs:\n"
 			"%s\n\n"
-			"Language follows your reported region. Type /lang zh or /lang en to override it, /lang auto to follow the region again.",
+			"Choose your language on entry, or switch anytime from the F3 vote menu.",
 			DOUDIZHU_VERSION_LABEL, pSkinUrl, pCommunityUrl, DOUDIZHU_ASSETS_URL, DOUDIZHU_DOCS_URL);
 	}
 	return s_aBuffer;
@@ -221,6 +221,7 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 	m_ProjectionInput.m_VisibleHandCards = VISIBLE_HAND_CARDS;
 	m_ProjectionInput.m_pSeatIdentity = m_aSeatIdentity;
 	m_ProjectionInput.m_pSeatPoints = m_aSeatPoints;
+	m_ProjectionInput.m_pSeatEmotes = m_aSeatEmotes;
 
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
@@ -229,6 +230,7 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 		m_aSeatIsBot[Seat] = false;
 		m_aSeatOwnerClient[Seat] = -1;
 		m_aSeatPoints[Seat] = 0;
+		m_aSeatEmotes[Seat] = EMOTE_NORMAL;
 	}
 	m_ProjectionInput.m_pSeatIsBot = m_aSeatIsBot;
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
@@ -239,18 +241,15 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 		m_aFlow[Client] = EClientFlow::LOBBY;
 		m_aRegion[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectateReturn[Client] = doudizhu::ERegion::LOBBY;
-		m_aSpectatorRouteTick[Client] = -1;
-		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
-		{
-			m_aSpectatorRouteId[Client][Index] = -1;
-			m_aSpectatorRouteSource[Client][Index] = -1;
-		}
+		m_aEmoticonRoutes[Client].Clear();
 		for(int Head = 0; Head < doudizhu::CVisualId::CHAT_HEADS; Head++)
 		{
 			m_aChatHeadId[Client][Head] = -1;
 			m_aChatHeadTick[Client][Head] = -1;
 			m_aChatHeadSequence[Client][Head] = -1;
 		}
+		m_aLanguageChosen[Client] = false;
+		m_aNextLanguageBroadcastTick[Client] = 0;
 		for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
 		{
 			m_aQueuedChat[Index].m_aPending[Client] = false;
@@ -322,16 +321,14 @@ void CGameControllerDouDizhu::OnReset()
 		m_aTestSpectatorActionStep[Client] = 0;
 		m_aTestSpectatorActionCooldown[Client] = 0;
 		m_aSpectatorJumpTick[Client] = 0;
-		m_aSpectatorRouteTick[Client] = -1;
-		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
-		{
-			m_aSpectatorRouteId[Client][Index] = -1;
-			m_aSpectatorRouteSource[Client][Index] = -1;
-		}
+		m_aEmoticonRoutes[Client].Clear();
 	}
 	m_TestProjectionHistoryCount = 0;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		m_aSeatEmotes[Seat] = EMOTE_NORMAL;
 		m_aBotChoice[Seat] = -1;
+	}
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
 		m_aLastInput[Client] = {};
@@ -340,12 +337,16 @@ void CGameControllerDouDizhu::OnReset()
 		m_aInputClickGate[Client].Reset();
 		m_aInputHoldGate[Client].Reset();
 		EndDrag(Client);
-		// A client that has not finished loading stays in the resource room; one
-		// that finished but has not confirmed stays there too, because READY is
-		// not yet a lobby visit. Only an explicit confirmation reaches the lobby.
-		m_aFlow[Client] = m_ResourceRoom.HasEnteredLobby(Client) || !g_Config.m_SvDdzResourceRoom ? EClientFlow::LOBBY :
-			(m_ResourceRoom.IsVerifying(Client) ? EClientFlow::VERIFICATION : EClientFlow::RESOURCE);
+		// A client that has not chosen its language yet stays in the entry
+		// language room; once chosen, a client that has not finished loading
+		// stays in the resource room; one that finished but has not confirmed
+		// stays there too, because READY is not yet a lobby visit. Only an
+		// explicit confirmation reaches the lobby.
+		m_aFlow[Client] = !m_aLanguageChosen[Client] ? EClientFlow::LANGUAGE :
+			(m_ResourceRoom.HasEnteredLobby(Client) || !g_Config.m_SvDdzResourceRoom ? EClientFlow::LOBBY :
+				(m_ResourceRoom.IsVerifying(Client) ? EClientFlow::VERIFICATION : EClientFlow::RESOURCE));
 		m_aRegion[Client] = RegionForClient(Client);
+		m_aNextLanguageBroadcastTick[Client] = 0;
 		// A client that was already answering the code gets a fresh challenge and
 		// an empty selection: the cards could belong to a snapshot the client never
 		// saw, and a partial answer must not survive a map reset. A client that was
@@ -1485,6 +1486,15 @@ void CGameControllerDouDizhu::Tick()
 	{
 		if(GameServer()->m_apPlayers[Client] == nullptr)
 			continue;
+		// Until the client picks its interface language in the entry room, the
+		// resource room has not started: no reveal, no ForceReady and no skin
+		// URL reminders yet.
+		if(!m_aLanguageChosen[Client])
+		{
+			if(m_aFlow[Client] == EClientFlow::LANGUAGE)
+				SendLanguageBroadcast(Client);
+			continue;
+		}
 		if(Config()->m_SvDdzResourceRoom)
 		{
 			if(m_ResourceRoom.Tick(Client, Server()->Tick()))
@@ -1912,14 +1922,9 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	m_aTestSpectatorActionStep[ClientId] = 0;
 	m_aTestSpectatorActionCooldown[ClientId] = 0;
 	m_aSpectatorJumpTick[ClientId] = 0;
-	// The spectator route cache of the previous connection names objects of a
+	// The emoticon route cache of the previous connection names objects of a
 	// snapshot this client never received.
-	m_aSpectatorRouteTick[ClientId] = -1;
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-	{
-		m_aSpectatorRouteId[ClientId][Index] = -1;
-		m_aSpectatorRouteSource[ClientId][Index] = -1;
-	}
+	m_aEmoticonRoutes[ClientId].Clear();
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	// A new connection starts from its reported country. A manual choice of the
 	// previous player on this client id must not survive.
@@ -1975,28 +1980,15 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		log_info("doudizhu-test", "client activity init; client_id=%d afk=%d tick=%d", ClientId, pPlayer->IsAfk() ? 1 : 0, Server()->Tick());
 
-	if(!Config()->m_SvDdzResourceRoom)
-	{
-		// Without the room there is nothing to load, so the client goes straight to
-		// the lobby. It takes a seat only when the table is still open; otherwise it
-		// stays in the lobby with the SPECTATE button, which is the one view that
-		// works without a seat.
-		m_ResourceRoom.ForceReady(ClientId);
-		SetFlow(ClientId, EClientFlow::LOBBY);
-		PlaceCharacter(ClientId);
-		SayBeansIntro(ClientId);
-		TryJoinTable(ClientId);
-		return;
-	}
-
-	SetFlow(ClientId, EClientFlow::RESOURCE);
+	// Every accepted client enters the language selection room first, with the
+	// two countryball options and the broadcast prompt. Only after choosing a
+	// language does it proceed to the resource room (or the lobby if disabled).
+	m_aLanguageChosen[ClientId] = false;
+	m_aNextLanguageBroadcastTick[ClientId] = 0;
+	SetFlow(ClientId, EClientFlow::LANGUAGE);
 	PlaceCharacter(ClientId);
-	SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
-		"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
-	SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
-		"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
-	SayBeansIntro(ClientId);
-	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
+	SendLanguageBroadcast(ClientId);
+	log_info("doudizhu", "language room enter; client_id=%d", ClientId);
 }
 
 void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *pReason)
@@ -2042,18 +2034,15 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	m_aTestSpectatorActionStep[ClientId] = 0;
 	m_aTestSpectatorActionCooldown[ClientId] = 0;
 	m_aSpectatorJumpTick[ClientId] = 0;
-	m_aSpectatorRouteTick[ClientId] = -1;
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-	{
-		m_aSpectatorRouteId[ClientId][Index] = -1;
-		m_aSpectatorRouteSource[ClientId][Index] = -1;
-	}
+	m_aEmoticonRoutes[ClientId].Clear();
 	SetFlow(ClientId, EClientFlow::LOBBY);
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	// The manual language choice belongs to the connection that made it; the
 	// next player handed this client id starts from their own country again.
 	m_aLanguageOverride[ClientId] = false;
 	m_aLanguage[ClientId] = doudizhu::ELanguage::EN;
+	m_aLanguageChosen[ClientId] = false;
+	m_aNextLanguageBroadcastTick[ClientId] = 0;
 	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
 	{
 		m_aChatHeadId[ClientId][Head] = -1;
@@ -2354,7 +2343,8 @@ void CGameControllerDouDizhu::SayLang(int ClientId, const char *pEnglish, const 
 
 // The confirmation is a system whisper rather than a server chat line, because
 // the switch is a personal acknowledgement: the client shows private messages in
-// a separate, easily noticed place. One path serves `/lang` and the vote menu, so
+// a separate, easily noticed place. One path serves the entry language room and
+// the vote menu, so
 // the two cannot describe the same change differently.
 void CGameControllerDouDizhu::SetLanguage(int ClientId, doudizhu::ELanguage Language)
 {
@@ -2370,6 +2360,68 @@ void CGameControllerDouDizhu::SetLanguage(int ClientId, doudizhu::ELanguage Lang
 		QueueSystemWhisper(ClientId, "Language set to English.", "语言已切换为英文。");
 	log_info("doudizhu", "language set; client_id=%d lang=%s", ClientId,
 		Language == doudizhu::ELanguage::ZH ? "zh" : "en");
+	// A player still in the entry language room (clicking a countryball, or
+	// picking a language from the vote menu there) advances as soon as the
+	// language is chosen.
+	if(!m_aLanguageChosen[ClientId] && m_aFlow[ClientId] == EClientFlow::LANGUAGE)
+		CompleteLanguageSelection(ClientId);
+}
+
+void CGameControllerDouDizhu::SendLanguageBroadcast(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
+	if(pPlayer == nullptr)
+		return;
+	if(Server()->IsSixup(ClientId))
+		return;
+	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+		return;
+	if(pPlayer->GetTeam() == TEAM_SPECTATORS)
+		return;
+	if(m_aFlow[ClientId] != EClientFlow::LANGUAGE)
+		return;
+	const int TickSpeed = Server()->TickSpeed();
+	if(TickSpeed <= 0)
+		return;
+	const int Now = Server()->Tick();
+	if(Now < m_aNextLanguageBroadcastTick[ClientId])
+		return;
+	// Refresh every 8 seconds so the 10 second client broadcast stays at full
+	// opacity while the viewer is in the room.
+	GameServer()->SendBroadcast(
+		"请选择语言：点击左侧「中文」或右侧「English」\nSelect Language: Click left (中文) or right (English)", ClientId, true);
+	m_aNextLanguageBroadcastTick[ClientId] = Now + 8 * TickSpeed;
+}
+
+void CGameControllerDouDizhu::CompleteLanguageSelection(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	m_aLanguageChosen[ClientId] = true;
+	if(!Config()->m_SvDdzResourceRoom)
+	{
+		// Without the room there is nothing to load, so the client goes straight to
+		// the lobby. It takes a seat only when the table is still open; otherwise it
+		// stays in the lobby with the SPECTATE button, which is the one view that
+		// works without a seat.
+		m_ResourceRoom.ForceReady(ClientId);
+		SetFlow(ClientId, EClientFlow::LOBBY);
+		PlaceCharacter(ClientId);
+		SayBeansIntro(ClientId);
+		TryJoinTable(ClientId);
+		return;
+	}
+	m_ResourceRoom.ResetSkinReminder(ClientId);
+	SetFlow(ClientId, EClientFlow::RESOURCE);
+	PlaceCharacter(ClientId);
+	SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
+		"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
+	SayBeansIntro(ClientId);
+	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
 
 // Called on every tick and idempotent: the first call of a hand captures the
@@ -2521,40 +2573,11 @@ bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
 		return false;
 	// Only `points` alone or with one argument belongs to this game type.
 	// `/pointsfoo` and `/pointslist` fall through to the stock path.
-	if(str_comp_nocase(pText, "points") == 0 || str_startswith_nocase(pText, "points ") != nullptr)
-	{
-		if(m_Points == nullptr || !m_Points->Query(ClientId, Server()->Tick()))
-			SayLang(ClientId, "/points is cooling down or unavailable, try again shortly.",
-				"/points 正在冷却或暂不可用，请稍后再试。");
-		return true;
-	}
-	// Only the word `lang`, alone or followed by one argument, belongs to this
-	// game type. `/langfoo` and `/languages` fall through to the stock path, so a
-	// server that defines such a command keeps it.
-	if(str_comp_nocase(pText, "lang") != 0 && str_startswith_nocase(pText, "lang ") == nullptr)
+	if(str_comp_nocase(pText, "points") != 0 && str_startswith_nocase(pText, "points ") == nullptr)
 		return false;
-	const char *pArgument = str_comp_nocase(pText, "lang") == 0 ? "" : pText + 5;
-	if(str_comp_nocase(pArgument, "zh") == 0)
-	{
-		SetLanguage(ClientId, doudizhu::ELanguage::ZH);
-		return true;
-	}
-	if(str_comp_nocase(pArgument, "en") == 0)
-	{
-		SetLanguage(ClientId, doudizhu::ELanguage::EN);
-		return true;
-	}
-	if(str_comp_nocase(pArgument, "auto") == 0)
-	{
-		// Back to the inference: the country is the only signal the 0.6 protocol
-		// carries, so `auto` means exactly what a fresh connection would pick.
-		m_aLanguageOverride[ClientId] = false;
-		m_aLanguage[ClientId] = doudizhu::LanguageForCountry(Server()->ClientCountry(ClientId));
-		QueueSystemWhisper(ClientId, "Language follows your reported region again.", "界面语言已恢复按上报地区自动选择。");
-		return true;
-	}
-	SayLang(ClientId, "Usage: /lang zh | /lang en | /lang auto",
-		"用法：/lang zh（中文）、/lang en（英文）、/lang auto（按地区自动）。");
+	if(m_Points == nullptr || !m_Points->Query(ClientId, Server()->Tick()))
+		SayLang(ClientId, "/points is cooling down or unavailable, try again shortly.",
+			"/points 正在冷却或暂不可用，请稍后再试。");
 	return true;
 }
 
@@ -2627,6 +2650,7 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 	// flags belong to the non table views, which build their input separately, so a
 	// stale flag can never survive a seat change.
 	m_ProjectionInput.m_SeatCount = m_Session.SeatCount();
+	m_ProjectionInput.m_LanguageRoomVisible = false;
 	m_ProjectionInput.m_ResourceRoomVisible = false;
 	m_ProjectionInput.m_LobbyVisible = false;
 	m_ProjectionInput.m_SpectatorView = false;
@@ -2659,7 +2683,7 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 	// a seated viewer as well. The bodies are display only and own no seat, so
 	// nothing here can be pressed or read as a card.
 	if(ViewerSeat >= 0)
-		UpdateSpectatorVisuals(m_ProjectionClientId);
+		UpdateSpectatorVisuals();
 
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
@@ -2806,6 +2830,7 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	const EClientFlow Flow = Valid ? m_aFlow[ClientId] : EClientFlow::LOBBY;
 	const bool InRoom = Valid && Flow == EClientFlow::RESOURCE && Config()->m_SvDdzResourceRoom && m_ResourceRoom.InRoom(ClientId);
 	m_ProjectionInput.m_SeatCount = m_Session.SeatCount();
+	m_ProjectionInput.m_LanguageRoomVisible = false;
 	m_ProjectionInput.m_ResourceRoomVisible = InRoom;
 	m_ProjectionInput.m_LobbyVisible = Valid && Flow == EClientFlow::LOBBY;
 	m_ProjectionInput.m_SpectatorView = Valid && Flow == EClientFlow::SPECTATOR;
@@ -2817,14 +2842,6 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	// The watcher list belongs to the spectator view alone; the lobby, the room
 	// and the table clear it so a stale watcher can never be projected there.
 	ClearSpectatorVisuals();
-	if(Valid)
-	{
-		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-		{
-			m_aSpectatorRouteId[ClientId][Index] = -1;
-			m_aSpectatorRouteSource[ClientId][Index] = -1;
-		}
-	}
 	if(InRoom)
 	{
 		// The list is timed by the server clock, not by the session clock: a client
@@ -2941,6 +2958,25 @@ void CGameControllerDouDizhu::UpdateVerificationProjectionInput(int ClientId)
 	m_ProjectionInput.m_apButtonNames[BUTTON_SLOT_1] = "Confirm";
 }
 
+void CGameControllerDouDizhu::UpdateLanguageProjectionInput(int ClientId)
+{
+	// Start from the lobby input so every shared field is cleared the usual way,
+	// then replace the view with the entry language selection room. That keeps a
+	// stale table, lobby, room or code card from surviving in a language snapshot.
+	UpdateLobbyProjectionInput(-1, ClientId);
+	m_ProjectionInput.m_LanguageRoomVisible = true;
+	m_ProjectionInput.m_ResourceRoomVisible = false;
+	m_ProjectionInput.m_LobbyVisible = false;
+	m_ProjectionInput.m_SpectatorView = false;
+	m_ProjectionInput.m_VerificationVisible = false;
+	m_ProjectionInput.m_pVerification = nullptr;
+	for(int Button = 0; Button < NUM_BUTTON_SLOTS; Button++)
+	{
+		m_ProjectionInput.m_aButtons[Button] = false;
+		m_ProjectionInput.m_apButtonNames[Button] = nullptr;
+	}
+}
+
 // Fills the projection input for a spectator: the public table, every seat as a
 // card back fan, the public play of the current round and the LEAVE button.
 void CGameControllerDouDizhu::ClearSpectatorVisuals()
@@ -2953,7 +2989,7 @@ void CGameControllerDouDizhu::ClearSpectatorVisuals()
 		m_ProjectionInput.m_aSpectators[Index] = doudizhu::CSpectatorVisual{};
 }
 
-void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
+void CGameControllerDouDizhu::UpdateSpectatorVisuals()
 {
 	ClearSpectatorVisuals();
 	// The list is the same for every viewer: real client ids in ascending order,
@@ -2961,7 +2997,6 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 	// disagree about who occupies which side position, and a watcher that is
 	// itself sixth would see a different set from a watcher who is first.
 	int aWatchers[MAX_CLIENTS];
-	int aWatcherSource[CVisualId::SPECTATORS_SHOWN];
 	int WatcherCount = 0;
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
@@ -2972,12 +3007,6 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 		aWatchers[WatcherCount++] = Client;
 	}
 	m_ProjectionInput.m_SpectatorCount = WatcherCount;
-
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-	{
-		m_aSpectatorRouteId[ViewerClientId][Index] = -1;
-		aWatcherSource[Index] = -1;
-	}
 
 	const int Listed = std::min(WatcherCount, CVisualId::SPECTATORS_SHOWN);
 	for(int Index = 0; Index < Listed; Index++)
@@ -3052,21 +3081,11 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 		}
 		if(Visual.m_Emote == 0)
 			Visual.m_Emote = EMOTE_NORMAL;
-
-		const int Slot = CVisualId::Spectator(Index);
-		m_aSpectatorRouteId[ViewerClientId][Index] = m_aVisualId[Slot];
-		aWatcherSource[Index] = Client;
 	}
 
-	// Store the source of every listed position so the emoticon route can answer
-	// which id this receiver renders the speaker as. The overflow position is not
-	// a source: the indicator must never inherit the identity of a hidden watcher.
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-		m_aSpectatorRouteSource[ViewerClientId][Index] = aWatcherSource[Index];
-	// The mapping is only usable for a message once this receiver has really been
-	// sent a snapshot that carries it, so the tick of the build is what the route
-	// checks before it trusts a cached id.
-	m_aSpectatorRouteTick[ViewerClientId] = Server()->Tick();
+	// The visual ids those rows are snapped as are captured per viewer in Snap
+	// from the built projection (CaptureEmoticonRoutes), so nothing is cached
+	// here: this helper is called during hit testing as well.
 }
 
 // Fills the projection input for a spectator: the public table, every seat as a
@@ -3074,6 +3093,7 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 {
 	UpdateLobbyProjectionInput(-1, ClientId);
+	m_ProjectionInput.m_LanguageRoomVisible = false;
 	m_ProjectionInput.m_LobbyVisible = false;
 	m_ProjectionInput.m_SpectatorView = true;
 	m_ProjectionInput.m_SeatTogglesEnabled = false;
@@ -3119,7 +3139,7 @@ void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 	// The watchers themselves are the last objects of the view. The visual ids are
 	// the ones this viewer's snapshot uses, so both the drawing and the emoticon
 	// route read the same map.
-	UpdateSpectatorVisuals(ClientId);
+	UpdateSpectatorVisuals();
 }
 
 // Thin dispatch: the lobby, resource and spectator views all press the same
@@ -3381,6 +3401,43 @@ void CGameControllerDouDizhu::DriveLobbyEntryForTest(int ClientId)
 		return;
 	}
 
+	// The entry language room has no button row: the driver aims directly at the
+	// right-hand (English) countryball option through the same raw input path a
+	// client uses, keeping existing English expectations intact.
+	if(m_aFlow[ClientId] == EClientFlow::LANGUAGE)
+	{
+		float TargetX = 0.0f, TargetY = 0.0f;
+		CLayout::LanguageOptionOffset(1, &TargetX, &TargetY);
+		vec2 CharacterOffset(0.0f, 0.0f);
+		if(CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId])
+		{
+			if(const CCharacter *pCharacter = pPlayer->GetCharacter())
+				CharacterOffset = pCharacter->Core()->m_Pos - ClientOrigin(ClientId);
+		}
+		TargetX -= CharacterOffset.x;
+		TargetY -= CharacterOffset.y;
+
+		CNetObj_PlayerInput Input = {};
+		Input.m_TargetX = round_to_int(TargetX);
+		Input.m_TargetY = round_to_int(TargetY);
+		const int PrevFire = m_aLastInput[ClientId].m_Fire;
+		const int ReleasedFire = PrevFire & ~1;
+		Input.m_Fire = Step == 1 ? ReleasedFire + 1 : ReleasedFire;
+		HandleDirectInput(ClientId, &Input);
+
+		log_info("doudizhu-test", "lobby input step=%d client_id=%d flow=%d action=LanguageEn button=1",
+			Step, ClientId, static_cast<int>(EClientFlow::LANGUAGE));
+
+		Step++;
+		if(Step >= 3)
+		{
+			Step = 0;
+			m_aTestProjectionLastTick[ClientId + 1] = -1000;
+		}
+		Cooldown = STEP_COOLDOWN;
+		return;
+	}
+
 	// The button labels come from the real projection input of this view, and the
 	// ids come from the same per viewer map a snapshot would use.
 	UpdateVisualIds(ClientId);
@@ -3501,6 +3558,23 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
 	const EClientFlow Flow = m_aFlow[ClientId];
+	if(Flow == EClientFlow::LANGUAGE)
+	{
+		// The entry language room has two countryball options: left (Chinese) and
+		// right (English). No button row or other target exists in this view.
+		UpdateLanguageProjectionInput(ClientId);
+		const int Option = HitTestLanguageOption(m_ProjectionInput, ViewerRelativeTarget.x, ViewerRelativeTarget.y);
+		if(Config()->m_SvDdzTestInput)
+			log_info("doudizhu-test", "language press; client_id=%d target=%.1f,%.1f option=%d", ClientId,
+				ViewerRelativeTarget.x, ViewerRelativeTarget.y, Option);
+		if(Option >= 0)
+		{
+			SetLanguage(ClientId, doudizhu::LanguageOptionValue(Option));
+			PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
+			return true;
+		}
+		return false;
+	}
 	if(Flow == EClientFlow::VERIFICATION)
 	{
 		// The code room has exactly two kinds of target: CONFIRM and the eight
@@ -3896,76 +3970,54 @@ bool CGameControllerDouDizhu::RouteChat(int ChatterClientId, int Team, const cha
 	return true;
 }
 
-// Emoticons of a watcher. The stock message names one client id, so a receiver
-// that renders the speaker as a projected spectator avatar needs the bubble under
-// the id that avatar was snapped with. The route only handles the watchers that
-// are really listed for this receiver: a speaker beyond the fifth position has no
-// avatar of its own, and borrowing the overflow indicator would put one person's
-// bubble over a label that stands for nobody.
+// Emoticons of a projected person. The stock message names one client id, so a
+// receiver that renders the speaker under a reserved visual id needs the bubble
+// under the id that object was snapped with: a seat avatar of the table or lobby
+// view, a mirrored spectator avatar on the outer arc (including a spectator's
+// own arc avatar, because their real tee is hidden behind a transparent skin at
+// the table centre), or a walkable room peer whose real tee is snapped. A
+// receiver that does not render the speaker must not get the real id, because
+// that id may be borrowed by an unrelated projected object; the message is
+// dropped instead.
 bool CGameControllerDouDizhu::RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId)
 {
 	if(ChatterClientId < 0 || ChatterClientId >= MAX_CLIENTS)
 		return false;
 	if(TargetClientId < 0 || TargetClientId >= MAX_CLIENTS)
 		return false;
-	if(GameServer()->m_apPlayers[TargetClientId] == nullptr)
+	CPlayer *pTarget = GameServer()->m_apPlayers[TargetClientId];
+	if(pTarget == nullptr)
 		return false;
-	// The speaker's own echo keeps its real id: its own snapshot is not suppressed,
-	// so the client already has the matching client info and the bubble belongs on
-	// the real tee.
-	if(TargetClientId == ChatterClientId)
+	CPlayer *pChatter = GameServer()->m_apPlayers[ChatterClientId];
+	const bool SenderIsSpectator = m_aFlow[ChatterClientId] == EClientFlow::SPECTATOR;
+	const bool SenderIsSeated = m_aFlow[ChatterClientId] == EClientFlow::SEATED;
+	const bool ReceiverSeesSpectators = m_aFlow[TargetClientId] == EClientFlow::SPECTATOR || m_aFlow[TargetClientId] == EClientFlow::SEATED;
+	const bool ReceiverSeesSeats = m_aFlow[TargetClientId] == EClientFlow::SPECTATOR || m_aFlow[TargetClientId] == EClientFlow::SEATED ||
+		m_aFlow[TargetClientId] == EClientFlow::LOBBY;
+	const bool ReceiverSnapsRealSender = pChatter != nullptr && SnapPlayer(TargetClientId, pChatter);
+	const doudizhu::CEmoticonRouteResult Result = doudizhu::ResolveEmoticonRoute(ChatterClientId, SenderIsSpectator, SenderIsSeated,
+		TargetClientId, ReceiverSeesSpectators, ReceiverSeesSeats, ReceiverSnapsRealSender, m_aEmoticonRoutes[TargetClientId]);
+	if(Result.m_Action == doudizhu::EEmoticonRouteAction::STOCK)
 		return false;
-	// Only a watcher is projected as a spectator avatar. Every other speaker is
-	// either a peer of the receiver's walkable room, which keeps its stock tee and
-	// takes the bubble there, or it is not in the receiver's snapshot at all.
-	if(m_aFlow[ChatterClientId] != EClientFlow::SPECTATOR)
+	if(Result.m_Action == doudizhu::EEmoticonRouteAction::PROJECTED)
 	{
-		CPlayer *pChatter = GameServer()->m_apPlayers[ChatterClientId];
-		if(pChatter != nullptr && SnapPlayer(TargetClientId, pChatter))
-			return false;
-		// The receiver does not render this speaker: a bubble on the real id would
-		// land on whatever projected object reuses it, so it is dropped instead.
-		return true;
-	}
-
-	// Only a receiver that is itself watching the table has a spectator projection
-	// to attach the bubble to.
-	if(m_aFlow[TargetClientId] != EClientFlow::SPECTATOR)
-		return false;
-	// The cache is the mapping of the last spectator snapshot this receiver was
-	// sent, which is exactly the frame the client has on screen. An emoticon
-	// arrives in a later network packet than the snapshot that built it, so
-	// requiring the same server tick would drop every real message. A negative
-	// tick means no spectator snapshot has been built for the receiver at all, and
-	// then there is no id to name.
-	if(m_aSpectatorRouteTick[TargetClientId] < 0)
-		return true;
-
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-	{
-		if(m_aSpectatorRouteSource[TargetClientId][Index] != ChatterClientId)
-			continue;
-		const int Id = m_aSpectatorRouteId[TargetClientId][Index];
-		if(Id >= 0)
+		// The id stands for the speaker in this receiver's snapshot, so the
+		// bubble is drawn over the projected avatar.
+		GameServer()->SendEmoticon(Result.m_VisualId, Emoticon, TargetClientId);
+		if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		{
-			// The id stands for the speaker in this receiver's snapshot, so the
-			// bubble is drawn over the projected avatar.
-			GameServer()->SendEmoticon(Id, Emoticon, TargetClientId);
-			if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
-			{
-				log_info("doudizhu-test", "emoticon routed; sender=%d receiver=%d visual_id=%d tick=%d",
-					ChatterClientId, TargetClientId, Id, Server()->Tick());
-				// Force the next snapshot of this receiver to be dumped, so the
-				// CSV holds the id the bubble was routed to.
-				m_aTestProjectionLastTick[TargetClientId + 1] = -1000;
-			}
-			return true;
+			log_info("doudizhu-test", "emoticon routed; sender=%d receiver=%d visual_id=%d tick=%d",
+				ChatterClientId, TargetClientId, Result.m_VisualId, Server()->Tick());
+			// Force the next snapshot of this receiver to be dumped, so the
+			// CSV holds the id the bubble was routed to.
+			m_aTestProjectionLastTick[TargetClientId + 1] = -1000;
 		}
+		return true;
 	}
-	// Watching, but not among the five listed positions of this receiver. There is
-	// no avatar to attach a bubble to, and the overflow indicator stands for
-	// nobody, so the message is dropped for this receiver instead of borrowing it.
-	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+	// Drop. A watcher beyond the five listed positions has no avatar of its own
+	// and the overflow indicator stands for nobody, so that case is logged as an
+	// overflow rather than a silent drop.
+	if(Result.m_Overflow && Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		log_info("doudizhu-test", "emoticon hidden; sender=%d receiver=%d reason=overflow tick=%d",
 			ChatterClientId, TargetClientId, Server()->Tick());
 	return true;
@@ -4487,6 +4539,7 @@ doudizhu::ERegion CGameControllerDouDizhu::RegionForClient(int ClientId) const
 		return doudizhu::ERegion::LOBBY;
 	switch(m_aFlow[ClientId])
 	{
+	case EClientFlow::LANGUAGE: return doudizhu::ERegion::LANGUAGE;
 	case EClientFlow::RESOURCE: return doudizhu::ERegion::RESOURCE;
 	case EClientFlow::VERIFICATION: return doudizhu::ERegion::VERIFICATION;
 	case EClientFlow::LOBBY: return doudizhu::ERegion::LOBBY;
@@ -4515,6 +4568,8 @@ EClientFlow CGameControllerDouDizhu::FlowForClient(int ClientId) const
 		return EClientFlow::LOBBY;
 	if(IsSeatedClient(ClientId))
 		return EClientFlow::SEATED;
+	if(!m_aLanguageChosen[ClientId])
+		return EClientFlow::LANGUAGE;
 	// Answering the code is its own flow and has to be decided before the room
 	// check below: a verifying client has not entered the lobby yet, so the
 	// resource branch would otherwise claim it back every tick and the code room
@@ -4535,8 +4590,14 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 		return;
 	if(m_aFlow[ClientId] == Flow)
 		return;
+	const EClientFlow Previous = m_aFlow[ClientId];
 	m_aFlow[ClientId] = Flow;
 	m_aRegion[ClientId] = RegionForClient(ClientId);
+	m_aEmoticonRoutes[ClientId].Clear();
+	if(Previous == EClientFlow::LANGUAGE && Flow != EClientFlow::LANGUAGE && GameServer()->m_apPlayers[ClientId] != nullptr)
+		GameServer()->SendBroadcast("", ClientId, true);
+	if(Flow == EClientFlow::LANGUAGE)
+		m_aNextLanguageBroadcastTick[ClientId] = 0;
 	// The lobby entry wait belongs to the view: a client that arrives in the lobby
 	// after loading, or comes back from the table, gets the full window again.
 	m_aTestLobbySeen[ClientId] = 0;
@@ -4642,6 +4703,29 @@ void CGameControllerDouDizhu::UpdateSeatPoints()
 		// A map reset ends every countdown: the seats are about to be cleared and
 		// a reminder of the previous map would arrive in a fresh lobby.
 		CancelAutoReady(Seat);
+	}
+}
+
+// The eye emote the projection shows per seat, matching what the stock client
+// draws on a real character: the seat holder's character determines it (so
+// /emote and the emotional reaction to a bubble emote propagate), while bots and
+// empty seats stay neutral.
+void CGameControllerDouDizhu::UpdateSeatEmotes()
+{
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		m_aSeatEmotes[Seat] = EMOTE_NORMAL;
+		if(Seat >= m_Session.SeatCount() || m_Session.IsBot(Seat))
+			continue;
+		const int ClientId = m_Session.ClientInSeat(Seat);
+		if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+			continue;
+		CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
+		if(pPlayer == nullptr)
+			continue;
+		CCharacter *pCharacter = pPlayer->GetCharacter();
+		if(pCharacter != nullptr)
+			m_aSeatEmotes[Seat] = pCharacter->DetermineEyeEmote();
 	}
 }
 
@@ -4860,12 +4944,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	m_aTestSpectatorActionStep[ClientId] = 0;
 	m_aTestSpectatorActionCooldown[ClientId] = 0;
 	m_aSpectatorJumpTick[ClientId] = 0;
-	m_aSpectatorRouteTick[ClientId] = -1;
-	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
-	{
-		m_aSpectatorRouteId[ClientId][Index] = -1;
-		m_aSpectatorRouteSource[ClientId][Index] = -1;
-	}
+	m_aEmoticonRoutes[ClientId].Clear();
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 
 	// Chat stand-ins of the previous view: a bubble that a receiver still holds is
@@ -4895,18 +4974,29 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	// is nothing to load, so the lobby is the entry point, exactly as on connect.
 	pPlayer->SetTeam(TEAM_RED, false);
 	Teams().SetForceCharacterTeam(ClientId, TEAM_SUPER);
-	SetFlow(ClientId, Config()->m_SvDdzResourceRoom ? EClientFlow::RESOURCE : EClientFlow::LOBBY);
-	PlaceCharacter(ClientId);
-
-	// The same guidance a fresh connection gets, in the language this player chose.
-	// The language itself and the bean total are deliberately kept.
-	if(Config()->m_SvDdzResourceRoom)
+	m_aNextLanguageBroadcastTick[ClientId] = 0;
+	if(!m_aLanguageChosen[ClientId])
 	{
+		SetFlow(ClientId, EClientFlow::LANGUAGE);
+		PlaceCharacter(ClientId);
+		SendLanguageBroadcast(ClientId);
+	}
+	else if(Config()->m_SvDdzResourceRoom)
+	{
+		SetFlow(ClientId, EClientFlow::RESOURCE);
+		PlaceCharacter(ClientId);
+		// The same guidance a fresh connection gets, in the language this player chose.
 		SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
 			"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
-		SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
-			"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
 	}
+	else
+	{
+		m_ResourceRoom.ForceReady(ClientId);
+		SetFlow(ClientId, EClientFlow::LOBBY);
+		PlaceCharacter(ClientId);
+	}
+
+	// The language itself and the bean total are deliberately kept.
 	SayBeansIntro(ClientId);
 	QueueSystemWhisper(ClientId, "You are back at the start. Nothing was lost.",
 		"已恢复到初始状态，积分与语言保持不变。");
@@ -5171,6 +5261,8 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 	if(Server()->IsSixup(ClientId))
 		return;
 	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+		return;
+	if(!m_aLanguageChosen[ClientId] || m_aFlow[ClientId] != EClientFlow::RESOURCE)
 		return;
 	if(!m_ResourceRoom.ShouldSendSkinReminder(ClientId, Server()->Tick(), Server()->TickSpeed()))
 		return;
@@ -5715,10 +5807,17 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	// happens in this tick must reach the table and the lobby thumbnail in the same
 	// snapshot, not one snapshot later.
 	UpdateSeatIdentities();
+	UpdateSeatEmotes();
 
 	CProjection Projection;
 	switch(Flow)
 	{
+	case EClientFlow::LANGUAGE:
+		m_ProjectionRegion = doudizhu::ERegion::LANGUAGE;
+		UpdateLanguageProjectionInput(SnappingClient);
+		m_ProjectionInput.m_ViewerClientId = SnappingClient;
+		Projection = BuildLanguageProjection(m_ProjectionInput);
+		break;
 	case EClientFlow::RESOURCE:
 		m_ProjectionRegion = doudizhu::ERegion::RESOURCE;
 		UpdateLobbyProjectionInput(ViewerSeat, SnappingClient);
@@ -5750,6 +5849,15 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 		m_ProjectionInput.m_ViewerClientId = SnappingClient;
 		Projection = BuildProjection(m_Session, ViewerSeat, m_ProjectionInput);
 		break;
+	}
+
+	if(SnappingClient >= 0 && SnappingClient < MAX_CLIENTS)
+	{
+		int aSeatClients[MAX_SEATS];
+		for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+			aSeatClients[Seat] = (Seat < m_Session.SeatCount() && !m_Session.IsBot(Seat)) ? m_Session.ClientInSeat(Seat) : -1;
+		doudizhu::CaptureEmoticonRoutes(Projection, m_ProjectionInput, aSeatClients, m_Session.SeatCount(), ServerTick,
+			&m_aEmoticonRoutes[SnappingClient]);
 	}
 
 	SnapProjection(SnappingClient, Projection);
@@ -5812,9 +5920,10 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Character.m_VelX = 0;
 		Character.m_VelY = 0;
 		Character.m_Angle = round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f);
-		// Only a spectator carries the pose of the person behind it. Every other
-		// projected tee is a card, a button or a table person and has to stay
-		// neutral, because a moving body or a weapon would cover its own art.
+		// Only its pose (direction, jump, eye emote) and weapon carry over from
+		// the real character. Every other projected tee is a card, a button or an
+		// object that has to stay neutral, because a moving body or a weapon
+		// would cover its own art.
 		Character.m_Direction = IsSpectatorPerson ? Tee.m_Direction : 0;
 		Character.m_Jumped = IsSpectatorPerson ? Tee.m_Jumped : 0;
 		Character.m_HookedPlayer = -1;
@@ -5832,7 +5941,7 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		// is what keeps a hammer off a card face. Only the spectator avatar may
 		// carry one, and it is the weapon its real character already holds.
 		Character.m_Weapon = IsSpectatorPerson ? Tee.m_Weapon : -1;
-		Character.m_Emote = IsSpectatorPerson ? Tee.m_Emote : EMOTE_NORMAL;
+		Character.m_Emote = (IsSpectatorPerson || IsTablePerson) ? Tee.m_Emote : EMOTE_NORMAL;
 		Character.m_AttackTick = IsSpectatorPerson ? Tee.m_AttackTick : 0;
 		Server()->SnapNewItem(Tee.m_Id, Character);
 
@@ -5889,6 +5998,9 @@ void CGameControllerDouDizhu::DumpProjectionForTest(int SnappingClient, const do
 		// room or the lobby has no seat but still needs its own file.
 		switch(m_aFlow[SnappingClient])
 		{
+		case EClientFlow::LANGUAGE:
+			str_format(aName, sizeof(aName), "projection-language-client%d", SnappingClient);
+			break;
 		case EClientFlow::RESOURCE:
 			str_format(aName, sizeof(aName), "projection-resource-client%d", SnappingClient);
 			break;
@@ -6008,7 +6120,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 				round_to_int(angle(vec2(TargetX, TargetY)) * 256.0f),
 				Tee.m_aName, Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default", -1,
 				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, TEAM_RED, Tee.m_Score,
-				0, 0, EMOTE_NORMAL, 0, VerificationRound, SelectionCount, SeatRevealed(Tee));
+				0, 0, Tee.m_Emote, 0, VerificationRound, SelectionCount, SeatRevealed(Tee));
 			io_write(File, aBuffer, str_length(aBuffer));
 			continue;
 		}

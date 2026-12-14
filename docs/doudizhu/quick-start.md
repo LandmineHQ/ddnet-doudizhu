@@ -2,7 +2,7 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta12`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
+当前版本：模组 `v0.0.1-beta13`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
 CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档。Windows 与 Linux 是两个并列的构建作业；文档站作业不依赖编译，与两者同时起跑，`deploy-pages` 只等它；容器镜像作业只依赖 Linux 构建，不等 Windows。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
@@ -35,7 +35,7 @@ docker compose logs -f    # 跟踪服务端日志，第一次启动时用它确�
 docker compose down       # 停止并删除容器
 ```
 
-正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta12`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
+正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta13`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
 
 不用 Compose 时，等价的单条命令是：
 
@@ -125,8 +125,8 @@ sv_ddz_bots 1
 ```
 
 - `sv_gametype doudizhu` 选择斗地主控制器。没有它，地图里只有空房间。
-- `sv_map doudizhu` 选择专用空地图。地图由 `tools/doudizhu/make_map.py` 生成，四个房间都在其中。
-- `sv_ddz_resource_room 1` 让客户端先进入材质加载房间，而不是直接进大厅。
+- `sv_map doudizhu` 选择专用空地图。地图由 `tools/doudizhu/make_map.py` 生成，五个房间都在其中。
+- `sv_ddz_resource_room 1` 让客户端在选择语言后进入材质加载房间，而不是直接进大厅。
 - `sv_ddz_bots 1` 用服务端 AI 填满空座位，这样一个客户端也能打完一手牌。
 
 积分相关的两项（默认值即为推荐值，只在大厅生效；手牌进行中修改会被忽略并沿用下一局）：
@@ -171,14 +171,15 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 ## 五、客户端侧的加载流程
 
-客户端进入服务器后会经历四步，每一步都由点击推进，没有自动传送：
+客户端进入服务器后会经历五步，每一步都由点击推进，没有自动传送：
 
-1. **材质房间**：103 个条目（52 张牌面、3 张王与花色、卡背、透明皮肤、空白按钮与 23 个英文及 23 个中文标签按钮）逐条出现，点 LOAD 开始加载。
-2. **验证房间**：屏幕上方用透明 tee 的名称显示一个四张牌组成的验证码，点出同样的四张牌后确认。
-3. **大厅**：三个座位可选，点 JOIN 上桌，点 Ready 准备。
-4. **牌局**：叫分、抢地主、明牌、出牌，结束后回到大厅。
+1. **语言选择房间**：左侧中国球皮肤 `china`、名称「中文」，右侧美国球皮肤 `united_states`、名称 `English`，屏幕上方用 broadcast 提示点击选择；点一侧即确定语言。
+2. **材质房间**：按所选语言加载 80 个条目（52 张牌面、双王、卡背、透明皮肤、空白按钮与 23 个当前语言的标签按钮；103 张皮肤仍全部发布），点 LOAD 开始加载。
+3. **验证房间**：屏幕上方用透明 tee 的名称显示一个四张牌组成的验证码，点出同样的四张牌后确认。
+4. **大厅**：三个座位可选，点 JOIN 上桌，点 Ready 准备。
+5. **牌局**：叫分、抢地主、明牌、出牌，结束后回到大厅。
 
-如果验证码一直没通过，服务端每 10 秒会私聊一次材质下载指引，直到进入大厅为止。
+材质下载链接的私聊指引只在点击 LOAD 之前每 10 秒提醒一次；一旦点了 LOAD 就不再发送。
 
 积分的增减同样用收到私聊提示，例如「你获得了 20 欢乐豆」。这类提示的发送人是服务端构造的系统身份，不是任何真实玩家；普通流程提示（上桌、准备、阶段状态）仍走普通服务器消息。
 
@@ -188,19 +189,11 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 ## 六、界面语言
 
-模组自己产生的文字有两种版本：聊天提示、错误原因、状态行、座位身份牌、材质房间与验证房间的固定标注。收件人读哪一版由服务端按上报地区推断：156（中国大陆）、344（香港）、446（澳门）、158（台湾）先用中文，其余地区与未上报地区用英文。这是一项可覆盖的偏好推断，不是读取了客户端的界面语言 —— DDNet 0.6 协议不传 `cl_languagefile`，服务端拿不到。
+模组自己产生的文字有两种版本：聊天提示、错误原因、状态行、座位身份牌、语言选择房间与材质/验证房间的固定标注。DDNet 0.6 协议不传 `cl_languagefile`，服务端读不到客户端界面语言；因此进服后先进入语言选择房间，由玩家自己点选：左侧中国球皮肤 `china`、名称「中文」，右侧美国球皮肤 `united_states`、名称 `English`。选择之后该客户端只加载该语言的 80 条皮肤清单。
 
-玩家可以随时在聊天框输入：
+该房间同时用 broadcast 提示选择语言；离开房间后 broadcast 立即清空。聊天指令 `/lang` 已删除，不再支持。
 
-```
-/lang zh      切到中文
-/lang en      切到英文
-/lang auto    恢复按上报地区自动选择
-```
-
-`/lang` 不受禁言与刷屏检查影响，被禁言的玩家也能切换。进服 MOTD 里写明了这两条命令。
-
-同样的切换也能在投票菜单里完成：按 F3 打开菜单，Language / 语言版块下有「中文（简体）」与「English」两项，点下即对本人生效，不会发起投票。菜单里另有「脱离卡死 / Unstuck」，用于界面异常时把自己恢复到进服前的状态：牌局进行中会把座位交给 AI 打完这一手，本人回到材质房间，积分与语言不受影响。
+之后仍可随时在投票菜单里切换：按 F3 打开菜单，Language / 语言版块下有「中文（简体）」与「English」两项，点下即对本人生效，不会发起投票。菜单里另有「脱离卡死 / Unstuck」，用于界面异常时把自己恢复到进服前的状态：牌局进行中会把座位交给 AI 打完这一手，本人回到材质房间（尚未选语言则回到语言选择房间），积分与语言不受影响。
 
 积分相关：
 
@@ -219,7 +212,7 @@ cmake -S . -B build -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTE
 cmake --build build --target game-server testrunner doudizhu_assets
 ```
 
-`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 是 Release 资产，站点不发布它。
+`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`（每语言房间只加载其中 80 张）。ZIP 是 Release 资产，站点不发布它。
 
 Windows 上需要 MSVC，并且 Rust 使用原生 MSVC 目标；如果用 MinGW 交叉编译，必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`，否则 cargo 产出 `.lib` 而链接器在找 `.a`。
 

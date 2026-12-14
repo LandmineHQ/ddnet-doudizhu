@@ -8,8 +8,8 @@ namespace doudizhu
 // The language a viewer reads the server's own Dou Dizhu texts in. It is a
 // display preference of this game type, not the client's interface language:
 // the 0.6 protocol carries no language field, so the server cannot read
-// `cl_languagefile`. The initial value is inferred from the country the client
-// reports, and a player can override it with `/lang`.
+// `cl_languagefile`. A player chooses it in the entry language selection room
+// (or switches it later from the F3 vote menu).
 enum class ELanguage : uint8_t
 {
 	EN = 0,

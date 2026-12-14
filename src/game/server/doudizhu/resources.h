@@ -38,10 +38,18 @@ constexpr int RESOURCE_FIRST_ZH_LABELLED_BUTTON = RESOURCE_FIRST_LABELLED_BUTTON
 static_assert(RESOURCE_FIRST_ZH_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS == RESOURCE_SKIN_COUNT,
 	"one English and one Chinese labelled button per action");
 
+// Number of skins a client loads in one room: the 57 language-neutral skins
+// (54 card faces, card back, transparent label skin, empty button frame) plus
+// the 23 labelled buttons of the viewer's language. The other language's 23
+// buttons stay published for clients that choose that language, but are not
+// projected or waited on for this viewer.
+constexpr int RESOURCE_LANGUAGE_SKIN_COUNT = RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS;
+static_assert(RESOURCE_LANGUAGE_SKIN_COUNT == 80, "54 cards + back + transparent + empty button + 23 localized buttons");
+
 // Server ticks between two resource entries becoming visible. The whole list is
 // shown item by item instead of appearing at once, so a client that is still
 // loading the skin files has time to finish before the last entry is drawn.
-// 6 ticks per entry spreads 103 entries over about 12.6 seconds: long enough
+// 6 ticks per entry spreads 80 entries over about 9.8 seconds: long enough
 // that the reveal reads as loading rather than as a single frame, which is what
 // the room is for.
 constexpr int RESOURCE_REVEAL_STEP_TICKS = 6;
@@ -55,6 +63,10 @@ constexpr int RESOURCE_ENTRY_FLIGHT_TICKS = 16;
 // Skin name of one resource entry, or "" for an index outside the list. The
 // returned pointer has static lifetime.
 const char *ResourceSkinName(int Index);
+// Skin name visible to a viewer of Language at compact resource-room index
+// Index in [0, RESOURCE_LANGUAGE_SKIN_COUNT): the shared head followed by the
+// 23 labelled buttons of that language, or "" outside the range.
+const char *ResourceSkinNameForLanguage(ELanguage Language, int Index);
 // Index of a skin name in the list, or -1 when the name is not a resource.
 int ResourceSkinIndex(const char *pName);
 // Short label of a labelled button entry, for logging and tests, or "" when
@@ -150,16 +162,16 @@ public:
 	int SettledCount(int ClientId, int Tick) const;
 	// Server tick the reveal started at, or -1 while PENDING.
 	int LoadingStartTick(int ClientId) const;
-	// Skin address reminder pacing. A client that has not entered the lobby yet
-	// needs the `cl_skin_download_url` instruction, and the room repeats it every
-	// ten seconds instead of broadcasting it. The first eligible call returns true
+	// Skin address reminder pacing. A client that has not pressed LOAD yet needs
+	// the `cl_skin_download_url` instruction, and the room repeats it every ten
+	// seconds instead of broadcasting it. The first eligible call returns true
 	// immediately; later ones only once the interval has passed. The next due tick
 	// is advanced by the call itself, so a caller that asks on every server tick
 	// still sends exactly one message per interval.
 	//
-	// The reminder stops on its own once the client entered the lobby: the phase
-	// is the state, so no separate bookkeeping can leave a timer armed for a
-	// client that already finished the room.
+	// The reminder stops as soon as LOAD is pressed: only PENDING is reminded, so
+	// the phase itself is the stop condition and no separate bookkeeping can leave
+	// a timer armed for a client that has already started loading.
 	bool ShouldSendSkinReminder(int ClientId, int Tick, int TickSpeed);
 	// Disarms the reminder of one connection, so the next one that is handed the
 	// same client id starts with its own message instead of inheriting a due tick.

@@ -5,6 +5,7 @@
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
+#include <game/server/doudizhu/regions.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/session.h>
@@ -3137,6 +3138,34 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 	EXPECT_EQ(ResourceSkinIndex(""), -1);
 	EXPECT_EQ(ResourceSkinIndex(nullptr), -1);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_not_a_skin"), -1);
+
+	// Each viewer loads only its language's 80-entry list: the 57 shared skins
+	// followed by the 23 labelled buttons of that language.
+	EXPECT_EQ(RESOURCE_LANGUAGE_SKIN_COUNT, 80);
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		const std::string Prefix = Language == ELanguage::ZH ? "ddz1_button_zh_" : "ddz1_button_";
+		for(int Index = 0; Index < RESOURCE_LANGUAGE_SKIN_COUNT; Index++)
+		{
+			const char *pName = ResourceSkinNameForLanguage(Language, Index);
+			ASSERT_NE(pName, nullptr) << Index;
+			ASSERT_NE(pName[0], '\0') << Index;
+			if(Index < RESOURCE_FIRST_LABELLED_BUTTON)
+				EXPECT_STREQ(pName, ResourceSkinName(Index));
+			else
+				EXPECT_NE(str_startswith(pName, Prefix.c_str()), nullptr) << Index;
+			if(Language == ELanguage::EN)
+				EXPECT_EQ(str_startswith(pName, "ddz1_button_zh_"), nullptr) << "English viewer must not see Chinese buttons";
+			else if(Index >= RESOURCE_FIRST_LABELLED_BUTTON)
+				EXPECT_NE(str_comp(pName, ResourceSkinName(Index)), 0) << "Chinese viewer must not see English buttons";
+		}
+		EXPECT_STREQ(ResourceSkinNameForLanguage(Language, -1), "");
+		EXPECT_STREQ(ResourceSkinNameForLanguage(Language, RESOURCE_LANGUAGE_SKIN_COUNT), "");
+	}
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_FIRST_LABELLED_BUTTON), "ddz1_button_ready");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_FIRST_LABELLED_BUTTON), "ddz1_button_zh_ready");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_hint");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_zh_hint");
 }
 
 // The labelled buttons sit in one block at the tail of the manifest, and the
@@ -3177,7 +3206,7 @@ TEST(DouDizhuPresentation, ResourceButtonsCarryTheirLabels)
 TEST(DouDizhuPresentation, ResourceSlotsAreUniqueAndLeaveTheRoomButtonFree)
 {
 	std::set<int> Slots;
-	for(int Index = 0; Index < RESOURCE_SKIN_COUNT; Index++)
+	for(int Index = 0; Index < RESOURCE_LANGUAGE_SKIN_COUNT; Index++)
 	{
 		const int Slot = CVisualId::ResourceSlot(Index);
 		ASSERT_GE(Slot, 0) << Index;
@@ -3185,9 +3214,9 @@ TEST(DouDizhuPresentation, ResourceSlotsAreUniqueAndLeaveTheRoomButtonFree)
 		EXPECT_TRUE(Slots.insert(Slot).second) << "slot " << Slot << " used twice";
 		EXPECT_NE(Slot, CVisualId::Button(1)) << Index;
 	}
-	EXPECT_EQ(static_cast<int>(Slots.size()), RESOURCE_SKIN_COUNT);
+	EXPECT_EQ(static_cast<int>(Slots.size()), RESOURCE_LANGUAGE_SKIN_COUNT);
 	EXPECT_EQ(CVisualId::ResourceSlot(-1), -1);
-	EXPECT_EQ(CVisualId::ResourceSlot(RESOURCE_SKIN_COUNT), -1);
+	EXPECT_EQ(CVisualId::ResourceSlot(RESOURCE_LANGUAGE_SKIN_COUNT), -1);
 
 	// The button the room needs and the three hint lines are exactly the slots no
 	// resource entry borrows, so an entry and a room object never share an id.
@@ -3226,10 +3255,11 @@ CProjectionInput ResourceInput(int ViewerClientId)
 	Input.m_ViewerClientId = ViewerClientId;
 	Input.m_SeatCount = 3;
 	Input.m_ResourceRoomVisible = true;
-	// The settled room shows the whole manifest. The reveal itself is timed by
-	// CResourceRoom; the projection only draws what that state reports.
-	Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
-	Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+	// The settled room shows the whole language list (80 entries). The reveal
+	// itself is timed by CResourceRoom; the projection only draws what that
+	// state reports.
+	Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
+	Input.m_ResourceSettled = RESOURCE_LANGUAGE_SKIN_COUNT;
 	Input.m_aButtons[1] = true;
 	Input.m_apButtonNames[1] = "Load";
 	return Input;
@@ -3241,57 +3271,68 @@ CProjectionInput ResourceInput(int ViewerClientId)
 // never carries a resource entry.
 TEST(DouDizhuPresentation, ResourceProjectionListsEverySkinAndTheLoadButton)
 {
-	CProjectionInput Input = ResourceInput(5);
-	const CProjection Projection = BuildResourceProjection(Input);
-
-	// The room is a manifest, not a table: exactly one tee per skin, the three hint
-	// lines above the room button and the button itself, each on its borrowed slot.
-	// The ordinary table projection never carries a resource entry.
-	ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT);
-	ASSERT_EQ(CountRole(Projection, EVisualRole::BUTTON), 1);
-	ASSERT_EQ(CountRole(Projection, EVisualRole::HINT), CVisualId::RESOURCE_HINTS);
-	ASSERT_EQ(static_cast<int>(Projection.m_Tees.size()), RESOURCE_SKIN_COUNT + CVisualId::RESOURCE_HINTS + 1);
-
-	std::set<int> Ids;
-	int ResourceIndex = 0;
-	int HintIndex = 0;
-	for(const CVisualTee &Tee : Projection.m_Tees)
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
 	{
-		// Every object of one snapshot has its own id, the buttons and the text
-		// included.
-		EXPECT_TRUE(Ids.insert(Tee.m_Id).second) << "duplicate id " << Tee.m_Id;
-		EXPECT_GE(Tee.m_Id, 0);
-		EXPECT_LT(Tee.m_Id, MAX_CLIENTS);
-		if(Tee.m_Role == EVisualRole::HINT)
+		CProjectionInput Input = ResourceInput(5);
+		Input.m_Language = Language;
+		const CProjection Projection = BuildResourceProjection(Input);
+
+		// The room is a manifest, not a table: exactly one tee per language skin,
+		// the three hint lines above the room button and the button itself, each
+		// on its borrowed slot. The ordinary table projection never carries a
+		// resource entry.
+		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_LANGUAGE_SKIN_COUNT);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::BUTTON), 1);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::HINT), CVisualId::RESOURCE_HINTS);
+		ASSERT_EQ(static_cast<int>(Projection.m_Tees.size()), RESOURCE_LANGUAGE_SKIN_COUNT + CVisualId::RESOURCE_HINTS + 1);
+
+		std::set<int> Ids;
+		int ResourceIndex = 0;
+		int HintIndex = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
 		{
-			ASSERT_LT(HintIndex, CVisualId::RESOURCE_HINTS);
-			EXPECT_EQ(Tee.m_Slot, CVisualId::ResourceHint(HintIndex));
-			EXPECT_STREQ(Tee.m_aSkin, "ddz1_transparent");
-			EXPECT_EQ(Tee.m_UseCustomColor, 0) << "a custom colour would draw a body over the room";
-			EXPECT_EQ(Tee.m_Country, -1);
-			EXPECT_GE(Tee.m_RelativeSeat, -1);
+			// Every object of one snapshot has its own id, the buttons and the text
+			// included.
+			EXPECT_TRUE(Ids.insert(Tee.m_Id).second) << "duplicate id " << Tee.m_Id;
+			EXPECT_GE(Tee.m_Id, 0);
+			EXPECT_LT(Tee.m_Id, MAX_CLIENTS);
+			if(Tee.m_Role == EVisualRole::HINT)
+			{
+				ASSERT_LT(HintIndex, CVisualId::RESOURCE_HINTS);
+				EXPECT_EQ(Tee.m_Slot, CVisualId::ResourceHint(HintIndex));
+				EXPECT_STREQ(Tee.m_aSkin, "ddz1_transparent");
+				EXPECT_EQ(Tee.m_UseCustomColor, 0) << "a custom colour would draw a body over the room";
+				EXPECT_EQ(Tee.m_Country, -1);
+				EXPECT_GE(Tee.m_RelativeSeat, -1);
+				EXPECT_EQ(Tee.m_Seat, -1);
+				// A name field holds 15 bytes, not 15 characters: the hint has to fit
+				// in bytes or the client truncates the text mid sequence.
+				EXPECT_LE(strlen(Tee.m_aName), 15u) << "hint " << HintIndex << " is longer than a name field";
+				EXPECT_GT(strlen(Tee.m_aName), 0u) << "hint " << HintIndex;
+				EXPECT_FLOAT_EQ(Tee.m_Y, CLayout::RESOURCE_HINT_Y);
+				EXPECT_FLOAT_EQ(Tee.m_X, (static_cast<float>(HintIndex) - 1.0f) * CLayout::RESOURCE_HINT_STEP_X);
+				HintIndex++;
+				continue;
+			}
+			if(Tee.m_Role != EVisualRole::RESOURCE_SKIN)
+				continue;
+			ASSERT_EQ(Tee.m_CardIndex, ResourceIndex);
+			EXPECT_EQ(Tee.m_Slot, CVisualId::ResourceSlot(ResourceIndex));
+			EXPECT_STREQ(Tee.m_aSkin, ResourceSkinNameForLanguage(Language, ResourceIndex));
+			if(Language == ELanguage::EN)
+				EXPECT_EQ(str_startswith(Tee.m_aSkin, "ddz1_button_zh_"), nullptr) << "English viewer saw a Chinese button";
+			else
+				EXPECT_EQ(str_startswith(Tee.m_aSkin, "ddz1_button_zh_") != nullptr,
+					ResourceIndex >= RESOURCE_FIRST_LABELLED_BUTTON)
+					<< "Chinese viewer language buttons at " << ResourceIndex;
+			EXPECT_STREQ(Tee.m_aName, "");
 			EXPECT_EQ(Tee.m_Seat, -1);
-			// A name field holds 15 bytes, not 15 characters: the hint has to fit
-			// in bytes or the client truncates the text mid sequence.
-			EXPECT_LE(strlen(Tee.m_aName), 15u) << "hint " << HintIndex << " is longer than a name field";
-			EXPECT_GT(strlen(Tee.m_aName), 0u) << "hint " << HintIndex;
-			EXPECT_FLOAT_EQ(Tee.m_Y, CLayout::RESOURCE_HINT_Y);
-			EXPECT_FLOAT_EQ(Tee.m_X, (static_cast<float>(HintIndex) - 1.0f) * CLayout::RESOURCE_HINT_STEP_X);
-			HintIndex++;
-			continue;
+			EXPECT_EQ(Tee.m_Score, ResourceIndex + 1);
+			ResourceIndex++;
 		}
-		if(Tee.m_Role != EVisualRole::RESOURCE_SKIN)
-			continue;
-		ASSERT_EQ(Tee.m_CardIndex, ResourceIndex);
-		EXPECT_EQ(Tee.m_Slot, CVisualId::ResourceSlot(ResourceIndex));
-		EXPECT_STREQ(Tee.m_aSkin, ResourceSkinName(ResourceIndex));
-		EXPECT_STREQ(Tee.m_aName, "");
-		EXPECT_EQ(Tee.m_Seat, -1);
-		EXPECT_EQ(Tee.m_Score, ResourceIndex + 1);
-		ResourceIndex++;
+		EXPECT_EQ(ResourceIndex, RESOURCE_LANGUAGE_SKIN_COUNT);
+		EXPECT_EQ(HintIndex, CVisualId::RESOURCE_HINTS);
 	}
-	EXPECT_EQ(ResourceIndex, RESOURCE_SKIN_COUNT);
-	EXPECT_EQ(HintIndex, CVisualId::RESOURCE_HINTS);
 
 	// The table projection has no resource entry even when the room is "visible":
 	// the flag only selects which builder the controller calls.
@@ -3310,12 +3351,12 @@ TEST(DouDizhuPresentation, ResourceGridClearsTheLocalTeeAndTheButtonRow)
 {
 	constexpr float HALF_TEE = 32.0f;
 	std::set<std::pair<int, int>> Cells;
-	int MinRow = RESOURCE_SKIN_COUNT, MaxRow = 0;
+	int MinRow = RESOURCE_LANGUAGE_SKIN_COUNT, MaxRow = 0;
 	float LowestY = -100000.0f;
-	for(int Index = 0; Index < RESOURCE_SKIN_COUNT; Index++)
+	for(int Index = 0; Index < RESOURCE_LANGUAGE_SKIN_COUNT; Index++)
 	{
 		float X = 0.0f, Y = 0.0f;
-		CLayout::ResourceSkinOffset(Index, RESOURCE_SKIN_COUNT, &X, &Y);
+		CLayout::ResourceSkinOffset(Index, RESOURCE_LANGUAGE_SKIN_COUNT, &X, &Y);
 		EXPECT_TRUE(Cells.insert(std::make_pair(static_cast<int>(X), static_cast<int>(Y))).second) << Index;
 
 		const int Row = Index / CLayout::RESOURCE_COLUMNS;
@@ -3326,9 +3367,9 @@ TEST(DouDizhuPresentation, ResourceGridClearsTheLocalTeeAndTheButtonRow)
 		MaxRow = std::max(MaxRow, Row);
 		LowestY = std::max(LowestY, Y);
 	}
-	ASSERT_EQ(Cells.size(), RESOURCE_SKIN_COUNT);
+	ASSERT_EQ(Cells.size(), RESOURCE_LANGUAGE_SKIN_COUNT);
 	EXPECT_EQ(MinRow, 0);
-	EXPECT_LT(MaxRow * CLayout::RESOURCE_COLUMNS, RESOURCE_SKIN_COUNT);
+	EXPECT_LT(MaxRow * CLayout::RESOURCE_COLUMNS, RESOURCE_LANGUAGE_SKIN_COUNT);
 
 	// The lowest card row has to end above the tee body, and the tee body has to
 	// end above the button row.
@@ -3363,12 +3404,12 @@ TEST(DouDizhuPresentation, ResourceIdsStayClearOfRealClients)
 		CProjectionInput Input;
 		BuildVisualIdMap(aOccupied, Viewer, Input.m_aVisualId);
 		Input.m_ViewerClientId = Viewer;
-		Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
-		Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+		Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
+		Input.m_ResourceSettled = RESOURCE_LANGUAGE_SKIN_COUNT;
 		Input.m_aButtons[1] = true;
 		Input.m_apButtonNames[1] = "Load";
 		const CProjection Projection = BuildResourceProjection(Input);
-		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_LANGUAGE_SKIN_COUNT);
 		for(const CVisualTee &Tee : Projection.m_Tees)
 		{
 			EXPECT_NE(Tee.m_Id, Viewer) << "viewer id used as a resource id";
@@ -3425,12 +3466,12 @@ TEST(DouDizhuPresentation, ResourceRoomStateIsPerClient)
 	EXPECT_EQ(Room.SettledCount(3, 100 + RESOURCE_ENTRY_FLIGHT_TICKS), 1);
 	EXPECT_FALSE(Room.IsReady(3));
 
-	const int LastVisible = 100 + (RESOURCE_SKIN_COUNT - 1) * RESOURCE_REVEAL_STEP_TICKS;
-	EXPECT_EQ(Room.VisibleCount(3, LastVisible), RESOURCE_SKIN_COUNT);
+	const int LastVisible = 100 + (RESOURCE_LANGUAGE_SKIN_COUNT - 1) * RESOURCE_REVEAL_STEP_TICKS;
+	EXPECT_EQ(Room.VisibleCount(3, LastVisible), RESOURCE_LANGUAGE_SKIN_COUNT);
 	EXPECT_FALSE(Room.Tick(3, LastVisible)) << "the last entry is still flying";
 	EXPECT_FALSE(Room.IsReady(3));
 	const int LastSettled = LastVisible + RESOURCE_ENTRY_FLIGHT_TICKS;
-	EXPECT_EQ(Room.SettledCount(3, LastSettled), RESOURCE_SKIN_COUNT);
+	EXPECT_EQ(Room.SettledCount(3, LastSettled), RESOURCE_LANGUAGE_SKIN_COUNT);
 	EXPECT_TRUE(Room.Tick(3, LastSettled));
 	EXPECT_TRUE(Room.IsReady(3));
 	// A settled list keeps the client in the room: the reveal ends on a visible
@@ -3451,8 +3492,8 @@ TEST(DouDizhuPresentation, ResourceRoomStateIsPerClient)
 	EXPECT_TRUE(Room.IsReady(3)) << "a verifying client has the whole list behind it";
 	EXPECT_TRUE(Room.InRoom(3));
 	EXPECT_FALSE(Room.HasEnteredLobby(3));
-	EXPECT_EQ(Room.VisibleCount(3, LastSettled), RESOURCE_SKIN_COUNT);
-	EXPECT_EQ(Room.SettledCount(3, LastSettled), RESOURCE_SKIN_COUNT);
+	EXPECT_EQ(Room.VisibleCount(3, LastSettled), RESOURCE_LANGUAGE_SKIN_COUNT);
+	EXPECT_EQ(Room.SettledCount(3, LastSettled), RESOURCE_LANGUAGE_SKIN_COUNT);
 	// The codes are answered one at a time: a second VERIFY press does nothing.
 	EXPECT_FALSE(Room.StartVerification(3));
 	EXPECT_EQ(Room.Phase(3), EResourcePhase::VERIFYING);
@@ -3483,11 +3524,11 @@ TEST(DouDizhuPresentation, ResourceRoomStateIsPerClient)
 	EXPECT_EQ(Room.Phase(5), EResourcePhase::PENDING);
 }
 
-// The skin reminder repeats every ten seconds while the client is still in the
-// room, and never again once it entered the lobby. The pacing lives in the room so
-// it can be tested without a server: the first call sends at once, the interval is
-// ten seconds of server ticks, and the call itself advances the due tick so a
-// caller that asks every tick cannot send a burst.
+// The skin reminder repeats every ten seconds while the client is still PENDING
+// (before LOAD is pressed), and stops the moment LOAD starts loading. The pacing
+// lives in the room so it can be tested without a server: the first call sends
+// at once, the interval is ten seconds of server ticks, and the call itself
+// advances the due tick so a caller that asks every tick cannot send a burst.
 TEST(DouDizhuPresentation, ResourceSkinReminderPacing)
 {
 	constexpr int TickSpeed = 50;
@@ -3515,32 +3556,32 @@ TEST(DouDizhuPresentation, ResourceSkinReminderPacing)
 	EXPECT_FALSE(Room.ShouldSendSkinReminder(MAX_CLIENTS, 0, TickSpeed));
 	EXPECT_FALSE(Room.ShouldSendSkinReminder(9, 0, 0));
 
-	// The room reminds a client that is still loading, that is ready to verify and
-	// that is answering the code: all three are before the lobby.
+	// Pressing LOAD ends the reminders immediately: LOADING, READY, VERIFYING and
+	// ENTERED are all silent.
 	Room.ClearAll();
+	EXPECT_TRUE(Room.ShouldSendSkinReminder(4, 0, TickSpeed));
 	EXPECT_TRUE(Room.StartLoading(4, 100));
 	EXPECT_EQ(Room.Phase(4), EResourcePhase::LOADING);
-	EXPECT_TRUE(Room.ShouldSendSkinReminder(4, 100, TickSpeed));
-	const int LastSettled = 100 + (RESOURCE_SKIN_COUNT - 1) * RESOURCE_REVEAL_STEP_TICKS + RESOURCE_ENTRY_FLIGHT_TICKS;
+	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, 100, TickSpeed));
+	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, 100 + Interval, TickSpeed));
+	const int LastSettled = 100 + (RESOURCE_LANGUAGE_SKIN_COUNT - 1) * RESOURCE_REVEAL_STEP_TICKS + RESOURCE_ENTRY_FLIGHT_TICKS;
 	EXPECT_TRUE(Room.Tick(4, LastSettled));
 	EXPECT_EQ(Room.Phase(4), EResourcePhase::READY);
-	EXPECT_TRUE(Room.ShouldSendSkinReminder(4, 100 + Interval, TickSpeed));
+	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, LastSettled + Interval, TickSpeed));
 	EXPECT_TRUE(Room.StartVerification(4));
 	EXPECT_EQ(Room.Phase(4), EResourcePhase::VERIFYING);
-	EXPECT_TRUE(Room.ShouldSendSkinReminder(4, 100 + 2 * Interval, TickSpeed));
-
-	// Entering the lobby is the stop condition, whatever its phase history was.
+	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, LastSettled + 2 * Interval, TickSpeed));
 	EXPECT_TRUE(Room.ConfirmLobbyEntry(4));
 	EXPECT_EQ(Room.Phase(4), EResourcePhase::ENTERED);
-	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, 100 + 10 * Interval, TickSpeed));
+	EXPECT_FALSE(Room.ShouldSendSkinReminder(4, LastSettled + 10 * Interval, TickSpeed));
 	// A disabled room marks the client as already in the lobby, which is the same
-	// state and therefore also silent.
+	// silent state.
 	Room.Clear(5);
 	EXPECT_TRUE(Room.ForceReady(5));
 	EXPECT_FALSE(Room.ShouldSendSkinReminder(5, 0, TickSpeed));
 
-	// A reconnect starts a fresh schedule instead of inheriting a due tick that a
-	// previous connection already used.
+	// A reconnect starts a fresh PENDING schedule instead of inheriting a due tick
+	// that a previous connection already used.
 	Room.ClearAll();
 	EXPECT_TRUE(Room.ShouldSendSkinReminder(6, 0, TickSpeed));
 	EXPECT_FALSE(Room.ShouldSendSkinReminder(6, 1, TickSpeed));
@@ -4036,9 +4077,9 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 {
 	// The limits are derived from the slot layout, so a change of the layout moves
 	// them. These values pin the current arithmetic.
-	EXPECT_EQ(MaxResourceViewSlot(), 110);
-	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 111);
-	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 111);
+	EXPECT_EQ(MaxResourceViewSlot(), 87);
+	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 88);
+	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 88);
 	EXPECT_EQ(MaxLobbyViewSlot(), 60);
 	EXPECT_EQ(LOBBY_REQUIRED_SLOTS, 61);
 	EXPECT_EQ(MAX_LOBBY_ROOM_PEERS, MAX_CLIENTS - 1 - 61);
@@ -4084,13 +4125,13 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 		BuildVisualIdMap(aOccupied, Viewer, Input.m_aVisualId);
 		Input.m_ViewerClientId = Viewer;
 		Input.m_SeatCount = 3;
-		Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
-		Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+		Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
+		Input.m_ResourceSettled = RESOURCE_LANGUAGE_SKIN_COUNT;
 		Input.m_aButtons[1] = true;
 		Input.m_apButtonNames[1] = "Load";
 		const CProjection Projection = BuildResourceProjection(Input);
 
-		EXPECT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT) << "a full room must not cost a resource entry";
+		EXPECT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_LANGUAGE_SKIN_COUNT) << "a full room must not cost a resource entry";
 		EXPECT_EQ(CountRole(Projection, EVisualRole::HINT), CVisualId::RESOURCE_HINTS);
 		EXPECT_EQ(CountRole(Projection, EVisualRole::BUTTON), 1);
 		ExpectChatHeadsFree(Projection, Input.m_aVisualId, Viewer, "resource room at peer budget");
@@ -4149,6 +4190,20 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 // its 80 entries while a system whisper is already queued for the viewer.
 TEST(DouDizhuPresentation, ChatHeadSlotsAvoidEveryProjectedView)
 {
+	// The entry language selection room: two countryball options.
+	{
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[1] = aOccupied[4] = true;
+		CProjectionInput Input;
+		BuildVisualIdMap(aOccupied, 4, Input.m_aVisualId);
+		Input.m_ViewerClientId = 4;
+		Input.m_SeatCount = 3;
+		Input.m_LanguageRoomVisible = true;
+		const CProjection Projection = BuildLanguageProjection(Input);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::LANGUAGE_OPTION), 2);
+		ExpectChatHeadsFree(Projection, Input.m_aVisualId, 4, "language room");
+	}
+
 	// The resource room, fully revealed: 80 entries, three hints, the LOAD button.
 	{
 		bool aOccupied[MAX_CLIENTS] = {};
@@ -4157,12 +4212,12 @@ TEST(DouDizhuPresentation, ChatHeadSlotsAvoidEveryProjectedView)
 		BuildVisualIdMap(aOccupied, 4, Input.m_aVisualId);
 		Input.m_ViewerClientId = 4;
 		Input.m_SeatCount = 3;
-		Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
-		Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+		Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
+		Input.m_ResourceSettled = RESOURCE_LANGUAGE_SKIN_COUNT;
 		Input.m_aButtons[1] = true;
 		Input.m_apButtonNames[1] = "Load";
 		const CProjection Projection = BuildResourceProjection(Input);
-		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_LANGUAGE_SKIN_COUNT);
 		ExpectChatHeadsFree(Projection, Input.m_aVisualId, 4, "resource room");
 	}
 
@@ -4627,4 +4682,364 @@ TEST(DouDizhuPresentation, ButtonSkinsFollowTheLanguage)
 			EXPECT_EQ(Buttons, 1);
 		}
 	}
+}
+
+// Entry language selection room: two countryball options, left China ball
+// labelled 中文 (Chinese) and right USA ball labelled English (English), both
+// clickable inside the aiming radius, unique slots/ids, names within the 15 byte
+// name field limit, and the fifth region anchor in regions.h.
+TEST(DouDizhuPresentation, LanguageRoomProjectsChinaAndUsaOptionsAndHitTestsThem)
+{
+	EXPECT_STREQ(RegionName(ERegion::LANGUAGE), "language");
+	EXPECT_FLOAT_EQ(RegionOrigin(ERegion::LANGUAGE).x, 17920.0f);
+	EXPECT_FLOAT_EQ(RegionOrigin(ERegion::LANGUAGE).y, 1024.0f);
+	EXPECT_EQ(LanguageOptionValue(0), ELanguage::ZH);
+	EXPECT_EQ(LanguageOptionValue(1), ELanguage::EN);
+	EXPECT_STREQ(LanguageOptionSkin(0), "china");
+	EXPECT_STREQ(LanguageOptionSkin(1), "united_states");
+	EXPECT_STREQ(LanguageOptionSkin(-1), "");
+	EXPECT_STREQ(LanguageOptionSkin(2), "");
+	EXPECT_STREQ(LanguageOptionName(0), "中文");
+	EXPECT_STREQ(LanguageOptionName(1), "English");
+	EXPECT_STREQ(LanguageOptionName(-1), "");
+	EXPECT_STREQ(LanguageOptionName(2), "");
+	EXPECT_TRUE(RoleShowsName(EVisualRole::LANGUAGE_OPTION));
+	EXPECT_STREQ(VisualRoleName(EVisualRole::LANGUAGE_OPTION), "language-option");
+
+	// Both names fit the 15 byte name field.
+	for(int Index = 0; Index < CLayout::LANGUAGE_OPTIONS; Index++)
+	{
+		EXPECT_GT(std::strlen(LanguageOptionName(Index)), 0u) << Index;
+		EXPECT_LE(std::strlen(LanguageOptionName(Index)), 15u) << "option " << Index;
+	}
+
+	// Left option on the left of the tee, right option on the right, both on the
+	// centre height, inside the 360 unit aiming radius and far apart.
+	float LeftX = 0.0f, LeftY = 0.0f, RightX = 0.0f, RightY = 0.0f;
+	CLayout::LanguageOptionOffset(0, &LeftX, &LeftY);
+	CLayout::LanguageOptionOffset(1, &RightX, &RightY);
+	EXPECT_FLOAT_EQ(LeftX, -CLayout::LANGUAGE_OPTION_X);
+	EXPECT_FLOAT_EQ(RightX, CLayout::LANGUAGE_OPTION_X);
+	EXPECT_FLOAT_EQ(LeftY, CLayout::LANGUAGE_OPTION_Y);
+	EXPECT_FLOAT_EQ(RightY, CLayout::LANGUAGE_OPTION_Y);
+	EXPECT_LT(length(vec2(LeftX, LeftY)), 360.0f);
+	EXPECT_LT(length(vec2(RightX, RightY)), 360.0f);
+	EXPECT_GT(RightX - LeftX, 2.0f * CLayout::BUTTON_HIT_RADIUS);
+
+	bool aOccupied[MAX_CLIENTS] = {};
+	aOccupied[5] = true;
+	CProjectionInput Input;
+	BuildVisualIdMap(aOccupied, 5, Input.m_aVisualId);
+	Input.m_ViewerClientId = 5;
+	Input.m_SeatCount = 3;
+	Input.m_LanguageRoomVisible = true;
+
+	// Projection off when the flag is not set.
+	{
+		CProjectionInput Hidden = Input;
+		Hidden.m_LanguageRoomVisible = false;
+		EXPECT_EQ(BuildLanguageProjection(Hidden).m_Tees.size(), 0u);
+		EXPECT_EQ(HitTestLanguageOption(Hidden, LeftX, LeftY), -1);
+	}
+
+	const CProjection Projection = BuildLanguageProjection(Input);
+	ASSERT_EQ(CountRole(Projection, EVisualRole::LANGUAGE_OPTION), 2);
+	ASSERT_EQ(Projection.m_Tees.size(), 2u);
+	std::set<int> Ids, Slots;
+	for(const CVisualTee &Tee : Projection.m_Tees)
+	{
+		ASSERT_GE(Tee.m_CardIndex, 0);
+		ASSERT_LT(Tee.m_CardIndex, CLayout::LANGUAGE_OPTIONS);
+		EXPECT_TRUE(Ids.insert(Tee.m_Id).second);
+		EXPECT_TRUE(Slots.insert(Tee.m_Slot).second);
+		EXPECT_EQ(Tee.m_Slot, CVisualId::LanguageOption(Tee.m_CardIndex));
+		EXPECT_EQ(Tee.m_Seat, -1);
+		EXPECT_EQ(Tee.m_RelativeSeat, -1);
+		EXPECT_GE(Tee.m_Id, 0);
+		EXPECT_LT(Tee.m_Id, MAX_CLIENTS);
+		EXPECT_STREQ(Tee.m_aSkin, LanguageOptionSkin(Tee.m_CardIndex));
+		EXPECT_STREQ(Tee.m_aName, LanguageOptionName(Tee.m_CardIndex));
+		EXPECT_EQ(Tee.m_Country, -1);
+		EXPECT_EQ(Tee.m_UseCustomColor, 0);
+		float ExpectX = 0.0f, ExpectY = 0.0f;
+		CLayout::LanguageOptionOffset(Tee.m_CardIndex, &ExpectX, &ExpectY);
+		EXPECT_FLOAT_EQ(Tee.m_X, ExpectX);
+		EXPECT_FLOAT_EQ(Tee.m_Y, ExpectY);
+		EXPECT_FLOAT_EQ(Tee.m_TargetX, 0.0f);
+		EXPECT_FLOAT_EQ(Tee.m_TargetY, 1.0f);
+	}
+	// The hit test answers left/right at the option centres and nothing between.
+	EXPECT_EQ(HitTestLanguageOption(Input, LeftX, LeftY), 0);
+	EXPECT_EQ(HitTestLanguageOption(Input, RightX, RightY), 1);
+	EXPECT_EQ(HitTestLanguageOption(Input, 0.0f, 0.0f), -1);
+	EXPECT_EQ(HitTestLanguageOption(Input, LeftX + CLayout::BUTTON_HIT_RADIUS + 5.0f, LeftY), -1);
+	EXPECT_EQ(HitTestLanguageOption(Input, 0.0f, 300.0f), -1);
+}
+
+// Seat avatars of the table and the lobby thumbnail carry the eye emote of the
+// human holding the seat, so /emote and the reaction to an emoticon bubble are
+// visible on projected players as well, not only on a mirrored spectator.
+TEST(DouDizhuPresentation, SeatedAndLobbyAvatarsCarrySeatEyeEmotes)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+
+	int aEmotes[MAX_SEATS] = {EMOTE_HAPPY, EMOTE_PAIN, EMOTE_BLINK, EMOTE_ANGRY};
+	CTestInput Fixture;
+	Fixture.SyncWithSession(Session);
+	Fixture.m_Input.m_pSeatEmotes = aEmotes;
+
+	// Seated viewer and spectator viewer both read the table avatars.
+	for(const int Viewer : {0, -1})
+	{
+		const CProjection Projection = BuildProjection(Session, Viewer, Fixture.m_Input);
+		int Avatars = 0;
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role == EVisualRole::AVATAR)
+			{
+				ASSERT_GE(Tee.m_Seat, 0);
+				ASSERT_LT(Tee.m_Seat, MAX_SEATS);
+				EXPECT_EQ(Tee.m_Emote, aEmotes[Tee.m_Seat]) << "viewer " << Viewer << " seat " << Tee.m_Seat;
+				Avatars++;
+				continue;
+			}
+			// Cards, buttons, labels and hints stay neutral.
+			EXPECT_EQ(Tee.m_Emote, EMOTE_NORMAL) << "role " << VisualRoleName(Tee.m_Role);
+		}
+		EXPECT_EQ(Avatars, Session.SeatCount());
+	}
+
+	// The lobby thumbnail avatars copy the same field.
+	CTestInput Lobby;
+	Lobby.m_Input.m_SeatCount = Session.SeatCount();
+	Lobby.m_Input.m_pSeatEmotes = aEmotes;
+	const CProjection LobbyProjection = BuildLobbyProjection(Lobby.m_Input);
+	int LobbyAvatars = 0;
+	for(const CVisualTee &Tee : LobbyProjection.m_Tees)
+	{
+		if(Tee.m_Role == EVisualRole::LOBBY_AVATAR)
+		{
+			ASSERT_GE(Tee.m_Seat, 0);
+			ASSERT_LT(Tee.m_Seat, MAX_SEATS);
+			EXPECT_EQ(Tee.m_Emote, aEmotes[Tee.m_Seat]) << "lobby seat " << Tee.m_Seat;
+			LobbyAvatars++;
+			continue;
+		}
+		EXPECT_EQ(Tee.m_Emote, EMOTE_NORMAL) << "lobby role " << VisualRoleName(Tee.m_Role);
+	}
+	EXPECT_EQ(LobbyAvatars, Session.SeatCount());
+
+	// Without the field every person stays neutral.
+	for(const int Viewer : {0, -1})
+	{
+		CTestInput Neutral;
+		Neutral.SyncWithSession(Session);
+		const CProjection Projection = BuildProjection(Session, Viewer, Neutral.m_Input);
+		for(const CVisualTee &Tee : Projection.m_Tees)
+			EXPECT_EQ(Tee.m_Emote, EMOTE_NORMAL) << "role " << VisualRoleName(Tee.m_Role);
+	}
+	CTestInput LobbyNeutral;
+	LobbyNeutral.m_Input.m_SeatCount = Session.SeatCount();
+	for(const CVisualTee &Tee : BuildLobbyProjection(LobbyNeutral.m_Input).m_Tees)
+		EXPECT_EQ(Tee.m_Emote, EMOTE_NORMAL) << "lobby role " << VisualRoleName(Tee.m_Role);
+}
+
+// Emoticon bubbles follow the projected avatar that represents the speaker in
+// each receiver's snapshot. A spectator's own echo lands on their visible arc
+// avatar instead of the invisible transparent tee at the table centre; seated
+// players, spectators and lobby watchers receive seat bubbles on the projected
+// seat avatars; a sixth spectator beyond the listed five is dropped.
+TEST(DouDizhuPresentation, EmoticonRoutesCoverSpectatorsSeatedAndLobbyViews)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	const int SeatCount = Session.SeatCount();
+
+	// Human seats held by clients 0, 1 and 2.
+	int aSeatClients[MAX_SEATS] = {-1, -1, -1, -1};
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+		aSeatClients[Seat] = Seat;
+
+	// Six spectators: clients 10..15. Only the first five are listed.
+	CTestInput SpectatorTest = MakeSpectatorInput(SeatCount + 0);
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+		SpectatorTest.m_Input.m_aAvatarId[Seat] = SpectatorTest.m_Input.m_aVisualId[CVisualId::Avatar(Seat)];
+	FillSpectator(SpectatorTest, CVisualId::SPECTATORS_SHOWN);
+	SpectatorTest.m_Input.m_SpectatorCount = CVisualId::SPECTATORS_SHOWN + 1;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		SpectatorTest.m_Input.m_aSpectators[Index].m_ClientId = 10 + Index;
+	// The overflow indicator is appended by the builder from the total count.
+	SpectatorTest.m_Input.m_SpectatorView = true;
+	const CProjection SpectatorProjection = BuildProjection(Session, -1, SpectatorTest.m_Input);
+
+	CEmoticonRoutes SpectatorRoutes;
+	CaptureEmoticonRoutes(SpectatorProjection, SpectatorTest.m_Input, aSeatClients, SeatCount, 100, &SpectatorRoutes);
+	EXPECT_EQ(SpectatorRoutes.m_SpectatorTick, 100);
+	EXPECT_EQ(SpectatorRoutes.m_SeatTick, 100);
+
+	// Find the visual ids the spectator projection actually uses.
+	std::map<int, int> SpectatorIds;
+	for(const CVisualTee &Tee : SpectatorProjection.m_Tees)
+	{
+		if(Tee.m_Role == EVisualRole::SPECTATOR_AVATAR)
+		{
+			if(Tee.m_CardIndex == CVisualId::SPECTATOR_OVERFLOW)
+				continue;
+			ASSERT_GE(Tee.m_CardIndex, 0);
+			ASSERT_LT(Tee.m_CardIndex, CVisualId::SPECTATORS_SHOWN);
+			SpectatorIds[SpectatorTest.m_Input.m_aSpectators[Tee.m_CardIndex].m_ClientId] = Tee.m_Id;
+		}
+	}
+	ASSERT_EQ(SpectatorIds.size(), static_cast<size_t>(CVisualId::SPECTATORS_SHOWN));
+
+	// A spectator's own echo: routed to its own mirrored arc avatar, not stock
+	// (the stock path would draw over the transparent tee at the table centre).
+	{
+		const CEmoticonRouteResult Self = ResolveEmoticonRoute(11, true, false, 11, true, true, false, SpectatorRoutes);
+		EXPECT_EQ(Self.m_Action, EEmoticonRouteAction::PROJECTED);
+		EXPECT_EQ(Self.m_VisualId, SpectatorIds[11]);
+		EXPECT_NE(Self.m_VisualId, 11);
+	}
+	// Spectator to another spectator and to a seated player.
+	for(const int Receiver : {10, 12, 0, 1, 2})
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(11, true, false, Receiver, true, true, false, SpectatorRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::PROJECTED) << "receiver " << Receiver;
+		EXPECT_EQ(Result.m_VisualId, SpectatorIds[11]) << "receiver " << Receiver;
+	}
+	// A spectator is not present in lobby or resource views.
+	for(const bool SeesSpectators : {false})
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(11, true, false, 3, SeesSpectators, false, false, SpectatorRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::DROP);
+		EXPECT_FALSE(Result.m_Overflow);
+	}
+	// The sixth spectator (15) is not among the listed five: overflow drop, and
+	// the overflow indicator id is never a source.
+	{
+		const CEmoticonRouteResult Overflow = ResolveEmoticonRoute(15, true, false, 11, true, true, false, SpectatorRoutes);
+		EXPECT_EQ(Overflow.m_Action, EEmoticonRouteAction::DROP);
+		EXPECT_TRUE(Overflow.m_Overflow);
+		EXPECT_EQ(Overflow.m_VisualId, -1);
+		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+			EXPECT_NE(SpectatorRoutes.m_aSpectatorSource[Index], 15);
+		// No seat route either.
+		const CEmoticonRouteResult ToSeated = ResolveEmoticonRoute(15, true, false, 0, true, true, false, SpectatorRoutes);
+		EXPECT_EQ(ToSeated.m_Action, EEmoticonRouteAction::DROP);
+		EXPECT_TRUE(ToSeated.m_Overflow);
+	}
+
+	// Seated viewer (viewer seat 0): own echo keeps stock, opponents route to
+	// the opponent avatar ids, spectators route to the same arc avatar ids.
+	CTestInput SeatedTest;
+	SeatedTest.SyncWithSession(Session);
+	SeatedTest.m_Input.m_ViewerClientId = 0;
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+	{
+		if(Seat == 0)
+			SeatedTest.m_Input.m_aAvatarId[0] = 0;
+		else
+			SeatedTest.m_Input.m_aAvatarId[RelativeSeat(Seat, 0, SeatCount)] = SeatedTest.m_Input.m_aVisualId[CVisualId::Avatar(Seat)];
+	}
+	// Fill the watcher row the same way as the spectator view.
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		SeatedTest.m_Input.m_aSpectators[Index] = SpectatorTest.m_Input.m_aSpectators[Index];
+	SeatedTest.m_Input.m_SpectatorCount = SpectatorTest.m_Input.m_SpectatorCount;
+	const CProjection SeatedProjection = BuildProjection(Session, 0, SeatedTest.m_Input);
+	CEmoticonRoutes SeatedRoutes;
+	CaptureEmoticonRoutes(SeatedProjection, SeatedTest.m_Input, aSeatClients, SeatCount, 200, &SeatedRoutes);
+	EXPECT_EQ(SeatedRoutes.m_SpectatorTick, 200);
+	EXPECT_EQ(SeatedRoutes.m_SeatTick, 200);
+
+	std::map<int, int> SeatedSeatIds;
+	std::map<int, int> SeatedSpectatorIds;
+	for(const CVisualTee &Tee : SeatedProjection.m_Tees)
+	{
+		if(Tee.m_Role == EVisualRole::AVATAR && Tee.m_Seat >= 0)
+			SeatedSeatIds[Tee.m_Seat] = Tee.m_Id;
+		if(Tee.m_Role == EVisualRole::SPECTATOR_AVATAR && Tee.m_CardIndex >= 0 && Tee.m_CardIndex < CVisualId::SPECTATORS_SHOWN)
+			SeatedSpectatorIds[SeatedTest.m_Input.m_aSpectators[Tee.m_CardIndex].m_ClientId] = Tee.m_Id;
+	}
+	EXPECT_EQ(SeatedSeatIds.size(), static_cast<size_t>(SeatCount));
+	EXPECT_EQ(SeatedSpectatorIds.size(), static_cast<size_t>(CVisualId::SPECTATORS_SHOWN));
+
+	// Seated player seeing own echo.
+	EXPECT_EQ(ResolveEmoticonRoute(0, false, true, 0, true, true, true, SeatedRoutes).m_Action, EEmoticonRouteAction::STOCK);
+	// Opponent seated players seen by viewer 0: routed to the projected
+	// opponent avatar id (not their real client id).
+	for(const int Sender : {1, 2})
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(Sender, false, true, 0, true, true, false, SeatedRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::PROJECTED) << "sender " << Sender;
+		EXPECT_EQ(Result.m_VisualId, SeatedSeatIds[Sender]) << "sender " << Sender;
+		EXPECT_NE(Result.m_VisualId, Sender);
+	}
+	// Seated player 0 seen by a spectator (viewer 0 keeps its own real id 0, so
+	// the spectator's snapshot projects seat 0 as a reserved id).
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(0, false, true, 11, true, true, false, SpectatorRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::PROJECTED);
+		EXPECT_EQ(Result.m_VisualId, SpectatorRoutes.m_aSeatVisualId[0]);
+		EXPECT_NE(Result.m_VisualId, 0);
+	}
+	// A spectator seen by a seated player: routed to the arc avatar id.
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(11, true, false, 0, true, true, false, SeatedRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::PROJECTED);
+		EXPECT_EQ(Result.m_VisualId, SeatedSpectatorIds[11]);
+	}
+	// A seated player has no seat avatar in the resource room.
+	{
+		const CEmoticonRoutes EmptyRoutes;
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(0, false, true, 4, false, false, false, EmptyRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::DROP);
+	}
+
+	// Lobby viewer (client 4): seat avatars are LOBBY_AVATAR objects.
+	CTestInput LobbyTest;
+	LobbyTest.m_Input.m_ViewerClientId = 4;
+	LobbyTest.m_Input.m_SeatCount = SeatCount;
+	LobbyTest.m_Input.m_LobbyVisible = true;
+	bool aOccupied[MAX_CLIENTS] = {};
+	aOccupied[4] = true;
+	BuildVisualIdMap(aOccupied, 4, LobbyTest.m_Input.m_aVisualId);
+	const CProjection LobbyProjection = BuildLobbyProjection(LobbyTest.m_Input);
+	CEmoticonRoutes LobbyRoutes;
+	CaptureEmoticonRoutes(LobbyProjection, LobbyTest.m_Input, aSeatClients, SeatCount, 300, &LobbyRoutes);
+	EXPECT_EQ(LobbyRoutes.m_SeatTick, 300);
+	EXPECT_EQ(LobbyRoutes.m_SpectatorTick, -1);
+	std::map<int, int> LobbySeatIds;
+	for(const CVisualTee &Tee : LobbyProjection.m_Tees)
+	{
+		if(Tee.m_Role == EVisualRole::LOBBY_AVATAR && Tee.m_Seat >= 0)
+			LobbySeatIds[Tee.m_Seat] = Tee.m_Id;
+	}
+	ASSERT_EQ(LobbySeatIds.size(), static_cast<size_t>(SeatCount));
+	for(const int Sender : {0, 1, 2})
+	{
+		const CEmoticonRouteResult Result = ResolveEmoticonRoute(Sender, false, true, 4, false, true, false, LobbyRoutes);
+		EXPECT_EQ(Result.m_Action, EEmoticonRouteAction::PROJECTED) << "sender " << Sender;
+		EXPECT_EQ(Result.m_VisualId, LobbySeatIds[Sender]) << "sender " << Sender;
+	}
+	// A spectator is invisible from the lobby.
+	EXPECT_EQ(ResolveEmoticonRoute(11, true, false, 4, false, true, false, LobbyRoutes).m_Action, EEmoticonRouteAction::DROP);
+
+	// Bot seats have no human client and capture no seat source.
+	{
+		int aBotSeatClients[MAX_SEATS] = {-1, -1, -1, -1};
+		CEmoticonRoutes Routes;
+		CaptureEmoticonRoutes(LobbyProjection, LobbyTest.m_Input, aBotSeatClients, SeatCount, 400, &Routes);
+		EXPECT_EQ(Routes.m_SeatTick, -1);
+		EXPECT_EQ(ResolveEmoticonRoute(0, false, true, 4, false, true, false, Routes).m_Action, EEmoticonRouteAction::DROP);
+	}
+
+	// A peer of a walkable room: stock when the receiver snaps the real player,
+	// drop when it does not.
+	EXPECT_EQ(ResolveEmoticonRoute(20, false, false, 21, false, false, true, SpectatorRoutes).m_Action, EEmoticonRouteAction::STOCK);
+	EXPECT_EQ(ResolveEmoticonRoute(20, false, false, 21, false, false, false, SpectatorRoutes).m_Action, EEmoticonRouteAction::DROP);
+
+	// Invalid ids fall back to stock rather than indexing arrays.
+	EXPECT_EQ(ResolveEmoticonRoute(-1, false, false, 0, true, true, false, SpectatorRoutes).m_Action, EEmoticonRouteAction::STOCK);
+	EXPECT_EQ(ResolveEmoticonRoute(0, false, true, MAX_CLIENTS, true, true, false, SpectatorRoutes).m_Action, EEmoticonRouteAction::STOCK);
 }

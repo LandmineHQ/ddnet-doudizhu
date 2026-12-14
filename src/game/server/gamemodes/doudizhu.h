@@ -34,6 +34,8 @@ enum class EClientFlow : unsigned char
 	VERIFICATION,
 	// Holding a seat of the table.
 	SEATED,
+	// Choosing the interface language in the entry language selection room.
+	LANGUAGE,
 };
 
 class CGameControllerDouDizhu : public IGameController
@@ -92,8 +94,8 @@ public:
 	// spectator view lose them as well. Returns true when the packet changed.
 	bool FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput) override;
 
-	// A player who watches the table reads `/lang` to change the language of the
-	// mod's own texts. The line is consumed here and never becomes chat.
+	// A player who watches the table reads `/points` to check beans and rank.
+	// The line is consumed here and never becomes chat.
 	bool HandleChatCommand(int ClientId, const char *pText) override;
 	// The default vote menu offers a language entry and an unstuck entry. Both are
 	// personal actions: they are applied to the caller here and never open a
@@ -136,11 +138,19 @@ private:
 	// Where the client stood before it started spectating. Restored on leave.
 	doudizhu::ERegion m_aSpectateReturn[MAX_CLIENTS] = {};
 	// Language of the mod's own texts per connection. The initial value is
-	// inferred from the reported country; a `/lang` choice overrides it and is
-	// kept across a map reset. Cleared on disconnect, so a reused client id
-	// does not inherit the previous player's choice.
+	// inferred from the reported country; the entry language selection room (or
+	// the F3 vote menu) sets the manual choice, which is kept across a map reset.
+	// Cleared on disconnect, so a reused client id does not inherit the previous
+	// player's choice.
 	doudizhu::ELanguage m_aLanguage[MAX_CLIENTS] = {};
 	bool m_aLanguageOverride[MAX_CLIENTS] = {};
+	// True once the client has chosen a language in the entry room (by clicking
+	// a countryball or using the vote menu while still there). The flow stays in
+	// LANGUAGE until this is set.
+	bool m_aLanguageChosen[MAX_CLIENTS] = {};
+	// Next server tick the language broadcast prompt is due for a client still
+	// in the language selection room.
+	int m_aNextLanguageBroadcastTick[MAX_CLIENTS] = {};
 
 	// Language of one connection: the manual choice when there is one,
 	// otherwise what the country it reported implies right now.
@@ -150,8 +160,14 @@ private:
 	void SayLang(int ClientId, const char *pEnglish, const char *pChinese);
 	// Switches one connection to a language and marks the choice as manual. The
 	// confirmation is a system whisper, so a switch from the vote menu and one
-	// from `/lang` look the same to the player.
+	// from the language selection room look the same to the player.
 	void SetLanguage(int ClientId, doudizhu::ELanguage Language);
+	// Sends the language selection broadcast prompt to one client still in the
+	// entry language room, paced by m_aNextLanguageBroadcastTick.
+	void SendLanguageBroadcast(int ClientId);
+	// Advances a client out of the entry language room once its language is set:
+	// to the resource room when it is enabled, otherwise straight to the lobby.
+	void CompleteLanguageSelection(int ClientId);
 	// Puts one connection back into the state it had before it joined: seat
 	// released or handed to the server, rooms, gestures and per client caches
 	// cleared, then the resource room from the start. The bean cache, the write
@@ -186,6 +202,9 @@ private:
 	// Beans of each seat as the projection shows them, refreshed before every
 	// snapshot. A seat whose owner is gone keeps the value of that name.
 	int64_t m_aSeatPoints[doudizhu::MAX_SEATS] = {};
+	// Eye emote of each seat as the projection shows it, refreshed before every
+	// snapshot from the seat holder's character.
+	int m_aSeatEmotes[doudizhu::MAX_SEATS] = {EMOTE_NORMAL, EMOTE_NORMAL, EMOTE_NORMAL, EMOTE_NORMAL};
 	// Identity of the current hand, assigned when it is dealt and kept until it was
 	// submitted. `m_aSubmittedHandId` names the hand the write queue already holds,
 	// so a settlement is never enqueued twice.
@@ -242,12 +261,12 @@ private:
 	CInputHoldGate m_aInputHoldGate[MAX_CLIENTS];
 	// Network id per logical projection slot for the viewer being built.
 	int m_aVisualId[doudizhu::CVisualId::COUNT] = {};
-	// Per viewer, the projected id of each listed spectator position and the real
-	// client that position stands for. The emoticon route reads this, because a
-	// message can only name one id and a watcher may be projected under a
+	// Per viewer, the projected ids that represent people in the last snapshot
+	// sent to that viewer: the listed spectators of the table views and the seat
+	// avatars of the table or lobby view. The emoticon route reads this, because a
+	// message can only name one id and a speaker may be projected under a
 	// different id for every receiver.
-	int m_aSpectatorRouteId[MAX_CLIENTS][doudizhu::CVisualId::SPECTATORS_SHOWN] = {};
-	int m_aSpectatorRouteSource[MAX_CLIENTS][doudizhu::CVisualId::SPECTATORS_SHOWN] = {};
+	doudizhu::CEmoticonRoutes m_aEmoticonRoutes[MAX_CLIENTS] = {};
 	// True for every id that must stay free for this viewer: the viewer itself
 	// and any object still sent through the stock player path.
 	bool m_aClientOccupied[MAX_CLIENTS] = {};
@@ -382,10 +401,6 @@ private:
 	// Jump is a boolean input, so the projected tee needs an edge of its own: a
 	// held key is not a jump, and the window keeps the pose for a few ticks.
 	int m_aSpectatorJumpTick[MAX_CLIENTS] = {};
-	// Server tick the spectator projection of one receiver was last built at, so
-	// an emoticon route never uses a mapping older than the snapshot the receiver
-	// has actually seen.
-	int m_aSpectatorRouteTick[MAX_CLIENTS] = {};
 	int m_aTestInputCards[MAX_TEST_INPUT_CARDS] = {};
 	int m_TestInputCardCount = 0;
 	static constexpr int MAX_TEST_PROJECTION_HISTORY = 800;
@@ -466,14 +481,17 @@ private:
 	// Fills the shared projection input with the challenge of one verifying
 	// client. Every other view clears these fields first, so a code card can
 	// never leak into a table, lobby or spectator snapshot.
+	// Fills the shared projection input with the countryball options of the
+	// entry language selection room for one client.
+	void UpdateLanguageProjectionInput(int ClientId);
 	void UpdateVerificationProjectionInput(int ClientId);
 	void UpdateSpectatorProjectionInput(int ClientId);
-	// Collects the watchers of the table for the spectator view: the lowest client
+	// Collects the watchers of the table for the table views: the lowest client
 	// ids up to the number of listed positions, in one order for every viewer, so
-	// two watchers never see a different five people. Also records which
-	// projected id belongs to which real client, which is what the emoticon route
-	// needs.
-	void UpdateSpectatorVisuals(int ViewerClientId);
+	// two watchers never see a different five people. The visual ids those rows
+	// are snapped as are captured per viewer in Snap from the built projection
+	// (CaptureEmoticonRoutes), which is what the emoticon route reads.
+	void UpdateSpectatorVisuals();
 	void ClearSpectatorVisuals();
 	bool TryJoinTable(int ClientId);
 	bool CanJoinTable() const;
@@ -533,6 +551,10 @@ private:
 	// owner, or the total of the name that earned the last hand of that seat. A
 	// seat that never had a human owner shows 0.
 	void UpdateSeatPoints();
+	// Fills the per seat eye emote the projection shows: the seat holder's
+	// character determines it, matching what the stock client draws for real
+	// characters. Bots and empty seats read EMOTE_NORMAL.
+	void UpdateSeatEmotes();
 	// Captures the seat owners and the hand id when a hand is dealt. A hand that
 	// is already captured keeps its names: a later handoff must not move the
 	// earned delta to the client id that finished the hand.

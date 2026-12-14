@@ -238,6 +238,7 @@ const char *VisualRoleName(EVisualRole Role)
 	case EVisualRole::SEAT_LABEL: return "seat-label";
 	case EVisualRole::SPECTATOR_AVATAR: return "spectator-avatar";
 	case EVisualRole::CODE_CARD: return "code-card";
+	case EVisualRole::LANGUAGE_OPTION: return "language-option";
 	default: return "unknown";
 	}
 }
@@ -251,6 +252,7 @@ bool RoleShowsName(EVisualRole Role)
 	case EVisualRole::CHAT_HEAD:
 	case EVisualRole::SEAT_LABEL:
 	case EVisualRole::SPECTATOR_AVATAR:
+	case EVisualRole::LANGUAGE_OPTION:
 		return true;
 	case EVisualRole::HINT:
 		// The hint is the one non person object with a readable name: it is the
@@ -555,6 +557,15 @@ void CLayout::OpponentBackOffset(int RelativeSeat, int Index, int Count, float *
 	*pY = SeatY + OPPONENT_FIRST_ROW_Y + static_cast<float>(Row) * OPPONENT_ROW_STEP_Y;
 }
 
+void CLayout::LanguageOptionOffset(int Index, float *pX, float *pY)
+{
+	// Left option (0, Chinese) sits on the left of the local tee, right option
+	// (1, English) on the right. Both are on the centre height so the choice
+	// reads as a symmetric left/right pick.
+	*pX = Index == 0 ? -LANGUAGE_OPTION_X : LANGUAGE_OPTION_X;
+	*pY = LANGUAGE_OPTION_Y;
+}
+
 void CLayout::ResourceSkinOffset(int Index, int Count, float *pX, float *pY)
 {
 	// A fixed grid, filled left to right and top to bottom. The entries are only
@@ -812,6 +823,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 		if(Tee.m_aSkin[0] == '\0')
 			SetSkin(Tee, "default");
 		Tee.m_Score = Input.m_pSeatPoints != nullptr ? ClampPointsForDisplay(Input.m_pSeatPoints[Seat]) : Session.Seat(Seat).m_Score;
+		Tee.m_Emote = (Input.m_pSeatEmotes != nullptr && Seat >= 0 && Seat < MAX_SEATS) ? Input.m_pSeatEmotes[Seat] : EMOTE_NORMAL;
 
 		// Eyes: a continuous aim point is mapped through the seat triangle so the
 		// gaze interpolates smoothly between seats and can also look outside the
@@ -1371,7 +1383,7 @@ CProjection BuildResourceProjection(const CProjectionInput &Input)
 	Projection.m_ViewerSeat = -1;
 	Projection.m_PublicOnly = false;
 
-	const int Visible = std::clamp(Input.m_ResourceVisible, 0, RESOURCE_SKIN_COUNT);
+	const int Visible = std::clamp(Input.m_ResourceVisible, 0, RESOURCE_LANGUAGE_SKIN_COUNT);
 	for(int Index = 0; Index < Visible; Index++)
 	{
 		if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
@@ -1384,7 +1396,7 @@ CProjection BuildResourceProjection(const CProjectionInput &Input)
 			continue;
 
 		float FinalX = 0.0f, FinalY = 0.0f;
-		CLayout::ResourceSkinOffset(Index, RESOURCE_SKIN_COUNT, &FinalX, &FinalY);
+		CLayout::ResourceSkinOffset(Index, RESOURCE_LANGUAGE_SKIN_COUNT, &FinalX, &FinalY);
 		float X = FinalX, Y = FinalY;
 		// An entry that has not settled yet flies in from the pile; the ones
 		// already settled keep their grid cell.
@@ -1403,7 +1415,7 @@ CProjection BuildResourceProjection(const CProjectionInput &Input)
 		Tee.m_TargetX = 0.0f;
 		Tee.m_TargetY = 1.0f;
 		ClearName(Tee);
-		SetSkin(Tee, ResourceSkinName(Index));
+		SetSkin(Tee, ResourceSkinNameForLanguage(Input.m_Language, Index));
 		Tee.m_Score = Index + 1;
 		Projection.m_Tees.push_back(Tee);
 	}
@@ -1492,6 +1504,7 @@ CProjection BuildLobbyProjection(const CProjectionInput &Input)
 		if(!Identity.m_Valid)
 			Tee.m_aName[0] = '\0';
 		Tee.m_Score = Input.m_pSeatPoints != nullptr ? ClampPointsForDisplay(Input.m_pSeatPoints[Seat]) : 0;
+		Tee.m_Emote = (Input.m_pSeatEmotes != nullptr && Seat >= 0 && Seat < MAX_SEATS) ? Input.m_pSeatEmotes[Seat] : EMOTE_NORMAL;
 		Projection.m_Tees.push_back(Tee);
 	}
 
@@ -1578,6 +1591,199 @@ void AppendVerificationCard(CProjection &Projection, const CProjectionInput &Inp
 }
 
 } // namespace
+
+const char *LanguageOptionSkin(int Index)
+{
+	if(Index == 0)
+		return "china";
+	if(Index == 1)
+		return "united_states";
+	return "";
+}
+
+const char *LanguageOptionName(int Index)
+{
+	if(Index == 0)
+		return "中文";
+	if(Index == 1)
+		return "English";
+	return "";
+}
+
+ELanguage LanguageOptionValue(int Index)
+{
+	return Index == 0 ? ELanguage::ZH : ELanguage::EN;
+}
+
+CProjection BuildLanguageProjection(const CProjectionInput &Input)
+{
+	// The entry language selection room replaces the whole table for its viewer:
+	// two countryball options, left (China, 中文) and right (USA, English). It
+	// reads no session state and carries no private data.
+	CProjection Projection;
+	Projection.m_ViewerSeat = -1;
+	Projection.m_PublicOnly = false;
+	if(!Input.m_LanguageRoomVisible)
+		return Projection;
+
+	for(int Index = 0; Index < CLayout::LANGUAGE_OPTIONS; Index++)
+	{
+		if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+			break;
+		const int Slot = CVisualId::LanguageOption(Index);
+		if(Slot < 0)
+			continue;
+		const int Id = Input.m_aVisualId[Slot];
+		if(Id < 0)
+			continue;
+		CVisualTee Tee;
+		Tee.m_Id = Id;
+		Tee.m_Slot = Slot;
+		Tee.m_Role = EVisualRole::LANGUAGE_OPTION;
+		Tee.m_Seat = -1;
+		Tee.m_RelativeSeat = -1;
+		Tee.m_CardIndex = Index;
+		CLayout::LanguageOptionOffset(Index, &Tee.m_X, &Tee.m_Y);
+		Tee.m_TargetX = 0.0f;
+		Tee.m_TargetY = 1.0f;
+		SetName(Tee, LanguageOptionName(Index));
+		SetSkin(Tee, LanguageOptionSkin(Index));
+		Tee.m_Country = -1;
+		Tee.m_UseCustomColor = 0;
+		Tee.m_Score = Index + 1;
+		Projection.m_Tees.push_back(Tee);
+	}
+	return Projection;
+}
+
+int HitTestLanguageOption(const CProjectionInput &Input, float TargetX, float TargetY)
+{
+	if(!Input.m_LanguageRoomVisible)
+		return -1;
+	for(int Index = 0; Index < CLayout::LANGUAGE_OPTIONS; Index++)
+	{
+		float OffsetX = 0.0f, OffsetY = 0.0f;
+		CLayout::LanguageOptionOffset(Index, &OffsetX, &OffsetY);
+		if(length(vec2(TargetX - OffsetX, TargetY - OffsetY)) <= CLayout::BUTTON_HIT_RADIUS)
+			return Index;
+	}
+	return -1;
+}
+
+void CEmoticonRoutes::Clear()
+{
+	m_SpectatorTick = -1;
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		m_aSpectatorSource[Index] = -1;
+		m_aSpectatorVisualId[Index] = -1;
+	}
+	m_SeatTick = -1;
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		m_aSeatSource[Seat] = -1;
+		m_aSeatVisualId[Seat] = -1;
+	}
+}
+
+void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput &Input, const int *pSeatClients, int SeatCount,
+	int ServerTick, CEmoticonRoutes *pOut)
+{
+	if(pOut == nullptr)
+		return;
+	pOut->Clear();
+	for(const CVisualTee &Tee : Projection.m_Tees)
+	{
+		if(Tee.m_Role == EVisualRole::SPECTATOR_AVATAR)
+		{
+			if(Tee.m_CardIndex < 0 || Tee.m_CardIndex >= CVisualId::SPECTATORS_SHOWN || Tee.m_Id < 0)
+				continue;
+			const int Source = Input.m_aSpectators[Tee.m_CardIndex].m_ClientId;
+			if(Source < 0 || Source >= MAX_CLIENTS)
+				continue;
+			pOut->m_aSpectatorSource[Tee.m_CardIndex] = Source;
+			pOut->m_aSpectatorVisualId[Tee.m_CardIndex] = Tee.m_Id;
+			pOut->m_SpectatorTick = ServerTick;
+		}
+		else if(Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR)
+		{
+			if(pSeatClients == nullptr || Tee.m_Seat < 0 || Tee.m_Seat >= SeatCount || Tee.m_Seat >= MAX_SEATS || Tee.m_Id < 0)
+				continue;
+			const int Source = pSeatClients[Tee.m_Seat];
+			if(Source < 0 || Source >= MAX_CLIENTS)
+				continue;
+			pOut->m_aSeatSource[Tee.m_Seat] = Source;
+			pOut->m_aSeatVisualId[Tee.m_Seat] = Tee.m_Id;
+			pOut->m_SeatTick = ServerTick;
+		}
+	}
+}
+
+CEmoticonRouteResult ResolveEmoticonRoute(int SenderClientId, bool SenderIsSpectator, bool SenderIsSeated, int ReceiverClientId,
+	bool ReceiverSeesSpectators, bool ReceiverSeesSeats, bool ReceiverSnapsRealSender, const CEmoticonRoutes &Routes)
+{
+	CEmoticonRouteResult Result;
+	if(SenderClientId < 0 || SenderClientId >= MAX_CLIENTS || ReceiverClientId < 0 || ReceiverClientId >= MAX_CLIENTS)
+	{
+		Result.m_Action = EEmoticonRouteAction::STOCK;
+		return Result;
+	}
+	// A spectator is checked before the receiver == sender echo: the spectator's
+	// own real tee is hidden behind an invisible transparent skin at the table
+	// centre, while the visible body for every table viewer (the spectator
+	// included) is the mirrored SPECTATOR_AVATAR on the outer arc.
+	if(SenderIsSpectator)
+	{
+		if(!ReceiverSeesSpectators || Routes.m_SpectatorTick < 0)
+		{
+			Result.m_Action = EEmoticonRouteAction::DROP;
+			return Result;
+		}
+		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			if(Routes.m_aSpectatorSource[Index] == SenderClientId && Routes.m_aSpectatorVisualId[Index] >= 0)
+			{
+				Result.m_Action = EEmoticonRouteAction::PROJECTED;
+				Result.m_VisualId = Routes.m_aSpectatorVisualId[Index];
+				return Result;
+			}
+		}
+		Result.m_Action = EEmoticonRouteAction::DROP;
+		Result.m_Overflow = true;
+		return Result;
+	}
+	if(ReceiverClientId == SenderClientId)
+	{
+		Result.m_Action = EEmoticonRouteAction::STOCK;
+		return Result;
+	}
+	if(SenderIsSeated)
+	{
+		if(!ReceiverSeesSeats || Routes.m_SeatTick < 0)
+		{
+			Result.m_Action = EEmoticonRouteAction::DROP;
+			return Result;
+		}
+		for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+		{
+			if(Routes.m_aSeatSource[Seat] == SenderClientId && Routes.m_aSeatVisualId[Seat] >= 0)
+			{
+				Result.m_Action = EEmoticonRouteAction::PROJECTED;
+				Result.m_VisualId = Routes.m_aSeatVisualId[Seat];
+				return Result;
+			}
+		}
+		Result.m_Action = EEmoticonRouteAction::DROP;
+		return Result;
+	}
+	if(ReceiverSnapsRealSender)
+	{
+		Result.m_Action = EEmoticonRouteAction::STOCK;
+		return Result;
+	}
+	Result.m_Action = EEmoticonRouteAction::DROP;
+	return Result;
+}
 
 CProjection BuildVerificationProjection(const CProjectionInput &Input)
 {

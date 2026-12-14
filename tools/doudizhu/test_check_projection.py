@@ -79,7 +79,8 @@ def resource_rows(full: bool, language: str = "en") -> list[dict[str, str]]:
     """
     ox, oy = cp.REGION_ORIGIN["resource"]
     hints = ("F1: see PM", "Follow PM", "F1: skin URL") if language == "en" else ("按F1看私聊", "按私聊操作", "F1设皮肤URL")
-    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + cp.BUTTON_Y, skin="ddz1_button_load")]
+    load_skin = "ddz1_button_load" if language == "en" else "ddz1_button_zh_load"
+    rows = [row(role="button", slot=5, id=10, cardIndex=1, x=ox, y=oy + cp.BUTTON_Y, skin=load_skin)]
     for index, text in enumerate(hints):
         rows.append(
             row(
@@ -95,7 +96,7 @@ def resource_rows(full: bool, language: str = "en") -> list[dict[str, str]]:
         )
     if not full:
         return rows
-    manifest = cp.resource_manifest()
+    manifest = cp.resource_manifest_for_language(language)
     for index, skin in enumerate(manifest):
         grid_row, col = divmod(index, cp.RESOURCE_COLUMNS)
         rows.append(
@@ -106,6 +107,27 @@ def resource_rows(full: bool, language: str = "en") -> list[dict[str, str]]:
                 cardIndex=index,
                 x=cp.REGION_ORIGIN["resource"][0] + cp.RESOURCE_FIRST_X + cp.RESOURCE_STEP_X * col,
                 y=cp.REGION_ORIGIN["resource"][1] + cp.RESOURCE_FIRST_Y + cp.RESOURCE_STEP_Y * grid_row,
+                skin=skin,
+            )
+        )
+    return rows
+
+
+def language_rows() -> list[dict[str, str]]:
+    """Entry language selection room: left China ball (中文), right USA ball (English)."""
+    ox, oy = cp.REGION_ORIGIN["language"]
+    rows: list[dict[str, str]] = []
+    for index, (name, skin) in enumerate(cp.LANGUAGE_OPTIONS):
+        offset_x = -cp.LANGUAGE_OPTION_X if index == 0 else cp.LANGUAGE_OPTION_X
+        rows.append(
+            row(
+                role=cp.ROLE_LANGUAGE_OPTION,
+                slot=66 + index,
+                id=110 + index,
+                cardIndex=index,
+                x=ox + offset_x,
+                y=oy + cp.LANGUAGE_OPTION_Y,
+                name=name,
                 skin=skin,
             )
         )
@@ -465,6 +487,65 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(manifest[80], "ddz1_button_zh_ready")
         self.assertEqual(manifest[-3:], ["ddz1_button_zh_verify", "ddz1_button_zh_confirm", "ddz1_button_zh_hint"])
 
+    def test_manifest_for_language_keeps_80_entries_of_one_language(self) -> None:
+        english = cp.resource_manifest_for_language("en")
+        chinese = cp.resource_manifest_for_language("zh")
+        self.assertEqual(len(english), 80)
+        self.assertEqual(len(chinese), 80)
+        self.assertEqual(english[:57], cp.resource_manifest()[:57])
+        self.assertEqual(chinese[:57], cp.resource_manifest()[:57])
+        self.assertTrue(all(not skin.startswith("ddz1_button_zh_") for skin in english[57:]))
+        self.assertTrue(all(skin.startswith("ddz1_button_zh_") for skin in chinese[57:]))
+        self.assertEqual(english[57], "ddz1_button_ready")
+        self.assertEqual(chinese[57], "ddz1_button_zh_ready")
+        self.assertEqual(english[-1], "ddz1_button_hint")
+        self.assertEqual(chinese[-1], "ddz1_button_zh_hint")
+
+    # ---- language room ----------------------------------------------------
+    def test_language_room_passes(self) -> None:
+        write_dump(self.dir, "projection-language-client0", language_rows())
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertEqual(checker.failures, [])
+
+    def test_language_room_wrong_position_fails(self) -> None:
+        rows = language_rows()
+        rows[0]["x"] = str(float(rows[0]["x"]) + 20.0)
+        write_dump(self.dir, "projection-language-client0", rows)
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertTrue(any("language option 0 at" in message for message in checker.failures))
+
+    def test_language_room_wrong_skin_fails(self) -> None:
+        rows = language_rows()
+        rows[0]["skin"] = "united_states"
+        write_dump(self.dir, "projection-language-client0", rows)
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertTrue(any("skin" in message for message in checker.failures))
+
+    def test_language_room_wrong_name_fails(self) -> None:
+        rows = language_rows()
+        rows[1]["name"] = "Chinese"
+        write_dump(self.dir, "projection-language-client0", rows)
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertTrue(any("name" in message for message in checker.failures))
+
+    def test_language_room_missing_option_fails(self) -> None:
+        write_dump(self.dir, "projection-language-client0", language_rows()[:1])
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertTrue(any("language options" in message for message in checker.failures))
+
+    def test_language_room_foreign_role_fails(self) -> None:
+        rows = language_rows()
+        rows.append(row(role="button", slot=1, id=99, x=0, y=0, skin="ddz1_button_load"))
+        write_dump(self.dir, "projection-language-client0", rows)
+        checker = self.checker()
+        checker.check_language(0)
+        self.assertTrue(any("foreign object" in message for message in checker.failures))
+
     # ---- resource room ----------------------------------------------------
     def test_resource_full_grid_passes(self) -> None:
         write_dump(self.dir, "projection-resource-client0", resource_rows(full=True))
@@ -584,6 +665,43 @@ class CheckerTest(unittest.TestCase):
                 self.assertLessEqual(len(entry["name"].encode("utf-8")), cp.MAX_NAME_BYTES)
                 self.assertEqual(float(entry["x"]), ox + (index - 1) * cp.RESOURCE_HINT_STEP_X, f"language {language}")
                 self.assertEqual(float(entry["y"]), oy + cp.BUTTON_Y, f"language {language}")
+
+    def test_resource_other_language_skin_fails(self) -> None:
+        # A Chinese viewer loads only its own 80-entry list; an English button in
+        # the grid means the other language's skins were loaded or projected.
+        rows = resource_rows(full=True, language="zh")
+        skins = [entry for entry in rows if entry["role"] == "resource-skin"]
+        skins[57]["skin"] = "ddz1_button_ready"
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("expected" in message or "other language" in message for message in checker.failures))
+
+    def test_resource_103_skins_fails(self) -> None:
+        # The old 103-entry grid must be rejected: each viewer only sees 80.
+        rows = resource_rows(full=True, language="en")
+        manifest = cp.resource_manifest()
+        skins = [entry for entry in rows if entry["role"] == "resource-skin"]
+        for index, skin in enumerate(manifest):
+            if index >= len(skins):
+                grid_row, col = divmod(index, cp.RESOURCE_COLUMNS)
+                rows.append(
+                    row(
+                        role="resource-skin",
+                        slot=index,
+                        id=100 + index,
+                        cardIndex=index,
+                        x=cp.REGION_ORIGIN["resource"][0] + cp.RESOURCE_FIRST_X + cp.RESOURCE_STEP_X * col,
+                        y=cp.REGION_ORIGIN["resource"][1] + cp.RESOURCE_FIRST_Y + cp.RESOURCE_STEP_Y * grid_row,
+                        skin=skin,
+                    )
+                )
+            else:
+                skins[index]["skin"] = skin
+        write_dump(self.dir, "projection-resource-client0", rows)
+        checker = self.checker()
+        checker.check_resource(0)
+        self.assertTrue(any("resource skins" in message or "other language" in message for message in checker.failures))
 
     def test_resource_hint_too_close_fails(self) -> None:
         # A tee-sized pitch is the regression the wider constant exists for: the
@@ -1419,7 +1537,7 @@ class CheckerTest(unittest.TestCase):
     def test_chinese_button_skins_pass_all_stages(self) -> None:
         # The resource room: LOAD and VERIFY in Chinese.
         for button in ("load", "verify"):
-            rows = resource_rows(full=True)
+            rows = resource_rows(full=True, language="zh")
             buttons = [entry for entry in rows if entry["role"] == "button"]
             self.assertEqual(len(buttons), 1)
             buttons[0]["skin"] = f"ddz1_button_zh_{button}"
@@ -1582,6 +1700,62 @@ class CheckerTest(unittest.TestCase):
         checker = self.checker()
         checker.check_spectator_sequence()
         self.assertTrue(any("routed to client 2 as id 61" in note for note in checker.notes))
+
+    def test_emoticon_routed_to_a_seated_receivers_spectator_row_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        # A seated receiver (client 0) sees the same spectator row as watcher
+        # clients: a bubble routed to watcher 1's projected id (61) lands on the
+        # SPECTATOR_AVATAR row of projection-viewer0-client0.csv.
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write("doudizhu-test: emoticon routed; sender=1 receiver=0 visual_id=61 tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("routed to client 0 as id 61" in note for note in checker.notes))
+
+    def test_emoticon_routed_to_a_seat_avatar_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        rows = cp.load_dump(self.dir, "projection-viewer0-client0")
+        for entry in rows:
+            entry["tick"] = "1500"
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        # Opponent seat 1's avatar in projection-viewer0-client0.csv has id 31.
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write("doudizhu-test: emoticon routed; sender=1 receiver=0 visual_id=31 tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any("routed to client 0 as id 31" in note for note in checker.notes))
+
+    def test_emoticon_routed_to_a_lobby_avatar_passes(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        lobby = lobby_rows()
+        lobby_avatar = next(entry for entry in lobby if entry["role"] == "lobby-avatar" and entry["seat"] == "1")
+        lobby_id = int(lobby_avatar["id"])
+        lobby_avatar["tick"] = "1500"
+        write_dump(self.dir, "projection-lobby-client5", lobby)
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write(f"doudizhu-test: emoticon routed; sender=1 receiver=5 visual_id={lobby_id} tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [])
+        self.assertTrue(any(f"routed to client 5 as id {lobby_id}" in note for note in checker.notes))
+
+    def test_emoticon_routed_to_a_non_person_object_fails(self) -> None:
+        self.write_log(self.handoff_log())
+        self.handoff_dumps()
+        # A card id in the seated receiver's snapshot is not a person object.
+        seat_rows = table_rows(0)
+        card = next(entry for entry in seat_rows if entry["role"] in ("card-face", "card-back", "button"))
+        card_id = int(card["id"])
+        with open(self.log, "a", encoding="utf-8") as handle:
+            handle.write(f"doudizhu-test: emoticon routed; sender=1 receiver=0 visual_id={card_id} tick=1400\n")
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(any("no snapshot of that receiver carries a watcher" in message for message in checker.failures))
 
     # ---- seated table -----------------------------------------------------
     def test_table_each_seat_passes(self) -> None:
@@ -1798,6 +1972,7 @@ class CheckerTest(unittest.TestCase):
             sys.argv = saved
 
     def test_full_synthetic_run_passes(self) -> None:
+        write_dump(self.dir, "projection-language-client0", language_rows())
         write_dump(self.dir, "projection-resource-client0", resource_rows(full=True))
         write_dump(self.dir, "projection-verification-client0", verification_rows())
         write_dump(self.dir, "projection-lobby-client0", lobby_rows())
@@ -1909,6 +2084,7 @@ class MapGeometryTest(unittest.TestCase):
             "lobby": (5632.0, 1024.0),
             "table": (9728.0, 1024.0),
             "verification": (13824.0, 1024.0),
+            "language": (17920.0, 1024.0),
         }
         self.assertEqual({region["name"]: region["origin"] for region in self.mm.REGIONS}, expected)
         self.assertEqual(cp.REGION_ORIGIN, expected)
@@ -1932,6 +2108,7 @@ class MapGeometryTest(unittest.TestCase):
             "lobby": (138, 1, 213, 98),
             "table": (266, 1, 341, 98),
             "verification": (394, 1, 469, 98),
+            "language": (522, 1, 597, 98),
         }
         for region in mm.REGIONS:
             rect = mm.room_tiles(region["half_width"], region["origin"][0])
@@ -1950,7 +2127,7 @@ class MapGeometryTest(unittest.TestCase):
 
         for region in mm.REGIONS:
             origin_x, origin_y = region["origin"]
-            if region["name"] in ("table", "verification"):
+            if region["name"] in ("table", "verification", "language"):
                 self.assertEqual(tile_at(origin_x, origin_y), mm.TILE_SOLID, f"{region['name']} anchor")
                 for offset_x in (-region["half_width"], 0.0, region["half_width"] - 1.0):
                     for offset_y in (mm.WALL_TOP, mm.TABLE_CY, mm.FLOOR_BOTTOM):

@@ -51,6 +51,9 @@ enum class EVisualRole : uint8_t
 	// one of the four cards of the code. Both are plain faces; the role exists so
 	// the code row can be told apart from the candidates in a dump.
 	CODE_CARD,
+	// One of the two countryball options of the entry language selection room.
+	// It carries a readable name (the language name) and its countryball skin.
+	LANGUAGE_OPTION,
 };
 
 const char *VisualRoleName(EVisualRole Role);
@@ -211,8 +214,8 @@ struct CVisualId
 	// hint, bottom card, seat label, table leave, toggle and avatar segments into
 	// the spectator row and the opponent backs. Borrowing is sound because the two
 	// projections are built for one viewer in one snapshot and never coexist.
-	static constexpr int RESOURCE_ENTRIES = RESOURCE_SKIN_COUNT;
-	static_assert(RESOURCE_ENTRIES == RESOURCE_SKIN_COUNT, "one borrowed slot per resource skin");
+	static constexpr int RESOURCE_ENTRIES = RESOURCE_LANGUAGE_SKIN_COUNT;
+	static_assert(RESOURCE_ENTRIES == RESOURCE_LANGUAGE_SKIN_COUNT, "one borrowed slot per language resource skin");
 	static_assert(RESOURCE_ENTRIES <= COUNT - BUTTONS - CHAT_HEADS,
 		"the resource grid and the chat stand-ins must fit the borrowed range");
 	static constexpr int ResourceSlot(int Index)
@@ -261,6 +264,17 @@ struct CVisualId
 		return Index == 0 ? Button(0) : (Index == 1 ? Button(2) : Button(3));
 	}
 	static constexpr int RESOURCE_HINTS = 3;
+	// The two countryball options of the entry language selection room: left
+	// (China, 中文) and right (USA, English). They borrow Button(0) and Button(1),
+	// which no resource entry, hint or chat stand-in slot shares.
+	static constexpr int LANGUAGE_OPTIONS = 2;
+	static_assert(LANGUAGE_OPTIONS <= BUTTONS, "two language options fit the button slots");
+	static constexpr int LanguageOption(int Index)
+	{
+		if(Index < 0 || Index >= LANGUAGE_OPTIONS)
+			return -1;
+		return Button(Index);
+	}
 	// The verification room borrows slots the same way the resource room does.
 	// The eight candidates take the hand segment, the four code cards the played
 	// segment, one button the CONFIRM press, and four read only text objects the
@@ -508,6 +522,10 @@ struct CProjectionInput
 	// a player outlives the table, so the controller fills this with the long
 	// lived value. Null means the projection keeps the session score.
 	const int64_t *m_pSeatPoints = nullptr;
+	// Per authoritative seat eye emote, determined by the seat holder's
+	// character (`CCharacter::DetermineEyeEmote`) or EMOTE_NORMAL. Null keeps
+	// every avatar neutral.
+	const int *m_pSeatEmotes = nullptr;
 	// Number of hand cards of the viewer that may be projected and hit tested.
 	int m_VisibleHandCards = MAX_HAND_CARDS;
 	// Seat whose turn it is, or -1.
@@ -558,6 +576,8 @@ struct CProjectionInput
 	bool m_SeatTogglesEnabled = false;
 	bool m_aSeatToggleVisible[MAX_SEATS] = {};
 	bool m_aSeatBotChoices[MAX_SEATS] = {};
+	// True when the viewer stands in the entry language selection room.
+	bool m_LanguageRoomVisible = false;
 	// True when the viewer sits in the resource room instead of at the table.
 	bool m_ResourceRoomVisible = false;
 	// Resource reveal progress, only read when m_ResourceRoomVisible is set.
@@ -814,13 +834,13 @@ struct CLayout
 	// sit outside the ellipse of the wood, which is the "further away than the
 	// table" the arc is drawn for.
 	static constexpr float SPECTATOR_MIN_RADIUS = 360.0f;
-	// Resource room grid. 18 columns keep a 103 entry list on six rows, and the
-	// block sits above the tee, which the client keeps on the screen centre.
-	// The row step is 42 and the first row -340, so the lowest row sits at
-	// y = -130: its body spans [-162, -98], clear of the tee at [-32, 32], and
-	// the button row at BUTTON_Y is far below the grid, so nothing covers a
-	// click.
-	static constexpr int RESOURCE_COLUMNS = 18;
+	// Resource room grid. 16 columns keep the 80 language-specific entries on
+	// five rows, and the block sits above the tee, which the client keeps on the
+	// screen centre. The row step is 42 and the first row -340, so the lowest row
+	// sits at y = -172: its body spans [-204, -140], clear of the tee at
+	// [-32, 32], and the button row at BUTTON_Y is far below the grid, so
+	// nothing covers a click.
+	static constexpr int RESOURCE_COLUMNS = 16;
 	static constexpr float RESOURCE_STEP_X = 50.0f;
 	static constexpr float RESOURCE_STEP_Y = 42.0f;
 	static constexpr float RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5f;
@@ -836,6 +856,15 @@ struct CLayout
 	// earlier 140 step left the invisible tee bodies apart but still overlapped
 	// their text, which is wider than one tee.
 	static constexpr float RESOURCE_HINT_STEP_X = 260.0f;
+	// Entry language selection room. Two countryball options sit on the screen
+	// centre line, symmetric around the local tee so the viewer clicks left for
+	// Chinese or right for English. Both are inside the 360 unit aiming radius
+	// (distance 160), and the distance between them is 320, far beyond two
+	// BUTTON_HIT_RADIUS (84), so a click is never ambiguous.
+	static constexpr int LANGUAGE_OPTIONS = 2;
+	static constexpr float LANGUAGE_OPTION_X = 160.0f;
+	static constexpr float LANGUAGE_OPTION_Y = 0.0f;
+	static void LanguageOptionOffset(int Index, float *pX, float *pY);
 	static void ResourceSkinOffset(int Index, int Count, float *pX, float *pY);
 };
 
@@ -853,9 +882,78 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 // a seat.
 CProjection BuildResourceProjection(const CProjectionInput &Input);
 
+// Entry language selection room option helpers: left (0) is the China ball
+// labelled 中文 (ELanguage::ZH), right (1) is the USA ball labelled English
+// (ELanguage::EN). Out of range indices return "" / ELanguage::EN.
+const char *LanguageOptionSkin(int Index);
+const char *LanguageOptionName(int Index);
+ELanguage LanguageOptionValue(int Index);
+
+// Builds the entry language selection room: two countryball options, left for
+// Chinese and right for English. It reads no session state at all.
+CProjection BuildLanguageProjection(const CProjectionInput &Input);
+
+// Language selection hit test: returns 0 for the left (Chinese) option, 1 for
+// the right (English) option, or -1 when the target hits neither.
+int HitTestLanguageOption(const CProjectionInput &Input, float TargetX, float TargetY);
+
 // Builds the lobby thumbnail: the three seats of the table as small avatars
 // with their real identity and the lobby buttons. No card of any hand is read.
 CProjection BuildLobbyProjection(const CProjectionInput &Input);
+
+// Emoticon bubble routing captured from the last snapshot sent to one viewer.
+// The client draws a bubble attached to the snapshot object that carries the
+// target id, so when a speaker is projected under a reserved visual id (seat
+// avatar, lobby avatar or spectator avatar) the bubble has to be addressed to
+// that id rather than to the speaker's real client id (which the client either
+// does not render or renders as an invisible local tee).
+struct CEmoticonRoutes
+{
+	int m_SpectatorTick = -1;
+	int m_aSpectatorSource[CVisualId::SPECTATORS_SHOWN] = {-1, -1, -1, -1, -1};
+	int m_aSpectatorVisualId[CVisualId::SPECTATORS_SHOWN] = {-1, -1, -1, -1, -1};
+	int m_SeatTick = -1;
+	int m_aSeatSource[MAX_SEATS] = {-1, -1, -1, -1};
+	int m_aSeatVisualId[MAX_SEATS] = {-1, -1, -1, -1};
+	void Clear();
+};
+
+enum class EEmoticonRouteAction : uint8_t
+{
+	// The receiver keeps the stock path: SendEmoticon(real client id).
+	STOCK = 0,
+	// Address the bubble to this visual id in the receiver's snapshot.
+	PROJECTED,
+	// Drop the bubble for this receiver: the speaker has no visible object and
+	// the real id would land on an unrelated projected object.
+	DROP,
+};
+
+struct CEmoticonRouteResult
+{
+	EEmoticonRouteAction m_Action = EEmoticonRouteAction::DROP;
+	int m_VisualId = -1;
+	bool m_Overflow = false;
+};
+
+// Records the visual ids that represent people in one viewer's projection:
+// the listed watcher rows of the spectator view and the seat avatars of the
+// table or lobby view. Called once per snapshot with the projection that was
+// actually built for this viewer. pSeatClients is indexed by authoritative
+// seat and holds the real client id of a human seat, or -1 for a bot seat.
+void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput &Input, const int *pSeatClients, int SeatCount,
+	int ServerTick, CEmoticonRoutes *pOut);
+
+// Decides how one sender's emoticon reaches one receiver, given the sender's
+// and receiver's flows and whether the stock path would snap the sender's real
+// player object for the receiver.
+//
+// A spectator is checked before the receiver == sender echo: a spectator's own
+// real tee is hidden behind an invisible transparent skin at the table centre,
+// while their visible existence for every table viewer (including themselves)
+// is the SPECTATOR_AVATAR on the outer arc.
+CEmoticonRouteResult ResolveEmoticonRoute(int SenderClientId, bool SenderIsSpectator, bool SenderIsSeated, int ReceiverClientId,
+	bool ReceiverSeesSpectators, bool ReceiverSeesSeats, bool ReceiverSnapsRealSender, const CEmoticonRoutes &Routes);
 
 // Builds the verification room: the four cards of the code, the eight
 // candidates with the selected ones lifted, the instruction lines and the

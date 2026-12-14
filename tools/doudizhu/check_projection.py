@@ -61,6 +61,7 @@ REGION_ORIGIN = {
     "lobby": (5632.0, 1024.0),
     "table": (9728.0, 1024.0),
     "verification": (13824.0, 1024.0),
+    "language": (17920.0, 1024.0),
 }
 
 # Table and room layout constants, presentation.h CLayout.
@@ -95,11 +96,21 @@ SEAT_OFFSET = {
     1: (OTHER_RIGHT_X, OTHER_Y),
     2: (OTHER_LEFT_X, OTHER_Y),
 }
-RESOURCE_COLUMNS = 18
+RESOURCE_COLUMNS = 16
 RESOURCE_STEP_X = 50.0
 RESOURCE_STEP_Y = 42.0
 RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5
 RESOURCE_FIRST_Y = -340.0
+# How many language-neutral skins head the resource manifest (54 cards + back +
+# transparent + empty button). The remaining 23 entries of one language's 80
+# entry room list are its labelled buttons.
+RESOURCE_COMMON_SKINS = 57
+RESOURCE_LANGUAGE_SKINS = 80
+# Entry language selection room, presentation.h CLayout and CVisualId.
+LANGUAGE_OPTION_X = 160.0
+LANGUAGE_OPTION_Y = 0.0
+LANGUAGE_OPTIONS = (("中文", "china"), ("English", "united_states"))
+ROLE_LANGUAGE_OPTION = "language-option"
 # The three hint lines are captions of the room button, presentation.h
 # CLayout::RESOURCE_HINT_Y and RESOURCE_HINT_STEP_X, and CVisualId::RESOURCE_HINTS.
 # They share the button's row, so the name plates the client draws above a body
@@ -178,7 +189,7 @@ GAZE_PAIR_TICKS = 64
 
 # Roles that represent a person, plus the hint, which is meant to be read, and the
 # seat label, whose whole purpose is the name plate: the tee body is transparent.
-NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT, ROLE_SEAT_LABEL, ROLE_SPECTATOR}
+NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT, ROLE_SEAT_LABEL, ROLE_SPECTATOR, ROLE_LANGUAGE_OPTION}
 
 
 def read_text(path: str) -> str:
@@ -219,6 +230,25 @@ def resource_manifest() -> list[str]:
 def button_skins(label: str) -> tuple[str, str]:
     """English and Chinese skin names of one labelled action button."""
     return (f"ddz1_button_{label}", f"ddz1_button_zh_{label}")
+
+
+def resource_manifest_for_language(language: str) -> list[str]:
+    """The 80-entry resource room manifest visible to one language.
+
+    The shared head is the 57 language-neutral skins (54 card faces, the card
+    back, the transparent label skin and the empty button frame); the tail is the
+    23 labelled buttons of the viewer's language. The other language's 23 buttons
+    are not loaded by that client and must not appear in its grid.
+    """
+    manifest = resource_manifest()
+    if not manifest:
+        return []
+    shared = manifest[:RESOURCE_COMMON_SKINS]
+    if language == "zh":
+        labelled = manifest[RESOURCE_LANGUAGE_SKINS:RESOURCE_LANGUAGE_SKINS + 23]
+    else:
+        labelled = manifest[RESOURCE_COMMON_SKINS:RESOURCE_LANGUAGE_SKINS]
+    return shared + labelled
 
 
 def map_table_point(
@@ -533,25 +563,30 @@ def watcher_pose_witnessed(directory: str, clients: list[int]) -> bool:
 
 
 def emoticon_route_visible(directory: str, receiver: int, visual_id: int, tick: int) -> bool:
-    """True when a snapshot of this receiver shows the watcher the bubble was aimed at.
+    """True when a snapshot of this receiver shows the person the bubble was aimed at.
 
     The bubble names a projected id, and that id only exists in a snapshot the
     receiver was sent. The dump of the tick the route logged, or the next one that
-    was written, has to carry a watcher object with that id and a readable name: an
-    id that belongs to a card or to the overflow indicator would put the bubble on
-    the wrong object.
+    was written, has to carry a person object (a listed watcher, a seat avatar or a
+    lobby avatar) with that id and a readable name: an id that belongs to a card, a
+    button or the overflow indicator would put the bubble on the wrong object.
     """
     candidates = [os.path.join(directory, f"projection-spectator-client{receiver}.csv")]
     candidates.extend(sorted(glob.glob(os.path.join(directory, f"projection-spectator-client{receiver}-t*-step*.csv"))))
+    candidates.extend(sorted(glob.glob(os.path.join(directory, f"projection-viewer*-client{receiver}.csv"))))
+    candidates.extend(sorted(glob.glob(os.path.join(directory, f"projection-viewer*-client{receiver}-t*-step*.csv"))))
+    candidates.append(os.path.join(directory, f"projection-lobby-client{receiver}.csv"))
+    candidates.extend(sorted(glob.glob(os.path.join(directory, f"projection-lobby-client{receiver}-t*-step*.csv"))))
+    person_roles = (ROLE_SPECTATOR, ROLE_AVATAR, ROLE_LOBBY_AVATAR)
     for path in candidates:
         for row in load_csv(path):
-            if row["role"] != ROLE_SPECTATOR:
+            if row["role"] not in person_roles:
+                continue
+            if row["role"] == ROLE_SPECTATOR and field_int(row, "cardIndex", -1) == SPECTATOR_OVERFLOW:
                 continue
             if field_int(row, "id", -1) != visual_id:
                 continue
             if row_tick(row) < tick:
-                continue
-            if field_int(row, "cardIndex", -1) == SPECTATOR_OVERFLOW:
                 continue
             if not row["name"]:
                 continue
@@ -729,16 +764,48 @@ class Checker:
         if not skins:
             self.note(f"{stage}: no resource skins yet, LOAD had not been pressed for this dump")
             return
-        if len(skins) > len(manifest):
-            self.fail(stage, f"{len(skins)} resource skins, the manifest has {len(manifest)}")
-        for index, row in enumerate(skins):
-            if row["skin"] != manifest[index]:
-                self.fail(stage, f"grid index {index} skin '{row['skin']}', expected '{manifest[index]}'")
+        # Decide which language this viewer is reading from the dump itself: a
+        # localized button, a grid entry in the button tail, or a hint line.
+        language = ""
+        for row in buttons:
+            if row["skin"].startswith("ddz1_button_zh_"):
+                language = "zh"
                 break
-        if len(skins) == len(manifest):
-            self.note(f"{stage}: the full {len(manifest)} entry manifest is on the wall in order")
+            if row["skin"].startswith("ddz1_button_"):
+                language = "en"
+                break
+        if not language:
+            for row in skins:
+                index = int(row["cardIndex"])
+                if index >= RESOURCE_COMMON_SKINS:
+                    language = "zh" if row["skin"].startswith("ddz1_button_zh_") else "en"
+                    break
+        if not language:
+            for row in hints:
+                if any(ord(char) > 127 for char in row["name"]):
+                    language = "zh"
+                    break
+        if not language:
+            language = "en"
+        expected_manifest = resource_manifest_for_language(language)
+        other_language = resource_manifest_for_language("zh" if language == "en" else "en")
+        if len(skins) > len(expected_manifest):
+            self.fail(stage, f"{len(skins)} resource skins, the {language} room loads {len(expected_manifest)}")
+        other_only = sorted(set(other_language[RESOURCE_COMMON_SKINS:]) - set(expected_manifest))
+        for row in skins:
+            if row["skin"] in other_only:
+                self.fail(stage, f"resource grid carries skin '{row['skin']}' of the other language")
+                break
+        for index, row in enumerate(skins):
+            if index >= len(expected_manifest):
+                break
+            if row["skin"] != expected_manifest[index]:
+                self.fail(stage, f"grid index {index} skin '{row['skin']}', expected '{expected_manifest[index]}'")
+                break
+        if len(skins) == len(expected_manifest):
+            self.note(f"{stage}: the full {len(expected_manifest)} entry {language} manifest is on the wall in order")
         else:
-            self.note(f"{stage}: {len(skins)}/{len(manifest)} entries revealed, list still animating")
+            self.note(f"{stage}: {len(skins)}/{len(expected_manifest)} entries revealed, list still animating")
 
         # Grid geometry, CLayout::ResourceSkinOffset. Any entry that has not settled
         # yet is still flying in from the deck, so it is reported, not failed.
@@ -750,6 +817,45 @@ class Checker:
             if abs(num(row, "x") - expected_x) > 1.5 or abs(num(row, "y") - expected_y) > 1.5:
                 self.note(f"{stage}: resource index {index} is off its grid cell, still flying in")
                 break
+
+    # ---- language selection room ------------------------------------------
+    def check_language(self, client: int) -> None:
+        stage = f"language c{client}"
+        rows = load_dump(self.directory, f"projection-language-client{client}")
+        if not rows:
+            self.fail(stage, "no rows")
+            return
+        ox, oy = REGION_ORIGIN["language"]
+        self.check_names(stage, rows)
+        options = sorted((row for row in rows if row["role"] == ROLE_LANGUAGE_OPTION), key=lambda r: int(r["cardIndex"]))
+        if len(options) != len(LANGUAGE_OPTIONS):
+            self.fail(stage, f"{len(options)} language options, expected {len(LANGUAGE_OPTIONS)}")
+        else:
+            for index, (name, skin) in enumerate(LANGUAGE_OPTIONS):
+                row = options[index]
+                if int(row["cardIndex"]) != index:
+                    self.fail(stage, f"language option row {index} carries cardIndex {row['cardIndex']}")
+                if row["name"] != name:
+                    self.fail(stage, f"language option {index} name '{row['name']}', expected '{name}'")
+                if row["skin"] != skin:
+                    self.fail(stage, f"language option {index} skin '{row['skin']}', expected '{skin}'")
+                if len(row["name"].encode("utf-8")) > MAX_NAME_BYTES:
+                    self.fail(stage, f"language option {index} name is longer than {MAX_NAME_BYTES} UTF-8 bytes")
+                want_x = ox + (-LANGUAGE_OPTION_X if index == 0 else LANGUAGE_OPTION_X)
+                want_y = oy + LANGUAGE_OPTION_Y
+                if abs(num(row, "x") - want_x) > 1.5 or abs(num(row, "y") - want_y) > 1.5:
+                    self.fail(stage, f"language option {index} at ({row['x']},{row['y']}), expected ({want_x:g},{want_y:g})")
+        allowed = {ROLE_LANGUAGE_OPTION}
+        for row in rows:
+            if row["role"] not in allowed:
+                self.fail(stage, f"language room carries a foreign object '{row['role']}'")
+                break
+        slots = [row["slot"] for row in rows]
+        if len(set(slots)) != len(slots):
+            self.fail(stage, "two objects of the language room share one slot")
+        ids = [row["id"] for row in rows]
+        if len(set(ids)) != len(ids):
+            self.fail(stage, "two objects of the language room share one network id")
 
     # ---- verification room ------------------------------------------------
     def check_verification(self, client: int) -> None:
@@ -1275,7 +1381,7 @@ class Checker:
                 self.fail(
                     stage,
                     f"emoticon of client {sender} was routed to id {visual_id} for client {receiver} at "
-                    f"tick {tick}, but no snapshot of that receiver carries a watcher with that id",
+                    f"tick {tick}, but no snapshot of that receiver carries a watcher or avatar with that id",
                 )
             else:
                 self.note(
@@ -1883,7 +1989,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Check M2 three region Dou Dizhu projection dumps")
     parser.add_argument("--dir", required=True, help="run directory holding projection-*.csv and server.log")
     parser.add_argument("--server-log", default=None, help="server log path, default <dir>/server.log")
-    parser.add_argument("--stage", default="auto", choices=["auto", "resource", "verification", "lobby", "table", "spectator"])
+    parser.add_argument("--stage", default="auto", choices=["auto", "language", "resource", "verification", "lobby", "table", "spectator"])
     args = parser.parse_args()
 
     directory = os.path.abspath(args.dir)
@@ -1900,7 +2006,7 @@ def main() -> int:
         print("resource manifest: could not be parsed from resources.cpp")
 
     checker = Checker(directory, server_log)
-    stages = ["resource", "verification", "lobby", "table", "spectator"] if args.stage == "auto" else [args.stage]
+    stages = ["language", "resource", "verification", "lobby", "table", "spectator"] if args.stage == "auto" else [args.stage]
     checked = 0
     for stage in stages:
         if stage == "table":

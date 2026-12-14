@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Generate the four region Dou Dizhu map, `data/maps/doudizhu.map`.
+"""Generate the five region Dou Dizhu map, `data/maps/doudizhu.map`.
 
 Why this exists
 ---------------
-The controller keeps four views that never share a screen: the skin resource
-room, the lobby with its thumbnail table, the playing table, and the card code
-room that gates the lobby. Each view has its own world anchor
-(src/game/server/doudizhu/regions.h):
+The controller keeps five views that never share a screen: the skin resource
+room, the lobby with its thumbnail table, the playing table, the card code
+room that gates the lobby, and the entry language selection room. Each view
+has its own world anchor (src/game/server/doudizhu/regions.h):
 
     RESOURCE_ORIGIN     = (1536, 1024)
     LOBBY_ORIGIN        = (5632, 1024)
     TABLE_ORIGIN        = (9728, 1024)
     VERIFICATION_ORIGIN = (13824, 1024)
+    LANGUAGE_ORIGIN     = (17920, 1024)
 
 The client always draws the local tee in the centre of the screen, so the room
 a client sees is decided by where its character stands. The map therefore has
-to hold four rooms, far enough apart that no projected object of one room can
+to hold five rooms, far enough apart that no projected object of one room can
 be mistaken for an object of another, and each room has to be empty around its
 anchor: every projected card, button and avatar is placed there by the server
 and would otherwise be hidden behind terrain.
@@ -23,7 +24,7 @@ and would otherwise be hidden behind terrain.
 A single map has exactly one collision grid: `CCollision::Init` takes the one
 layer that carries `TILESLAYERFLAG_GAME` and clamps every coordinate to it
 (src/game/collision.cpp:51-58, :311-322). Four separate tile grids are
-therefore not an option; all four rooms live in one 480x100 grid, and the
+therefore not an option; all five rooms live in one 608x100 grid, and the
 decoration is drawn as untextured quads in a background layer.
 
 Layout
@@ -43,8 +44,8 @@ offset and the map has to be written the same way:
     tile_x = floor(world_x / 32)
     tile_y = floor(world_y / 32)
 
-which puts the four anchors at tiles (48, 32), (176, 32), (304, 32) and
-(432, 32), and the room interiors inside tiles 10..469. Every origin is positive
+which puts the five anchors at tiles (48, 32), (176, 32), (304, 32),
+(432, 32) and (560, 32), and the room interiors inside tiles 10..597. Every origin is positive
 on purpose: a room at a negative world x would read the tile of its column
 0/32 = 0, the solid border, and its character could not move at all.
 
@@ -174,10 +175,10 @@ TILE_LAYER_BYTES = 23 * 4
 # fractional bits, converted with fx2f / f2fx (src/game/map/render_layer.cpp).
 FIXED_ONE = 1 << 10
 
-# The collision grid. 480 tiles span 15360 world units, 100 tiles span 3200. The
+# The collision grid. 608 tiles span 19456 world units, 100 tiles span 3200. The
 # grid starts at the world origin, because `CCollision` divides a world position
 # by the tile size without applying an offset: the generator cannot shift it.
-MAP_WIDTH = 480
+MAP_WIDTH = 608
 MAP_HEIGHT = 100
 TILE_SIZE = 32
 WORLD_LEFT = 0.0
@@ -192,6 +193,7 @@ REGIONS = (
 	{"name": "lobby", "origin": (5632.0, REGION_Y), "half_width": 1216.0},
 	{"name": "table", "origin": (9728.0, REGION_Y), "half_width": 1216.0},
 	{"name": "verification", "origin": (13824.0, REGION_Y), "half_width": 1216.0},
+	{"name": "language", "origin": (17920.0, REGION_Y), "half_width": 1216.0},
 )
 
 # World bounds of the tile grid, inset by the one tile solid border.
@@ -290,10 +292,10 @@ BGM_ENV_CURVES = (
 
 BGM_LAYERS = (
 	# (layer name, sound index, sound envelope, region names it covers)
-	("BGM Calm", 0, 0, ("resource", "verification")),
+	("BGM Calm", 0, 0, ("resource", "verification", "language")),
 	("BGM Lobby", 1, 0, ("lobby",)),
 	("BGM Table", 2, 0, ("table",)),
-	("Calm MIDI", 3, 1, ("resource", "verification")),
+	("Calm MIDI", 3, 1, ("resource", "verification", "language")),
 	("Lobby MIDI", 4, 1, ("lobby",)),
 	("Table MIDI", 5, 1, ("table",)),
 )
@@ -367,11 +369,16 @@ LOBBY_TABLE_Y = -150.0
 LOBBY_TABLE_RX, LOBBY_TABLE_RY = 200.0, 74.0
 LOBBY_SEATS = ((-150.0, -205.0), (150.0, -205.0), (0.0, -250.0))
 
-# Resource room: the grid is 18 columns of RESOURCE_STEP_X = 50 and six rows
+# Resource room: the grid is 16 columns of RESOURCE_STEP_X = 50 and five rows
 # of RESOURCE_STEP_Y = 42 starting at RESOURCE_FIRST_Y = -340, so it covers
-# x in [-425, 425] and y in [-372, -130] with 64 unit bodies.
+# x in [-375, 375] and y in [-372, -172] with 64 unit bodies.
 RESOURCE_PANEL = (-486.0, -396.0, 486.0, -20.0)
 RESOURCE_FLOOR_TOP = -430.0
+
+# Language selection room: a fixed solid room with two symmetric options at
+# (ox - 160, oy) and (ox + 160, oy).
+LANGUAGE_FLOOR_TOP = -340.0
+LANGUAGE_OPTION_X = 160.0
 
 # Verification room: the prompt line of CLayout::VERIFICATION_PROMPT_Y = -230, the
 # code row at -180, the two candidate rows at 116 and 190 and the CONFIRM button at
@@ -501,7 +508,7 @@ def pack_tiles(width: int, height: int) -> bytes:
 	for region in REGIONS:
 		origin_x, origin_y = region["origin"]
 		x0, y0, x1, y1 = room_tiles(region["half_width"], origin_x)
-		if region["name"] in ("table", "verification"):
+		if region["name"] in ("table", "verification", "language"):
 			# No spawn, no air: the seated viewer and the code room are pinned by
 			# geometry. The code room draws its whole interaction in the
 			# projection, so the character only has to stay where it is.
@@ -1032,6 +1039,66 @@ def verification_room_quads(ox: float, oy: float) -> list[bytes]:
 	return quads
 
 
+def language_room_quads(ox: float, oy: float) -> list[bytes]:
+	"""Entry language selection room: two symmetric countryball podiums.
+
+	Left podium (warm crimson/gold) holds the China ball at (-160, 0) and the
+	right podium (deep blue/silver) holds the USA ball at (+160, 0), matching
+	CLayout::LANGUAGE_OPTION_X / CLayout::LANGUAGE_OPTION_Y in presentation.h.
+	The room is a fixed solid composition, so the decor only provides contrast
+	behind the two tees and their name plates.
+	"""
+	quads = room_shell(
+		ox, oy, LANGUAGE_FLOOR_TOP, FLOOR_BOTTOM,
+		rgba(34, 40, 54), rgba(20, 24, 34),
+		rgba(28, 33, 46), rgba(21, 25, 36),
+		rgba(132, 158, 188, 86),
+	)
+
+	# Subtle vertical divider down the middle of the room, between the two
+	# options, so the left/right choice reads at a glance.
+	quads.append(rect(ox - 1.5, oy + WALL_TOP, ox + 1.5, oy + FLOOR_BOTTOM,
+		rgba(132, 158, 188, 34)))
+	for step in range(8):
+		y0 = oy - 280.0 + step * 110.0
+		quads.append(rect(ox - 1.0, y0, ox + 1.0, y0 + 46.0, rgba(132, 158, 188, 22)))
+
+	# Two mirrored podiums: each has a back panel, glow pool, ring and marker.
+	podium_specs = (
+		(-1.0, rgba(168, 58, 66), rgba(226, 174, 108)),
+		(1.0, rgba(52, 86, 154), rgba(184, 204, 232)),
+	)
+	for side, body, trim in podium_specs:
+		cx = ox + side * LANGUAGE_OPTION_X
+		quads.append(rect(cx - 128.0, oy - 150.0, cx + 128.0, oy + 150.0,
+			rgba(40, 47, 64, 205), rgba(30, 36, 50, 205)))
+		quads.append(rect(cx - 128.0, oy - 150.0, cx + 128.0, oy - 146.0,
+			shade(trim, 0.9)))
+		quads.append(rect(cx - 128.0, oy + 146.0, cx + 128.0, oy + 150.0,
+			shade(trim, 0.5)))
+		quads.append(rect(cx - 128.0, oy - 150.0, cx - 124.0, oy + 150.0,
+			shade(body, 1.1)))
+		quads.append(rect(cx + 124.0, oy - 150.0, cx + 128.0, oy + 150.0,
+			shade(body, 1.1)))
+		quads += ellipse(cx, oy, 116.0, 116.0, SMALL_BANDS,
+			rgba(body[0], body[1], body[2], 34), rgba(body[0], body[1], body[2], 8))
+		quads += ellipse_ring(cx, oy, 86.0, 86.0, 3.0, SMALL_BANDS,
+			rgba(trim[0], trim[1], trim[2], 95))
+		quads.append(diamond(cx, oy - 208.0, 11.0, rgba(trim[0], trim[1], trim[2], 120)))
+		quads.append(diamond(cx, oy + 208.0, 8.0, rgba(trim[0], trim[1], trim[2], 80)))
+
+	# Cool ceiling strip and two overhead lamps above the podiums.
+	quads.append(rect(ox - ROOM_HALF_WIDTH, oy + WALL_TOP, ox + ROOM_HALF_WIDTH, oy + WALL_TOP + 8.0,
+		rgba(150, 186, 214, 32)))
+	for side in (-1.0, 1.0):
+		lamp_x = ox + side * 420.0
+		quads += ellipse(lamp_x, oy - 610.0, 150.0, 88.0, SMALL_BANDS,
+			rgba(150, 186, 214, 18), rgba(150, 186, 214, 6))
+		quads += ellipse(lamp_x, oy - 610.0, 40.0, 15.0, CHIP_BANDS,
+			rgba(206, 232, 246, 116), rgba(150, 186, 214, 66))
+	return quads
+
+
 def decoration_quads() -> list[tuple[int, bytes]]:
 	"""Every decorative quad, tagged with the room it belongs to.
 
@@ -1064,6 +1131,10 @@ def decoration_quads() -> list[tuple[int, bytes]]:
 	verification_ox, verification_oy = REGIONS[3]["origin"]
 	for quad in verification_room_quads(verification_ox, verification_oy):
 		quads.append((3, quad))
+
+	language_ox, language_oy = REGIONS[4]["origin"]
+	for quad in language_room_quads(language_ox, language_oy):
+		quads.append((4, quad))
 
 	return quads
 
@@ -1957,10 +2028,10 @@ def check_map(blob: bytes) -> None:
 			raise SystemExit(f"room {region['name']} has only {per_region[index]} quads")
 
 	# Per region tile rule. This is the part that makes the rooms behave the way
-	# the controller assumes: the table and the verification room pin a character
-	# because there is no free tile in them, and the two walkable rooms have a
-	# floor at REGION_Y + FLOOR_OFFSET with air above it, so a character stands and
-	# can jump.
+	# the controller assumes: the table, the verification room and the language room
+	# pin a character because there is no free tile in them, and the two walkable
+	# rooms have a floor at REGION_Y + FLOOR_OFFSET with air above it, so a
+	# character stands and can jump.
 	for region in REGIONS:
 		name = region["name"]
 		origin_x, origin_y = region["origin"]
@@ -1977,7 +2048,7 @@ def check_map(blob: bytes) -> None:
 				if tile_index(x, y) != TILE_SOLID:
 					raise SystemExit(f"{name} top or bottom tile ({x},{y}) is {tile_index(x, y)}, expected solid")
 
-		if name in ("table", "verification"):
+		if name in ("table", "verification", "language"):
 			# Every interior tile is solid, and no tile carries a spawn.
 			for y in range(y0 + 1, y1):
 				for x in range(x0 + 1, x1):
@@ -2051,7 +2122,7 @@ def check_map(blob: bytes) -> None:
 		# floor the server can stand on has to be exactly one tile below it.
 		if origin_y + WALL_TOP != ROOM_TOP:
 			raise SystemExit(f"{name} ceiling {origin_y + WALL_TOP:g} is not the tile ceiling {ROOM_TOP:g}")
-		if name not in ("table", "verification"):
+		if name not in ("table", "verification", "language"):
 			floor_top = origin_y + FLOOR_OFFSET
 			if floor_top != (span[1] + 1) * TILE_SIZE:
 				raise SystemExit(
