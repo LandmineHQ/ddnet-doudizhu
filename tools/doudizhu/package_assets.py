@@ -1,8 +1,11 @@
 """Package the generated Dou Dizhu map and the skin files into one ZIP.
 
 The script is the single packaging step of the project: the local build, the CI
-artifacts, the release archives and the documentation site all use it, so the
-files a client downloads and the files the server ships cannot drift apart.
+artifacts and the release archives all use it, so the files a client downloads
+and the files the server ships cannot drift apart. Running it with
+`--pages-public-dir` additionally republishes the raw skins of the documentation
+site; the ZIP itself stays a build and release artifact and is never served as a
+page of that site, because the client fetches one file per skin.
 
 Inputs:
   * the programmatically generated map (`tools/doudizhu/make_map.py` writes it);
@@ -160,27 +163,29 @@ def write_zip(output: Path, map_path: Path, skin_paths: list[Path]) -> tuple[str
     return digest, tuple(members)
 
 
-def sync_pages_public(pages_public_dir: Path, skin_paths: list[Path], output: Path) -> tuple[Path, Path]:
-    """Copy the raw skins and the archive into the documentation site's public dir.
+def sync_pages_public(pages_public_dir: Path, skin_paths: list[Path]) -> Path:
+    """Copy the raw skins into the documentation site's public dir.
 
     The site serves the same PNGs the client downloads one by one, so the
     documentation deployment is also the skin host: no second web server and no
     token are needed. Both targets are rewritten from the canonical files, which
     makes the step idempotent.
 
+    The ZIP is deliberately not published here. The client never fetches it,
+    because it loads one file per skin from the two base URLs, and the archive is
+    a release asset. A copy under `downloads/` would only be another file to keep
+    in sync, so a leftover one from an older checkout is removed.
+
     The game's own card art is published twice, at `skins/` and at
     `skins/community/`. A client with `cl_download_community_skins 1` takes every
     skin, including `ddz1_*`, from the community base URL
     (`src/game/client/components/skins.cpp` selects exactly one base URL, it does
     not fall back), so the community copy is what keeps the cards readable for
-    those clients. The two copies stay byte for byte identical; the archive keeps
-    a single copy under `data/skins/`.
+    those clients. The two copies stay byte for byte identical.
     """
     skins_targets = [pages_public_dir / "skins", pages_public_dir / "skins" / "community"]
-    downloads_target = pages_public_dir / "downloads"
     for target in skins_targets:
         target.mkdir(parents=True, exist_ok=True)
-    downloads_target.mkdir(parents=True, exist_ok=True)
 
     expected = {path.name for path in skin_paths}
     for skins_target in skins_targets:
@@ -196,11 +201,11 @@ def sync_pages_public(pages_public_dir: Path, skin_paths: list[Path], output: Pa
             temporary.write_bytes(path.read_bytes())
             os.replace(temporary, target)
 
-    archive_target = downloads_target / DOWNLOAD_NAME
-    temporary = archive_target.with_name(archive_target.name + ".tmp")
-    temporary.write_bytes(output.read_bytes())
-    os.replace(temporary, archive_target)
-    return skins_targets[0], archive_target
+    # Exactly this file, not the whole directory: `downloads/` is not ours.
+    former_archive = pages_public_dir / "downloads" / DOWNLOAD_NAME
+    if former_archive.is_file():
+        former_archive.unlink()
+    return skins_targets[0]
 
 
 def package_assets(
@@ -210,7 +215,7 @@ def package_assets(
     source: Path,
     pages_public_dir: Path | None = None,
 ) -> PackageResult:
-    """Validate every input, then write the archive and the optional site copies."""
+    """Validate every input, then write the archive and the optional site skins."""
     expected = expected_skin_names(source)
     skin_paths = collect_skin_files(skins_dir, expected)
     for path in skin_paths:
@@ -219,7 +224,7 @@ def package_assets(
     if len(members) != len(expected) + 1:
         raise PackageError(f"archive has {len(members)} members, expected {len(expected) + 1}")
     if pages_public_dir is not None:
-        sync_pages_public(pages_public_dir, skin_paths, output)
+        sync_pages_public(pages_public_dir, skin_paths)
     return PackageResult(
         output=output,
         sha256=digest,
@@ -242,7 +247,7 @@ def main() -> int:
     parser.add_argument(
         "--pages-public-dir",
         default=None,
-        help="optional VitePress public dir; writes skins/ and downloads/ into it",
+        help="optional VitePress public dir; writes skins/ into it, never the archive",
     )
     args = parser.parse_args()
 
@@ -263,7 +268,7 @@ def main() -> int:
         f"1 map of {result.map_bytes} bytes + {result.skin_count} skins, sha256 {result.sha256})"
     )
     if args.pages_public_dir:
-        print(f"published skins and {DOWNLOAD_NAME} under {args.pages_public_dir}")
+        print(f"published skins under {args.pages_public_dir}; the archive stays a release asset")
     return 0
 
 

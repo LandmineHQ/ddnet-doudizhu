@@ -24,6 +24,7 @@ data/maps/doudizhu.map                       由脚本生成，仓库里的是�
 docs/doudizhu/                               文档站正文
 docs/public/skins/                           客户端实际下载的静态副本
 docs/art/                                    SVG 源与 PNG 渲染产物
+svg/                                        图示生成器、其单测与字体子集
 ```
 
 ## 二、构建
@@ -35,7 +36,8 @@ cmake --build build --target game-server testrunner doudizhu_assets
 
 - 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
 - `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
-- `doudizhu_assets` 把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并同步到 `docs/public/`。
+- `doudizhu_assets` 把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
+- CI 里 `docs` 作业不依赖 `build`，与它同时起跑：站点只需仓库里的静态皮肤与 Node，`deploy-pages` 等 `docs` 完成即可部署，`image` 仍等 `build`。
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
 - MinGW 交叉编译 Rust 时必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
@@ -53,12 +55,13 @@ Python（六个模块，逐个传参）：
 ```sh
 python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_check_server_package \
   tools.doudizhu.test_container_entrypoint tools.doudizhu.test_package_assets \
-  tools.doudizhu.test_render_docs_art tools.doudizhu.test_sync_official_skins
+  tools.doudizhu.test_sync_official_skins svg.test_render_docs_art
 ```
 
 - 不要用 `python -m unittest discover -s tools/doudizhu`：该目录不是可导入的包，discover 会失败。
 - `test_container_entrypoint` 需要 POSIX `sh`；不可写目录等用例在 Windows 上跳过，在 Linux 上实跑。
-- `test_render_docs_art` 会启动无头浏览器重渲染，没有浏览器时跳过并说明原因。
+- `svg.test_render_docs_art` 中无浏览器用例总会跑（含标准库的 `--check-committed`）；两个 `--check-svg` 用例与三个启动无头浏览器重渲染的用例需要 fontTools 与浏览器，缺了会跳过并说明原因。
+- 插图的自动重建链：`svg/**` 变更 → `render-docs-art.yml`（`--check-svg` 门控，必要时安装固定 Chromium 并渲染）→ 提交产物 → 派发 `ci.yml`（`deploy=true`）→ 构建并部署站点。用 `GITHUB_TOKEN` 推送不会触发新的 `push` 运行，所以派发是必需的一步；发布工作流也接受该 commit 的 `workflow_dispatch` run，否则插图提交无法作为发版基点。
 
 离线校验：
 
@@ -77,10 +80,10 @@ python tools/doudizhu/check_site_output.py --dist docs/.vitepress/dist \
   --source src/game/server/doudizhu/resources.cpp --images-dir docs/public/images \
   --mirror-dir docs/public/mirrors/ddnet-skins
 python tools/doudizhu/check_site_links.py --dist docs/.vitepress/dist --base /
-python tools/doudizhu/render_docs_art.py --check
+python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器与 fontTools
 ```
 
-`DOCS_BASE` 在部署时是 `/<仓库名>/`，项目站点不挂在域名根下；它与 `check_site_links.py --base` 必须取同一个前缀，本地用 `/` 时两者一起改成 `/`。`render_docs_art.py` 的 `--browser` 可省略，脚本会按已知路径与 `PATH` 上的常见名称自行查找 Chromium 系浏览器；找不到时会报错并提示显式传入路径。
+`DOCS_BASE` 在部署时是 `/<仓库名>/`，项目站点不挂在域名根下；它与 `check_site_links.py --base` 必须取同一个前缀，本地用 `/` 时两者一起改成 `/`。插图的完整重渲染（`--check --browser`）不由文档构建承担：`svg/` 的改动会触发 `render-docs-art.yml`，它用固定版本 Chromium 重写 `docs/art/*.svg` 与 `docs/public/images/*.png` 并提交，之后的普通 CI 再部署站点。`--browser` 可省略，脚本会按已知路径与 `PATH` 上的常见名称自行查找 Chromium 系浏览器。
 
 ## 四、代码与文案约束
 

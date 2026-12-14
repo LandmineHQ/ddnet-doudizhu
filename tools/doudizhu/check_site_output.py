@@ -9,6 +9,10 @@ Expected skins come from the server manifest, so the check cannot go stale when
 a skin is added. The number of screenshots is not fixed either: whatever the
 documentation ships must arrive at the site.
 
+The skin and map ZIP is a release asset. The client fetches one file per skin, so
+the archive has no business on the site; a leftover copy from an older build
+fails here instead of being published again.
+
 Usage:
     python tools/doudizhu/check_site_output.py --dist docs/.vitepress/dist
 """
@@ -16,7 +20,6 @@ Usage:
 import argparse
 import pathlib
 import sys
-import zipfile
 
 try:
     from . import check_skins
@@ -56,13 +59,11 @@ def check(dist: pathlib.Path, source: pathlib.Path, images_dir: pathlib.Path, mi
             raise CheckError(f"{directory} does not match the manifest (missing: {missing[:5]}, extra: {extra[:5]})")
 
     archive_path = dist / "downloads" / "doudizhu-assets.zip"
-    if not archive_path.is_file():
-        raise CheckError(f"{archive_path} is missing; the skin archive was not published")
-    with zipfile.ZipFile(archive_path) as archive:
-        broken = archive.testzip()
-        if broken is not None:
-            raise CheckError(f"corrupt member in {archive_path}: {broken}")
-        members = archive.namelist()
+    if archive_path.is_file():
+        raise CheckError(
+            f"{archive_path} is published; the skin and map archive is a release asset, "
+            "the site only serves the skins one by one"
+        )
 
     shipped_images = {path.name for path in images_dir.glob("*") if path.is_file()} if images_dir.is_dir() else set()
     deployed_images = {path.name for path in (dist / "images").glob("*") if path.is_file()} if (dist / "images").is_dir() else set()
@@ -73,7 +74,7 @@ def check(dist: pathlib.Path, source: pathlib.Path, images_dir: pathlib.Path, mi
 
     print(
         f"site: {dist} (index.html present, {len(expected)} skins matching the manifest in both skin roots, "
-        f"{len(deployed_images)} screenshots, archive with {len(members)} members)"
+        f"{len(deployed_images)} screenshots)"
     )
     if mirror_dir is not None:
         try:

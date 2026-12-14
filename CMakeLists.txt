@@ -3329,8 +3329,10 @@ if(SERVER)
     VERBATIM
   )
   # The skins are the canonical PNGs in `data/skins`. The package step validates
-  # them against the server manifest and copies the same files to the
-  # documentation site, so the archive, the site and the table cannot drift.
+  # them against the server manifest and republishes the same files one by one
+  # under `docs/public/skins`, so the site and the table cannot drift. The map
+  # and the archive stay in the build tree: the archive is a release asset, the
+  # site never serves it.
   add_custom_target(doudizhu_assets
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/doudizhu/package_assets.py
       --map ${DOUDIZHU_MAP}

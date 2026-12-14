@@ -1,0 +1,162 @@
+name: Render documentation illustrations
+
+# The five figures in `docs/public/images` are generated from `svg/`, not drawn
+# by hand. Rendering needs a browser, and installing Playwright plus Chromium on
+# every documentation build dominated that job for a picture that rarely
+# changes. The browser therefore lives here, behind a path filter: this workflow
+# runs only when `svg/` changes, or when it is dispatched by hand.
+#
+# It writes `docs/art/*.svg` and `docs/public/images/*.png` and commits them to
+# the default branch. The commit it produces is an ordinary commit, so the site
+# deploys through `ci.yml` exactly like any other change. Two details make that
+# work: a push made with `GITHUB_TOKEN` does not trigger other workflows, so this
+# job dispatches `ci.yml` on the default branch with `deploy=true`, and `ci.yml`
+# accepts that input as a reason to deploy the site.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "svg/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two renders would race on the same files and one push would fail after both
+  # installed a browser. Queued, not cancelled: the newest source must win.
+  group: render-docs-art-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Render the figures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # `contents: write` commits the figures; `actions: write` dispatches the
+      # build that publishes them.
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v6
+        with:
+          # A push to `main` already starts there. The ref is explicit so a
+          # manual dispatch from another branch still updates the branch Pages
+          # deploys from.
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install fontTools
+        run: python -m pip install --disable-pip-version-check fonttools==4.69.1
+
+      # A change to the package's own README or licence is a change under `svg/`,
+      # but it cannot alter a figure. Rebuilding the SVG from the sources before
+      # installing anything compares them without a browser, so only a real
+      # generator change pays for Chromium. A manual dispatch skips this gate: it
+      # is the documented way to rebuild the PNGs after they were damaged by hand.
+      - name: Check whether the sources changed the figures
+        id: sources
+        shell: bash
+        run: |
+          set +e
+          python svg/render_docs_art.py --check-svg
+          status=$?
+          if [ ${status} -eq 0 ]; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+          exit 0
+
+      # Rendering with the browser already on the runner would tie the committed
+      # PNGs to whatever version ubuntu-latest happens to carry that week, and a
+      # runner image update would then show up as a pixel diff in an unrelated
+      # commit. Playwright pins the build instead. 1.55.0 refused to install a
+      # browser on ubuntu-26.04 ("Playwright does not support chromium on
+      # ubuntu26.04-x64"), while 1.66.0 lists that release in its platform table.
+      - name: Install the pinned Chromium
+        if: steps.sources.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PW_DIR="${RUNNER_TEMP}/svg-browser"
+          mkdir -p "${PW_DIR}"
+          printf '{"name":"svg-browser","private":true}' > "${PW_DIR}/package.json"
+          npm install --prefix "${PW_DIR}" --no-audit --no-fund playwright@1.66.0
+          node "${PW_DIR}/node_modules/playwright/cli.js" install --with-deps chromium
+          # Ask Playwright where it put the browser instead of guessing the
+          # cache layout, which changes with every version.
+          BROWSER=$(node -e "const {chromium}=require('${PW_DIR}/node_modules/playwright');console.log(chromium.executablePath())")
+          if [ -z "${BROWSER}" ] || [ ! -f "${BROWSER}" ]; then
+            echo "::error::Chromium was not installed at '${BROWSER}'"
+            exit 1
+          fi
+          echo "SVG_BROWSER=${BROWSER}" >> "${GITHUB_ENV}"
+
+      - name: Render the SVG sources and PNG exports
+        if: steps.sources.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: python svg/render_docs_art.py --browser "${SVG_BROWSER}"
+
+      # The render just wrote the files, so this compares each fresh PNG with the
+      # copy on disk: it catches a layout change the pixel tolerance would hide
+      # and proves the exports are reproducible before anything is committed.
+      - name: Verify the fresh render
+        if: steps.sources.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: python svg/render_docs_art.py --check --browser "${SVG_BROWSER}"
+
+      - name: Stage the figures
+        id: stage
+        if: steps.sources.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- docs/art docs/public/images
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "the figures already match the sources"
+            exit 0
+          fi
+          # The generator writes exactly these two trees. Refuse anything else,
+          # including a file the renderer itself might start emitting later.
+          ALLOWED='^(docs/art/|docs/public/images/)'
+          UNEXPECTED=$(git diff --cached --name-only | grep -Ev "${ALLOWED}" || true)
+          if [ -n "${UNEXPECTED}" ]; then
+            echo "::error::refusing to commit files outside the figures:"
+            printf '%s\n' "${UNEXPECTED}"
+            exit 1
+          fi
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+          git diff --cached --stat | tail -n 1
+
+      - name: Commit and push the figures
+        if: steps.stage.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore: render documentation illustrations'
+          # No force: if the branch moved while the browser was installing, fail
+          # and let the next change to `svg/` redo the render against the new head.
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+
+      # A push made with `GITHUB_TOKEN` is deliberately not allowed to start
+      # another workflow run, so `ci.yml` would not see the commit above. Dispatching
+      # it with `deploy=true` is the supported way to continue the chain: that input
+      # is the only way a manual run may replace the live site.
+      - name: Start the build and deployment
+        if: steps.stage.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run ci.yml --ref "${{ github.event.repository.default_branch }}" -f deploy=true
+          echo "dispatched ci.yml on ${{ github.event.repository.default_branch }} to deploy the site"

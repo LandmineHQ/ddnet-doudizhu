@@ -43,4 +43,4 @@ features:
 - [AI 档位与回退路径](/doudizhu/ai)：两档 AI 共用的入口，以及搜索失败时退回基础档的路径。
 - [容器数据卷与持久化](/doudizhu/quick-start)：镜像内模板、命名卷，以及入口补文件的四条规则。
 
-这些图由 `tools/doudizhu/render_docs_art.py` 生成，SVG 源码在 `docs/art/`。它们示意服务端写入快照的对象，不是客户端截图。
+这些图由 `svg/render_docs_art.py` 生成，SVG 源码在 `docs/art/`。它们示意服务端写入快照的对象，不是客户端截图。

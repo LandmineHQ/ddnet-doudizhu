@@ -118,10 +118,16 @@ describe("isCiRunForCommit", () => {
     assert.equal(isCiRunForCommit(makeRun(), expected), true);
   });
 
+  it("accepts the ci dispatch of the same main commit", () => {
+    // A commit pushed by another workflow's token has only this run.
+    assert.equal(isCiRunForCommit(makeRun({ event: "workflow_dispatch" }), expected), true);
+  });
+
   it("rejects another commit, branch, event, path or workflow", () => {
     assert.equal(isCiRunForCommit(makeRun({ head_sha: OTHER_SHA }), expected), false);
     assert.equal(isCiRunForCommit(makeRun({ head_branch: "release" }), expected), false);
-    assert.equal(isCiRunForCommit(makeRun({ event: "workflow_dispatch" }), expected), false);
+    assert.equal(isCiRunForCommit(makeRun({ event: "pull_request" }), expected), false);
+    assert.equal(isCiRunForCommit(makeRun({ event: "repository_dispatch" }), expected), false);
     assert.equal(isCiRunForCommit(makeRun({ path: ".github/workflows/other.yml" }), expected), false);
     assert.equal(isCiRunForCommit(makeRun({ workflow_id: 7 }), expected), false);
   });
@@ -146,8 +152,8 @@ describe("selectSuccessfulRun", () => {
     assert.throws(() => selectSuccessfulRun([failed], expected), /has no successful ci run/);
   });
 
-  it("fails when the commit has no ci push run at all", () => {
-    assert.throws(() => selectSuccessfulRun([], expected), /no ci push run on 'main'/);
+  it("fails when the commit has no ci run at all", () => {
+    assert.throws(() => selectSuccessfulRun([], expected), /no ci run on 'main'/);
   });
 });
 
@@ -211,11 +217,24 @@ describe("resolveReleaseRun", () => {
 
   it("refuses a manual ci_run_id from another commit", async () => {
     api.runs.set(2002, makeRun({ id: 2002, head_sha: OTHER_SHA }));
-    await assert.rejects(resolve({ ciRunId: "2002" }), /is not the ci main push/);
+    await assert.rejects(resolve({ ciRunId: "2002" }), /is not a ci run of 'main'/);
   });
 
   it("refuses a manual ci_run_id that does not exist", async () => {
     await assert.rejects(resolve({ ciRunId: "9999" }), /does not exist/);
+  });
+
+  it("resolves a dispatch-only commit, as pushed by the render workflow", async () => {
+    api.runs.set(4004, makeRun({ id: 4004, event: "workflow_dispatch" }));
+    const result = await resolve();
+    assert.equal(result.runId, 4004);
+    assert.equal(result.headSha, TAG_SHA);
+    // The listing must not filter by event any more, or the dispatch is invisible.
+    assert.equal(
+      api.requests.some((request) => request.includes("event=")),
+      false,
+      api.requests.join("\n"),
+    );
   });
 
   it("accepts a manual ci_run_id for the same commit after re-checking it", async () => {

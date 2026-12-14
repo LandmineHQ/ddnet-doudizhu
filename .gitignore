@@ -173,6 +173,5 @@ tags
 *.zip
 # tidy-alphabetical-end
 
-# The skin archive is the one tracked .zip. This must sit after the `*.zip`
-# rule above, because later patterns win in .gitignore.
-!docs/public/downloads/*.zip
+# The archive built by `doudizhu_assets` is a build product and a release asset,
+# never a tracked file, so the `*.zip` rule above holds for the whole tree.

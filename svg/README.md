@@ -1,6 +1,16 @@
 # 图示字体
 
-`NotoSansSC-Subset.otf` 是 `tools/doudizhu/render_docs_art.py` 把标注转成 SVG 路径所用的字体子集。
+# 图示字体与渲染器
+
+这个目录既是五张文档插图的生成代码，也是它们渲染所需的字体子集。目录变更会触发 `.github/workflows/render-docs-art.yml`：它先用 `--check-svg` 判断生成器输出是否真的改变，变了才在固定的 Chromium 下重渲染、把 `docs/art/*.svg` 与 `docs/public/images/*.png` 写回并提交，随后派发 `ci.yml`（`deploy=true`）让站点用新产物构建并部署。普通文档构建不安装浏览器，只跑 `--check-committed`。
+
+| 文件 | 作用 |
+| --- | --- |
+| `render_docs_art.py` | 生成五张 SVG；`--check` 重渲染比对，`--check-svg` 只比 SVG，`--check-committed` 只用标准库校验已提交产物 |
+| `test_render_docs_art.py` | 单元测试：结构与引用、PNG 解码、`--check-committed`，以及有浏览器时的重渲染 |
+| `NotoSansSC-Subset.otf` | 标注转路径所用的字体子集 |
+
+`NotoSansSC-Subset.otf` 是 `svg/render_docs_art.py` 把标注转成 SVG 路径所用的字体子集。
 
 ## 来源
 
@@ -21,8 +31,8 @@ import pathlib
 from fontTools import subset
 
 src = pathlib.Path("NotoSansCJKsc-Regular.otf")
-out = pathlib.Path("tools/doudizhu/diagram_font/NotoSansSC-Subset.otf")
-script = pathlib.Path("tools/doudizhu/render_docs_art.py").read_text(encoding="utf-8")
+out = pathlib.Path("svg/NotoSansSC-Subset.otf")
+script = pathlib.Path("svg/render_docs_art.py").read_text(encoding="utf-8")
 
 chars = "".join(sorted({c for c in script if ord(c) > 127}))
 chars += "".join(chr(c) for c in range(0x20, 0x7F))

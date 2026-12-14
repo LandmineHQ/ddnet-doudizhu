@@ -140,7 +140,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"If cards show as default tees, press F1 and run:\n"
 	"cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/\n\n"
 	"皮肤与地图包下载 / Skins + map archive:\n"
-	"https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip\n\n"
+	"https://github.com/LandmineHQ/ddnet-doudizhu/releases\n\n"
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
@@ -173,7 +173,7 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"牌面皮肤由服务端自动下发。若牌面显示为默认小人，请按 F1 输入：\n"
 			"cl_skin_download_url %s\n"
 			"cl_skin_community_download_url %scommunity/\n\n"
-			"皮肤与地图包：\n"
+			"皮肤与地图包（发布页）：\n"
 			"%s\n\n"
 			"玩法与文档：\n"
 			"%s\n\n"
@@ -188,7 +188,7 @@ const char *BuildJoinText(doudizhu::ELanguage Language, bool IsMotd)
 			"Card skins are downloaded automatically. If cards show as default tees, press F1 and run:\n"
 			"cl_skin_download_url %s\n"
 			"cl_skin_community_download_url %scommunity/\n\n"
-			"Skins + map archive:\n"
+			"Skins + map archive (Releases):\n"
 			"%s\n\n"
 			"How to play and docs:\n"
 			"%s\n\n"

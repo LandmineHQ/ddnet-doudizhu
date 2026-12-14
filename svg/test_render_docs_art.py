@@ -1,4 +1,4 @@
-"""Tests for tools/doudizhu/render_docs_art.py.
+"""Tests for svg/render_docs_art.py.
 
 The SVG and PNG files that ship with the documentation are checked as they are,
 so a broken commit fails here even on a machine without a browser. Everything
@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - import style depends on the caller
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import render_docs_art as art
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 SVG_NS = "{http://www.w3.org/2000/svg}"
 
 # The pages that carry a figure, and the figure each one must reference.
@@ -208,7 +208,7 @@ class CheckModeTests(unittest.TestCase):
     def run_check(self, art_dir: pathlib.Path, image_dir: pathlib.Path) -> subprocess.CompletedProcess[str]:
         command = [
             sys.executable,
-            str(ROOT / "tools" / "doudizhu" / "render_docs_art.py"),
+            str(ROOT / "svg" / "render_docs_art.py"),
             "--check",
             "--art-dir",
             str(art_dir),
@@ -255,6 +255,112 @@ class CheckModeTests(unittest.TestCase):
                 (images / f"{name}.png").write_bytes(payload)
             result = self.run_check(art.ART_DIR, images)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class CommittedCheckTests(unittest.TestCase):
+    """`--check-committed`: the browser-free check the documentation build runs."""
+
+    def run_committed_check(
+        self,
+        art_dir: pathlib.Path,
+        image_dir: pathlib.Path,
+        *extra: str,
+    ) -> subprocess.CompletedProcess[str]:
+        # `-S` keeps site-packages off the path, so this fails if the check ever
+        # grows a dependency on fontTools or anything else installed separately.
+        command = [
+            sys.executable,
+            "-S",
+            str(ROOT / "svg" / "render_docs_art.py"),
+            "--check-committed",
+            "--art-dir",
+            str(art_dir),
+            "--image-dir",
+            str(image_dir),
+            *extra,
+        ]
+        return subprocess.run(command, capture_output=True, text=True, check=False)
+
+    def test_accepts_the_committed_files_without_site_packages(self) -> None:
+        result = self.run_committed_check(art.ART_DIR, art.IMAGE_DIR)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rejects_a_missing_png(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ddz-art-committed-") as workspace:
+            images = pathlib.Path(workspace) / "images"
+            images.mkdir()
+            for name in art.DIAGRAMS:
+                if name != "overview":
+                    shutil.copy2(png_path(name), images / f"{name}.png")
+            result = self.run_committed_check(art.ART_DIR, images)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("overview.png: missing", result.stdout + result.stderr)
+
+    def test_rejects_a_damaged_png(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ddz-art-committed-") as workspace:
+            images = pathlib.Path(workspace) / "images"
+            images.mkdir()
+            for name in art.DIAGRAMS:
+                payload = png_path(name).read_bytes()
+                if name == "projection":
+                    # Same size, same header, broken pixel stream and checksum.
+                    mutated = bytearray(payload)
+                    mutated[-40:-4] = bytes((byte ^ 0xFF) for byte in mutated[-40:-4])
+                    payload = bytes(mutated)
+                (images / f"{name}.png").write_bytes(payload)
+            result = self.run_committed_check(art.ART_DIR, images)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("projection.png", result.stdout + result.stderr)
+
+    def test_rejects_an_svg_with_the_wrong_canvas(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ddz-art-committed-") as workspace:
+            sources = pathlib.Path(workspace) / "art"
+            sources.mkdir()
+            for name in art.DIAGRAMS:
+                payload = svg_path(name).read_text(encoding="utf-8")
+                if name == "bot-decision":
+                    payload = payload.replace('width="1440"', 'width="1000"', 1)
+                (sources / f"{name}.svg").write_text(payload, encoding="utf-8")
+            result = self.run_committed_check(sources, art.IMAGE_DIR)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("bot-decision.svg", result.stdout + result.stderr)
+
+
+class SvgSourceCheckTests(unittest.TestCase):
+    """`--check-svg`: the cheap gate that keeps a README edit out of the browser."""
+
+    def run_source_check(self, art_dir: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(ROOT / "svg" / "render_docs_art.py"), "--check-svg", "--art-dir", str(art_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def require_font_tools(self) -> None:
+        if not art.HAVE_FONTTOOLS:
+            self.skipTest("fontTools is not installed, so the generator cannot build an SVG to compare")
+
+    def test_accepts_the_committed_svg(self) -> None:
+        self.require_font_tools()
+        result = self.run_source_check(art.ART_DIR)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SVG sources match the generator", result.stdout)
+
+    def test_rejects_a_stale_svg(self) -> None:
+        self.require_font_tools()
+        with tempfile.TemporaryDirectory(prefix="ddz-art-sources-") as workspace:
+            sources = pathlib.Path(workspace) / "art"
+            sources.mkdir()
+            for name in art.DIAGRAMS:
+                payload = svg_path(name).read_text(encoding="utf-8")
+                if name == "room-flow":
+                    # Still valid SVG, but not what the generator writes.
+                    payload = payload.replace("</svg>", "<desc>hand edited</desc></svg>", 1)
+                (sources / f"{name}.svg").write_text(payload, encoding="utf-8")
+            result = self.run_source_check(sources)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("room-flow", result.stdout + result.stderr)
 
 
 class DecoderTests(unittest.TestCase):

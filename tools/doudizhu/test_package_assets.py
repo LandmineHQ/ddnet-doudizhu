@@ -158,15 +158,17 @@ class PackageAssetsTest(unittest.TestCase):
         self.assertIn("duplicate", str(context.exception))
 
     # ---- documentation site copies ---------------------------------------
-    def test_pages_public_copies_skins_and_archive(self) -> None:
+    def test_pages_public_copies_skins_but_not_the_archive(self) -> None:
         public = self.root / "public"
         result = self.package(pages_public_dir=public)
         skins = public / "skins"
         self.assertEqual(len(list(skins.glob("ddz1_*.png"))), len(manifest_names()))
         self.assertEqual(sorted(path.name for path in skins.glob("ddz1_*.png")), sorted(f"{name}.png" for name in manifest_names()))
-        archive = public / "downloads" / pa.DOWNLOAD_NAME
-        self.assertTrue(archive.is_file())
-        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), result.sha256)
+        self.assertFalse(
+            (public / "downloads" / pa.DOWNLOAD_NAME).exists(),
+            "the ZIP belongs to the build and the release, not to the static site",
+        )
+        self.assertEqual(hashlib.sha256(self.output.read_bytes()).hexdigest(), result.sha256)
 
     def test_pages_public_publishes_the_cards_under_the_community_base(self) -> None:
         """A client with community skins on takes every skin from `community/`."""
@@ -179,10 +181,7 @@ class PackageAssetsTest(unittest.TestCase):
         self.assertEqual({path.name for path in community.glob("ddz1_*.png")}, expected)
         for name in expected:
             self.assertEqual((root / name).read_bytes(), (community / name).read_bytes(), name)
-        with zipfile.ZipFile(public / "downloads" / pa.DOWNLOAD_NAME) as archive:
-            members = archive.namelist()
-        self.assertEqual(len(members), len(expected) + 1)
-        self.assertFalse(any("community" in member for member in members))
+        self.assertFalse((public / "downloads" / pa.DOWNLOAD_NAME).exists())
 
     def test_pages_public_removes_stale_generated_skin(self) -> None:
         public = self.root / "public"
@@ -198,21 +197,29 @@ class PackageAssetsTest(unittest.TestCase):
         unrelated.write_text("not ours", encoding="utf8")
         community_official = community / "official-skin.png"
         community_official.write_bytes(png_bytes())
+        # A checkout from before the archive left the site still has this file.
+        downloads = public / "downloads"
+        downloads.mkdir(parents=True)
+        former_archive = downloads / pa.DOWNLOAD_NAME
+        former_archive.write_bytes(b"old archive")
+        operator_file = downloads / "notes.txt"
+        operator_file.write_text("keep me", encoding="utf8")
         self.package(pages_public_dir=public)
         self.assertFalse(stale.exists(), "a skin the manifest no longer lists must not be published")
         self.assertFalse(stale_community.exists(), "the community copy is cleaned the same way")
+        self.assertFalse(former_archive.exists(), "the archive must not stay on the site")
         self.assertTrue(unrelated.exists(), "the sync must not delete files outside the game namespace")
         self.assertTrue(community_official.exists(), "official community skins are not ours to delete")
+        self.assertTrue(operator_file.exists(), "downloads/ is not ours to empty")
 
     def test_pages_public_is_idempotent(self) -> None:
         public = self.root / "public"
         first = self.package(pages_public_dir=public)
+        archives_after_first = self.output.read_bytes()
         second = self.package(pages_public_dir=public)
         self.assertEqual(first.sha256, second.sha256)
-        self.assertEqual(
-            (public / "downloads" / pa.DOWNLOAD_NAME).read_bytes(),
-            self.output.read_bytes(),
-        )
+        self.assertEqual(self.output.read_bytes(), archives_after_first)
+        self.assertFalse((public / "downloads" / pa.DOWNLOAD_NAME).exists())
         community = public / "skins" / "community"
         self.assertEqual(len(list(community.glob("ddz1_*.png"))), len(manifest_names()))
 

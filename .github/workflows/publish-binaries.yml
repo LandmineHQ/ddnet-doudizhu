@@ -3,8 +3,11 @@ name: publish-binaries
 # Publishes the binaries already built and tested by ci for a release commit.
 # This workflow never compiles: it looks up the successful `ci` run of the
 # tagged main commit exactly once, downloads that run's artifacts and creates a
-# GitHub Release. When that commit has no successful ci run yet, the publish
-# fails immediately instead of polling or waiting.
+# GitHub Release. The run may be a push of that commit or a dispatch of `ci.yml`
+# on `main` at the same commit (a commit pushed by another workflow's token can
+# only have the latter; `.github/scripts/resolve-ci-run.mjs` states the rule).
+# When that commit has no successful ci run yet, the publish fails immediately
+# instead of polling or waiting.
 on:
   push:
     tags: ["v*"]

@@ -284,7 +284,7 @@ MACRO_CONFIG_STR(SvMotd, sv_motd, 900,
 	"If cards show as default tees, press F1 and run:\n"
 	"cl_skin_download_url https://landminehq.github.io/ddnet-doudizhu/skins/\n\n"
 	"皮肤与地图包下载 / Skins + map archive:\n"
-	"https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip\n\n"
+	"https://github.com/LandmineHQ/ddnet-doudizhu/releases\n\n"
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start",
 	CFGFLAG_SERVER, "Message of the day to display for the clients")

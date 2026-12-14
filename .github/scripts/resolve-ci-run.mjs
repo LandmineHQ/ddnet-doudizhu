@@ -2,11 +2,14 @@
 // Resolves the ci workflow run that produced the artifacts for a release tag.
 //
 // Binding rule: a release may only publish binaries and an image whose ci run
-// has head_sha equal to the tagged main commit and head_branch `main`.
-// `ci.yml` never runs on tags, so a tag push only starts the publish; the run
-// itself is looked up exactly once. A run that is still in progress,
-// unsuccessful, or belongs to another commit fails immediately instead of
-// being polled or replaced by another run.
+// has head_sha equal to the tagged main commit and head_branch `main`. The run
+// must be a `push` of that commit, or a `workflow_dispatch` of `ci.yml` on `main`
+// at the same commit: the documentation render workflow pushes its commit with
+// `GITHUB_TOKEN`, and such a push starts no workflow, so it dispatches `ci.yml`
+// for the identical tree. `ci.yml` never runs on tags, so a tag push only starts
+// the publish; the run itself is looked up exactly once. A run that is still in
+// progress, unsuccessful, or belongs to another commit fails immediately instead
+// of being polled or replaced by another run.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -112,9 +115,12 @@ export function createGitHubClient({ token, repository, apiRoot = API_ROOT, fetc
     },
 
     async listCiRunsForCommit({ headSha, workflowId }) {
+      // Both `push` and `workflow_dispatch` runs of the commit are candidates,
+      // see `isCiRunForCommit`: a commit pushed by the token of another workflow
+      // has only the dispatch. The filter is applied in `isCiRunForCommit`, so
+      // the listing stays one request.
       const query = new URLSearchParams({
         head_sha: headSha,
-        event: "push",
         per_page: "100",
       });
       const data = await request(`/repos/${repository}/actions/workflows/${workflowId}/runs?${query}`);
@@ -123,12 +129,19 @@ export function createGitHubClient({ token, repository, apiRoot = API_ROOT, fetc
   };
 }
 
-/** A run belongs to the release only when it is ci's main push for that exact commit. */
+/**
+ * A run belongs to the release when it is ci on `main` for exactly this commit.
+ *
+ * `push` is the normal case. `workflow_dispatch` is accepted because a commit
+ * pushed by a workflow token does not trigger workflows: `render-docs-art.yml`
+ * therefore dispatches `ci.yml` after pushing a rendered figure, and that run
+ * builds the same tree. Any other event, branch or commit is rejected.
+ */
 export function isCiRunForCommit(run, { headSha, workflowId }) {
   return (
     run?.workflow_id === workflowId &&
     run.path === CI_WORKFLOW_PATH &&
-    run.event === "push" &&
+    (run.event === "push" || run.event === "workflow_dispatch") &&
     run.head_branch === CI_BRANCH &&
     run.head_sha === headSha
   );
@@ -164,7 +177,7 @@ export function selectSuccessfulRun(runs, expected) {
   const candidates = runs.filter((run) => isCiRunForCommit(run, expected));
   if (candidates.length === 0) {
     throw new ReleaseResolutionError(
-      `commit ${expected.headSha} has no ci push run on '${CI_BRANCH}';` +
+      `commit ${expected.headSha} has no ci run on '${CI_BRANCH}';` +
         ` run ci on main before releasing (no run was searched for or awaited)`,
     );
   }
@@ -219,7 +232,7 @@ export async function resolveReleaseRun({
 
   if (!isCiRunForCommit(run, expected)) {
     throw new ReleaseResolutionError(
-      `${describeRun(run)} is not the ci main push for tag '${tag}' at ${expected.headSha}`,
+      `${describeRun(run)} is not a ci run of '${CI_BRANCH}' for tag '${tag}' at ${expected.headSha}`,
     );
   }
   assertRunSucceeded(run);

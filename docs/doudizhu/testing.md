@@ -97,22 +97,26 @@ python tools/doudizhu/check_site_output.py \
   --mirror-dir docs/public/mirrors/ddnet-skins
 ```
 
-校验：`index.html` 存在、`skins/` 与清单完全一致、`downloads/doudizhu-assets.zip` 可读且 CRC 正常、站点里的截图与 `docs/public/images/` 一致。加上 `--mirror-dir` 后还会按 `manifest.json` 逐张核对官方镜像的 SHA-256 与 `LICENSES.md` 是否存在；不传该参数时不检查镜像。
+校验：`index.html` 存在、`skins/` 与清单完全一致、站点里的截图与 `docs/public/images/` 一致；`downloads/doudizhu-assets.zip` 若出现在 `dist` 里则直接失败——整包只作 Release 附件，不进站点。加上 `--mirror-dir` 后还会按 `manifest.json` 逐张核对官方镜像的 SHA-256 与 `LICENSES.md` 是否存在；不传该参数时不检查镜像。
 
 ### 图示
 
-文档里的五张示意图由脚本生成，不手改 PNG：
+文档里的五张示意图由脚本生成，不手改 PNG。生成代码与字体子集在 `svg/`，产物在 `docs/art/*.svg` 与 `docs/public/images/*.png`：
 
 ```sh
-python tools/doudizhu/render_docs_art.py --browser /path/to/chrome        # 重写 SVG 与 PNG
-python tools/doudizhu/render_docs_art.py --check --browser /path/to/chrome # 只校验
+python svg/render_docs_art.py --browser /path/to/chrome              # 重写 SVG 与 PNG
+python svg/render_docs_art.py --check --browser /path/to/chrome      # 重渲染比对
+python svg/render_docs_art.py --check-committed                      # 标准库，无浏览器
+python svg/render_docs_art.py --check-svg                            # 生成器与已提交 SVG 比对
 ```
 
 生成时每个标注都用字形轮廓量出墨水范围：标注跑出页面边距，或两个标注的墨水范围相交超过 1 px，脚本直接报错，不写文件。`--check` 另外做一次重渲染与逐像素比对，允许 1.2% 的像素轻微差异。两者分工不同：前者管「标注有没有撞在一起」，后者管「同一份源码在新机器上渲染是否漂移」。它们都不判断版式是否好看。
 
 Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2% 的容差是宽裕的，不是勉强卡过。
 
-单元测试：`python -m unittest tools.doudizhu.test_render_docs_art`，约 1 分钟，因为其中三个用例各启动一次无头浏览器重渲染五图；没有浏览器时这些用例跳过并说明原因，其余仍会校验已提交的 SVG/PNG 结构、文档引用和标注审计。CI 在 docs job 的 `Check documentation illustrations` 步用固定版本的 Playwright Chromium 跑 `--check`。
+`render-docs-art.yml` 监听 `svg/**`：该目录改动时，它先用 `--check-svg` 比对生成器输出与已提交的 SVG，只有两者不同才在固定版本 Chromium 下重渲染、提交 `docs/art` 与 `docs/public/images`，然后派发一次 `ci.yml`（带 `deploy=true`）把新产物构建并发布；手动触发则总是重渲染。普通 CI 的 `docs` 作业只跑 `--check-committed`，不安装浏览器、Playwright 或 fontTools。派发是必需的：用 `GITHUB_TOKEN` 推送的提交不会触发新的 `push` 运行。
+
+测试用 `python -S` 启动四个无浏览器用例（它们只跑 `--check-committed`），因此误引入第三方依赖会直接失败；两个 `--check-svg` 用例与三个启动无头浏览器重渲染五图的用例需要 fontTools，前者只要生成器能建图即可，后者约耗时 1 分钟且没有浏览器时跳过并说明原因。
 
 ## 二、证据的性质
 
@@ -149,7 +153,7 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **Release**：`v0.0.1-beta0` 到 `v0.0.1-beta4` 全部为 pre-release、非草稿，各带三个附件：`doudizhu-windows-x64.zip`、`doudizhu-linux-x64.tar.xz`、`doudizhu-assets.zip`。
 - **GHCR 镜像**：只有 `v0.0.1-beta3` 与 `v0.0.1-beta4` 真正推送成功（各同时更新 `latest`）。`v0.0.1-beta0` 到 `v0.0.1-beta2` 的 Release 正文提到镜像，但当时镜像推送失败，对应 tag 在 GHCR 上不存在。
 - **版本号一致性**：`v0.0.1-beta1` 到 `v0.0.1-beta3` 的二进制是在同步 `version.h` 之前构建的，启动日志里仍是 `v0.0.1-beta0`；`v0.0.1-beta4` 起二进制内版本与 tag 一致，已由烟测日志核到。
-- **发布流程**：`v0.0.1-beta4` 起使用 `ci.yml` + `publish-binaries.yml` + `publish-docker-image.yml`。tag 只触发两个发布工作流，它们查找该 commit 已成功的 CI run 并复用其 artifact，发布阶段不编译。`v0.0.1-beta4` 的镜像在 `Verify the image archive matches this run` 首次失败（元数据里记的是带 `ghcr.io/` 前缀的完整名，断言比的是不带前缀的仓库名），修正断言后用 `workflow_dispatch`（`ci_run_id=49066963380`）补发，产物本身没有变化。
+- **发布流程**：`v0.0.1-beta4` 起使用 `ci.yml` + `publish-binaries.yml` + `publish-docker-image.yml`。tag 只触发两个发布工作流，它们查找该 commit 已成功的 CI run 并复用其 artifact，发布阶段不编译。接受的 run 是该 commit 在 `main` 上的 push，或 `ci.yml` 在该 commit 上的手动派发（工作流 token 推送的提交不会产生 push 运行，插图更新链走的正是派发）。`v0.0.1-beta4` 的镜像在 `Verify the image archive matches this run` 首次失败（元数据里记的是带 `ghcr.io/` 前缀的完整名，断言比的是不带前缀的仓库名），修正断言后用 `workflow_dispatch`（`ci_run_id=49066963380`）补发，产物本身没有变化。
 
 ## 五、验收发现的真实缺陷
 

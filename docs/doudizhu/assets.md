@@ -58,23 +58,22 @@ doudizhu_assets → 依赖 doudizhu_map
 
 任何一项不满足都直接失败，不会产出"能用但缺牌"的包。
 
-## 四、同时发布为静态站点
+## 四、皮肤同时发布为静态站点
 
-`package_assets.py --pages-public-dir docs/public` 会把同一批文件写入文档站的静态目录：
+`package_assets.py --pages-public-dir docs/public` 只把同一批皮肤逐张写入文档站的静态目录，ZIP 不进站点：
 
 ```
 docs/public/skins/ddz1_*.png              80 张，供客户端逐张下载
 docs/public/skins/community/ddz1_*.png    同一批 80 张，供 community 基址下载
-docs/public/downloads/doudizhu-assets.zip 完整材质包
 ```
 
-自定义牌面同时写入根目录与 `skins/community/`。原因是客户端变量 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`：玩家若在游戏内选中 `ddz1_*`，客户端就走 community 基址。只发布一份会让这些玩家看到默认 tee。ZIP 仍是单份，80 张只算一次。
+自定义牌面同时写入根目录与 `skins/community/`。原因是客户端变量 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`：玩家若在游戏内选中 `ddz1_*`，客户端就走 community 基址。只发布一份会让这些玩家看到默认 tee。
 
 两个目录各自清理：删掉不在清单里的 `ddz1_*.png`，不碰目录中的其他文件。这一步是幂等的，可以反复运行。
 
-这样做的目的是避免再搭一个 Web 服务器：文档站本身就是材质源，客户端按 `cl_skin_download_url` 逐张下载，用户也可以直接下载整包。
+站点只承担逐张下载：客户端从不请求整包，`cl_skin_download_url` 与 `cl_skin_community_download_url` 都是拼接基址与文件名。因此整包不作静态文件发布，只作为 Release 附件（[发布页](https://github.com/LandmineHQ/ddnet-doudizhu/releases)）。`--pages-public-dir` 还负一项清理：若站点目录里还留着早期的 `downloads/doudizhu-assets.zip`，把它删掉；只删这一个文件，同目录的其它文件不动。
 
-`docs/public/skins/` 与 `docs/public/downloads/` 下的副本随仓库提交，不由 Pages 构建阶段单独生成。Pages 因此只需要 `npm ci` 与站点构建就能同时提供文档和材质；克隆仓库后不必先跑 C++ 构建，用任意静态服务器指向 `docs/public/` 即可得到与线上相同的目录结构。CI 的 `docs` 任务仍会调用 `package_assets.py` 重新生成一遍，打包是确定性的，重复生成不改变文件内容。
+`docs/public/skins/` 下的副本随仓库提交，不由 Pages 构建阶段生成。Pages 因此只需要 `npm ci` 与站点构建就能提供文档和材质；克隆仓库后不必先跑 C++ 构建，用任意静态服务器指向 `docs/public/` 即可得到与线上相同的目录结构。CI 的 `docs` 任务不依赖 `build`，两者同时起跑，并仍会调用 `package_assets.py` 重写一遍皮肤（打包是确定性的，重复生成不改变文件内容）；整包由 `build` 生成并作为 Release 附件发布。
 
 ## 五、官方皮肤镜像
 
@@ -116,10 +115,9 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 ```
 https://landminehq.github.io/ddnet-doudizhu/skins/ddz1_back.png
 https://landminehq.github.io/ddnet-doudizhu/skins/community/ddz1_back.png
-https://landminehq.github.io/ddnet-doudizhu/downloads/doudizhu-assets.zip
 ```
 
-这几个地址是部署目标。在本仓库推送并启用 GitHub Pages 之前，它们是未验证的；仓库内的构建只保证生成的静态文件结构正确。
+这两个地址是部署目标。在本仓库推送并启用 GitHub Pages 之前，它们是未验证的；仓库内的构建只保证生成的静态文件结构正确。整包不在站点上，取自 [Releases](https://github.com/LandmineHQ/ddnet-doudizhu/releases)。
 
 GitHub Pages 的静态文件不需要额外 token，克隆仓库后本地也能用任意静态服务器复现同样的目录结构。
 
@@ -139,14 +137,14 @@ GitHub Pages 的静态文件不需要额外 token，克隆仓库后本地也能�
 # 生成地图
 python tools/doudizhu/make_map.py --out build/data/maps/doudizhu.map
 
-# 打包并同步到文档站
+# 打包并重写文档站的皮肤静态副本
 python tools/doudizhu/package_assets.py \
   --map build/data/maps/doudizhu.map \
   --skins-dir data/skins \
   --output build/data/doudizhu-assets.zip \
   --pages-public-dir docs/public
 
-# 校验一次构建的三份产物彼此一致
+# 校验地图与整包彼此一致
 python tools/doudizhu/check_build_outputs.py \
   --map build/data/maps/doudizhu.map \
   --archive build/data/doudizhu-assets.zip

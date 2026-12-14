@@ -26,9 +26,17 @@ with a fresh render pixel by pixel and allows a small fraction of slightly
 different pixels; it fails on a moved box, a changed label or a missing file.
 The pixel comparison covers rendering drift; the label audit covers placement.
 
+Rendering is not part of the normal documentation build. `--check-committed`
+validates the committed SVG sources and PNGs with the standard library only, so a
+site build needs neither a browser nor fontTools. The `render-docs-art.yml`
+workflow owns the browser: it runs only when `svg/` changes, writes the figures
+and commits them, and the commit it produces is what the site publishes.
+
 Usage:
-    python tools/doudizhu/render_docs_art.py            # write SVG and PNG
-    python tools/doudizhu/render_docs_art.py --check    # verify the committed files
+    python svg/render_docs_art.py                    # write SVG and PNG
+    python svg/render_docs_art.py --check            # rerender and compare
+    python svg/render_docs_art.py --check-svg        # generator versus committed SVG
+    python svg/render_docs_art.py --check-committed  # no browser, no fontTools
 """
 
 from __future__ import annotations
@@ -48,14 +56,20 @@ try:
     from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.svgPathPen import SVGPathPen
     from fontTools.ttLib import TTFont
-except ImportError as error:  # pragma: no cover - depends on the machine
-    raise SystemExit("fontTools is required: python -m pip install fonttools") from error
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+    HAVE_FONTTOOLS = True
+except ImportError:  # pragma: no cover - depends on the machine
+    HAVE_FONTTOOLS = False
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 ART_DIR = ROOT / "docs" / "art"
 IMAGE_DIR = ROOT / "docs" / "public" / "images"
-FONT_DIR = pathlib.Path(__file__).resolve().parent / "diagram_font"
-FONT_PATH = FONT_DIR / "NotoSansSC-Subset.otf"
+FONT_PATH = pathlib.Path(__file__).resolve().parent / "NotoSansSC-Subset.otf"
+
+# `--check-committed` runs in the ordinary site build, where fontTools is not
+# installed: it must never touch the outline machinery. Only drawing text and
+# `--check` do, and those report the missing package instead of failing on import.
+FONTTOOLS_HINT = "fontTools is required to draw text: python -m pip install fonttools"
 
 WIDTH = 1440
 HEIGHT = 760
@@ -104,6 +118,8 @@ class Outliner:
     """Convert label text to SVG paths with the bundled font subset."""
 
     def __init__(self, font_path: pathlib.Path) -> None:
+        if not HAVE_FONTTOOLS:
+            raise DiagramError(FONTTOOLS_HINT)
         if not font_path.is_file():
             raise DiagramError(f"the font subset is missing: {font_path}")
         self.font = TTFont(str(font_path))
@@ -584,7 +600,7 @@ def deployment(outliner: Outliner) -> str:
 
     body.append(card(1032, 232, 328, 214, RED))
     body.append(text(outliner, 1064, 274, "客户端材质", BODY, INK))
-    body.append(lines(outliner, 1064, 306, ["由文档站托管：", "docs/public/skins/", "80 张牌面与整包 ZIP"], TINY, MUTED, 26))
+    body.append(lines(outliner, 1064, 306, ["由文档站托管：", "docs/public/skins/", "80 张牌面逐张下载"], TINY, MUTED, 26))
     body.append(text(outliner, 1064, 418, "不在镜像或服务端包内", TINY, RED))
 
     rules = (
@@ -837,20 +853,108 @@ def differing_share(left: pathlib.Path, right: pathlib.Path) -> float:
     return changed / total
 
 
+def committed_problems(art_dir: pathlib.Path, image_dir: pathlib.Path) -> list[str]:
+    """Structural problems of the committed figures, using the standard library only.
+
+    This is what the documentation build runs. It cannot tell whether a figure is
+    still what the generator would draw, because that needs the font outlines;
+    `render-docs-art.yml` owns that question and reruns whenever `svg/` changes.
+    What is checked here is that the files the site publishes exist, are the right
+    size, decode, and still obey the rules the SVG tests assert (no script, no
+    font, no external reference, no <text> instead of outlines).
+    """
+    problems: list[str] = []
+    for name in DIAGRAMS:
+        svg_file = art_dir / f"{name}.svg"
+        if not svg_file.is_file():
+            problems.append(f"{name}.svg: missing")
+        else:
+            try:
+                root = ET.parse(svg_file).getroot()
+            except ET.ParseError as error:
+                problems.append(f"{name}.svg: unreadable XML: {error}")
+            else:
+                if root.get("width") != str(WIDTH) or root.get("height") != str(HEIGHT):
+                    problems.append(f"{name}.svg: canvas is {root.get('width')}x{root.get('height')}")
+                if root.get("viewBox") != f"0 0 {WIDTH} {HEIGHT}":
+                    problems.append(f"{name}.svg: viewBox is {root.get('viewBox')!r}")
+                for tag in ("title", "desc"):
+                    element = root.find(f"{{http://www.w3.org/2000/svg}}{tag}")
+                    if element is None or not (element.text or "").strip():
+                        problems.append(f"{name}.svg: empty or missing <{tag}>")
+                if root.find(".//{http://www.w3.org/2000/svg}text") is not None:
+                    problems.append(f"{name}.svg: labels must be outlines, not <text>")
+                payload = svg_file.read_text(encoding="utf-8")
+                for needle in ("<script", "<image", "@font-face", "xlink:href"):
+                    if needle in payload:
+                        problems.append(f"{name}.svg: contains {needle}")
+                for element in root.iter():
+                    for attribute, value in element.attrib.items():
+                        if attribute == "xmlns" or attribute == "{http://www.w3.org/2000/xmlns/}":
+                            continue
+                        if "http://" in value or "https://" in value:
+                            problems.append(f"{name}.svg: external reference in {attribute}")
+
+        png_file = image_dir / f"{name}.png"
+        if not png_file.is_file():
+            problems.append(f"{name}.png: missing")
+            continue
+        try:
+            check_png(png_file, WIDTH, HEIGHT)
+        except (DiagramError, OSError) as error:
+            problems.append(f"{name}.png: {error}")
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="rerender with a browser and compare the committed files")
+    mode.add_argument(
+        "--check-committed",
+        action="store_true",
+        help="validate the committed SVG and PNG without a browser or fontTools",
+    )
+    mode.add_argument(
+        "--check-svg",
+        action="store_true",
+        help="compare the committed SVG with the generator; no render and no PNG check",
+    )
     parser.add_argument("--browser", help="Chromium-based browser to render with")
-    parser.add_argument("--check", action="store_true", help="verify the committed files instead of writing them")
     parser.add_argument("--art-dir", default=str(ART_DIR), help="where the SVG sources live")
     parser.add_argument("--image-dir", default=str(IMAGE_DIR), help="where the PNG files live")
     args = parser.parse_args()
 
+    art_dir = pathlib.Path(args.art_dir)
+    image_dir = pathlib.Path(args.image_dir)
+
+    if args.check_committed:
+        problems = committed_problems(art_dir, image_dir)
+        if problems:
+            print(f"art: {'; '.join(problems)}", file=sys.stderr)
+            return 1
+        print(f"art: {len(DIAGRAMS)} diagrams, committed SVG and PNG are well formed")
+        return 0
+
     try:
         outliner = Outliner(FONT_PATH)
         svgs = build_svgs(outliner)
-        art_dir = pathlib.Path(args.art_dir)
-        image_dir = pathlib.Path(args.image_dir)
 
+        if args.check_svg:
+            # Cheap gate for `render-docs-art.yml`: a change to the package's own
+            # README or licence must not install a browser. Only a source change
+            # that alters an SVG earns the render.
+            stale = [
+                name
+                for name, svg in svgs.items()
+                if not (art_dir / f"{name}.svg").is_file()
+                or (art_dir / f"{name}.svg").read_text(encoding="utf-8") != svg
+            ]
+            if stale:
+                print(f"art: stale SVG sources: {', '.join(stale)}", file=sys.stderr)
+                return 1
+            print(f"art: {len(DIAGRAMS)} diagrams, committed SVG sources match the generator")
+            return 0
         if not args.check:
             write_svgs(svgs, art_dir)
             export_png(
@@ -867,7 +971,7 @@ def main() -> int:
             if not committed.is_file():
                 problems.append(f"{name}.svg: missing")
             elif committed.read_text(encoding="utf-8") != svg:
-                problems.append(f"{name}.svg: stale, rerun without --check")
+                problems.append(f"{name}.svg: stale, run `python svg/render_docs_art.py` and commit the result")
             if not (image_dir / f"{name}.png").is_file():
                 problems.append(f"{name}.png: missing")
         if problems:

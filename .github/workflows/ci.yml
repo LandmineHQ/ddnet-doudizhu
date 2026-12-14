@@ -28,6 +28,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy the documentation site from this run; a plain dispatch only builds it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -203,7 +208,9 @@ jobs:
 
   docs:
     name: Build documentation
-    needs: build
+    # The site is built from the checked-in skins and Python only, so it starts
+    # beside the server builds instead of waiting for them. The skin and map ZIP
+    # is a release asset, not a page of the static site.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -212,17 +219,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Generate the map and gather the static assets
+      - name: Check the committed static skins
         run: |
-          python tools/doudizhu/make_map.py --out data/maps/doudizhu.map
           python tools/doudizhu/package_assets.py \
             --map data/maps/doudizhu.map \
             --skins-dir data/skins \
-            --output docs/public/downloads/doudizhu-assets.zip \
+            --output "$RUNNER_TEMP/doudizhu-assets.zip" \
             --pages-public-dir docs/public
           python tools/doudizhu/check_build_outputs.py \
             --map data/maps/doudizhu.map \
-            --archive docs/public/downloads/doudizhu-assets.zip
+            --archive "$RUNNER_TEMP/doudizhu-assets.zip"
+          # The site publishes the skins one by one from docs/public; that
+          # directory is committed, so a manifest change that was not
+          # published fails here instead of shipping a short skin set. The map
+          # is deliberately not compared: this job never regenerates it, and the
+          # committed copy under data/maps is a stale snapshot by design.
+          git diff --exit-code -- docs/public
 
       - name: Setup Node
         uses: actions/setup-node@v5
@@ -234,33 +246,13 @@ jobs:
       - name: Install documentation dependencies
         run: npm ci --prefix docs
 
-      # The five documentation diagrams are generated, not hand-drawn in an
-      # editor. `--check` renders them again with a pinned Chromium and compares
-      # the pixels with the committed PNGs, so a figure that no longer matches
-      # its source, or a missing file, fails before the site is published.
-      # Playwright is installed into a scratch directory: it is a tool for this
-      # one step, not a dependency of the documentation site. The version has to
-      # know the runner: 1.55.0 refused to install a browser on ubuntu-26.04
-      # ("Playwright does not support chromium on ubuntu26.04-x64"), while 1.66.0
-      # lists that release in its platform table.
-      - name: Check documentation illustrations
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --disable-pip-version-check fonttools==4.69.1
-          PW_DIR="${RUNNER_TEMP}/docs-art-browser"
-          mkdir -p "${PW_DIR}"
-          printf '{"name":"docs-art-browser","private":true}' > "${PW_DIR}/package.json"
-          npm install --prefix "${PW_DIR}" --no-audit --no-fund playwright@1.66.0
-          node "${PW_DIR}/node_modules/playwright/cli.js" install --with-deps chromium
-          # Ask Playwright where it put the browser instead of guessing the
-          # cache layout, which changes with every version.
-          BROWSER=$(node -e "const {chromium}=require('${PW_DIR}/node_modules/playwright');console.log(chromium.executablePath())")
-          if [ -z "${BROWSER}" ] || [ ! -f "${BROWSER}" ]; then
-            echo "::error::Chromium was not installed at '${BROWSER}'"
-            exit 1
-          fi
-          python tools/doudizhu/render_docs_art.py --check --browser "${BROWSER}"
+      # The figures themselves are rendered by `render-docs-art.yml`, which owns
+      # the browser and runs only when `svg/` changes. The site build keeps a
+      # browser-free check: the committed SVG must be well formed, and every
+      # PNG must decode at the documented size. A stale figure is caught by the
+      # render workflow before its commit, not by installing Chromium here.
+      - name: Check the committed documentation illustrations
+        run: python svg/render_docs_art.py --check-committed
 
       - name: Build the site
         env:
@@ -289,13 +281,16 @@ jobs:
           retention-days: 30
 
       # Only a push to the default branch may replace the live site. A pull
-      # request, a branch push or a tag builds the site but never deploys it.
+      # request, a branch push or a tag builds the site but never deploys it. A
+      # manual dispatch deploys only when asked to with `deploy`; that input is
+      # how `render-docs-art.yml` publishes a freshly rendered figure, because a
+      # commit pushed with `GITHUB_TOKEN` cannot trigger a `push` run itself.
       - name: Configure Pages
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/configure-pages@v5
 
       - name: Upload the Pages artifact
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/upload-pages-artifact@v4
         with:
           path: docs/.vitepress/dist
@@ -303,7 +298,7 @@ jobs:
   deploy-pages:
     name: Deploy documentation
     needs: docs
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       pages: write
