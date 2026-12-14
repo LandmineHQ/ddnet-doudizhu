@@ -230,12 +230,6 @@ private:
 	// lines, so the tick above is only valid for this sequence: a newer line has
 	// to be snapped again before its message may use the slot.
 	int m_aChatHeadSequence[MAX_CLIENTS][doudizhu::CVisualId::CHAT_HEADS] = {};
-	// Projected author id of the server written private messages per viewer, and
-	// the tick that identity was last snapped at. -1 while the view has no free
-	// slot for it, which makes a waiting system line keep its place in the queue
-	// instead of borrowing an id that already carries a card or an avatar.
-	int m_aSystemAuthorId[MAX_CLIENTS];
-	int m_aSystemAuthorTick[MAX_CLIENTS] = {};
 	// Freeze countdown window per seat, in server ticks.
 	int m_aFreezeStart[doudizhu::MAX_SEATS] = {};
 	int m_aFreezeEnd[doudizhu::MAX_SEATS] = {};
@@ -263,9 +257,9 @@ private:
 		int m_Slot = 0;
 		char m_aText[256] = "";
 		doudizhu::CVisualIdentity m_Identity;
-		// A line the server wrote as the "system" author. It uses the private
-		// message team, carries no captured player identity and is addressed to a
-		// single receiver.
+		// A line the server wrote as the "system" author. It shares the queue, the
+		// slots and the pending books above with the chat of real clients; only the
+		// private message channel, the receive filter and the log prefix differ.
 		bool m_SystemMessage = false;
 		// Per receiver: still to send, or already served.
 		bool m_aPending[MAX_CLIENTS] = {};
@@ -284,10 +278,9 @@ private:
 	bool ReceivesChat(int ReceiverClientId, int Team, int VersionFlags) const;
 	void FlushQueuedChat(int ServerTick);
 	// Snaps the stand-in of every line that still has a pending receiver for this
-	// viewer, and records the tick it did so at. `Projection` is the view of this
-	// snapshot: the resource room hides the ordinary chat slots, so the system
-	// author is placed on a slot that the list did not take.
-	void SnapChatHeads(int ViewerClientId, int ServerTick, const doudizhu::CProjection &Projection);
+	// viewer, and records the tick it did so at. Every view uses the same chat
+	// slots, so the flow of the viewer does not change what is projected here.
+	void SnapChatHeads(int ViewerClientId, int ServerTick);
 	// Client info and player info only: the chat avatar needs a name and a skin,
 	// and a tee in the world would be drawn over the table.
 	void SnapChatIdentity(int Id, const doudizhu::CVisualIdentity &Identity);
@@ -295,10 +288,11 @@ private:
 	// delivered under the name and skin it was written with even if the speaker
 	// changes them or disconnects before the message is due.
 	void CaptureMessageIdentity(CQueuedChat &Message);
-	// Queues one line of the "system" author for a single receiver. The text is
-	// localized here, the author identity is projected by SnapChatHeads, and the
-	// line is sent as a received private message so the client shows it the way
-	// it shows `/msg` traffic.
+	// Queues one line of the "system" author for a single receiver. The text and the
+	// author identity are localized here, and the line takes the next slot of the
+	// same rotation a player line uses; SnapChatHeads then projects that identity
+	// for the receiver. The line is sent as a received private message so the
+	// client shows it the way it shows `/msg` traffic.
 	bool QueueSystemWhisper(int ClientId, const char *pEnglish, const char *pChinese);
 
 	// Local acceptance scaffolding.

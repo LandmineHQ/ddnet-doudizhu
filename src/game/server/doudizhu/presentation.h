@@ -60,17 +60,6 @@ const char *VisualRoleName(EVisualRole Role);
 // that represents a person keeps its name.
 bool RoleShowsName(EVisualRole Role);
 
-// Slot of the chat stand-in segment the "system" whisper author is projected as
-// outside the resource room. The other three slots stay available to the chat of
-// players whose real player object is suppressed for the viewer. Every projection
-// except the resource room leaves this segment free, so the author identity can
-// never share its id with a card, a button or an avatar of the same snapshot.
-constexpr int SYSTEM_AUTHOR_SLOT = 0;
-// First chat stand-in slot a player message may use. Keeping the system slot out
-// of the rotation means a queued player line can never overwrite the identity the
-// next system whisper is addressed to.
-constexpr int FIRST_CHAT_PROXY_SLOT = SYSTEM_AUTHOR_SLOT + 1;
-
 // True for the messages the server sends as a private message of the "system"
 // author. They are the only lines that are delivered without the receiver having
 // to accept whispers, because they are guidance of this game type and not chat
@@ -122,9 +111,16 @@ struct CVisualId
 	// a spectator watches. The table is fixed at three seats, so three avatars are
 	// enough even though MAX_SEATS reserves storage for four.
 	static constexpr int AVATARS = TABLE_SEATS;
-	// Stand-ins for the chat of players whose real player object is suppressed
-	// for this viewer. A small pool is enough: it is reused after a message has
-	// been delivered and the identity had time to reach the client.
+	// Stand-ins for the chat of clients whose real player object is suppressed
+	// for this viewer, and for the server authored private messages, which belong
+	// to no connection at all. Both kinds share this one segment and the same
+	// queue: a slot carries one identity at a time, so the author of a line has to
+	// own an id of the snapshot like any other speaker. No projection of the
+	// table, the lobby, the verification room or the resource room uses these
+	// slots, which is what keeps the identity off every card and avatar.
+	//
+	// A small pool is enough: it is reused after a message has been delivered and
+	// the identity had time to reach the client.
 	static constexpr int CHAT_HEADS = 4;
 	// One fan of backs per seat, so a spectator sees every seat as a fan and a
 	// seated viewer uses the two opponent segments.
@@ -199,17 +195,22 @@ struct CVisualId
 
 	// The resource room replaces the whole table for the viewer inside it, so its
 	// entries borrow table slots instead of reserving a segment of their own. A
-	// dedicated segment of 77 slots would push COUNT past MAX_CLIENTS.
+	// dedicated segment of 80 slots would push COUNT past MAX_CLIENTS.
 	//
-	// The four button slots stay out of the borrow: a view snaps its own buttons
-	// in the same frame as the entries, so sharing them would put two objects on
-	// one id. The borrowed range therefore runs over the hand, played, hint,
-	// bottom card, seat label, table leave, toggle, avatar and chat segments and
-	// into the spectator row and the opponent backs. Borrowing is sound because
-	// the two projections are built for one viewer in one snapshot and never
-	// coexist.
+	// Two groups stay out of the borrow. The four button slots, because a view
+	// snaps its own buttons in the same frame as the entries, so sharing them
+	// would put two objects on one id. The four chat stand-in slots, because the
+	// server authored private messages run through the same queue in every flow:
+	// a resource picture on a chat slot would take the id the identity of a
+	// waiting line is written to, and the client would then print that line under
+	// the name of a skin. The borrowed range therefore runs over the hand, played,
+	// hint, bottom card, seat label, table leave, toggle and avatar segments into
+	// the spectator row and the opponent backs. Borrowing is sound because the two
+	// projections are built for one viewer in one snapshot and never coexist.
 	static constexpr int RESOURCE_ENTRIES = RESOURCE_SKIN_COUNT;
 	static_assert(RESOURCE_ENTRIES == RESOURCE_SKIN_COUNT, "one borrowed slot per resource skin");
+	static_assert(RESOURCE_ENTRIES <= COUNT - BUTTONS - CHAT_HEADS,
+		"the resource grid and the chat stand-ins must fit the borrowed range");
 	static constexpr int ResourceSlot(int Index)
 	{
 		if(Index < 0 || Index >= RESOURCE_ENTRIES)
@@ -238,9 +239,6 @@ struct CVisualId
 		if(Index < AVATARS)
 			return Avatar(Index);
 		Index -= AVATARS;
-		if(Index < CHAT_HEADS)
-			return ChatHead(Index);
-		Index -= CHAT_HEADS;
 		if(Index < SPECTATOR_SLOTS)
 			return Spectator(Index);
 		Index -= SPECTATOR_SLOTS;
@@ -250,10 +248,10 @@ struct CVisualId
 	// which no resource entry borrows.
 	static constexpr int ResourceLoadButton() { return Button(1); }
 	// The three short hint lines above that button. `ResourceSlot` borrows every
-	// segment except the four button slots, so Button(0), Button(2) and Button(3)
-	// are free while the room is drawn and can carry the hints without a new
-	// segment. Button(1) stays the room action, so a hint never shares an id with
-	// LOAD or VERIFY.
+	// segment except the four button and the four chat stand-in slots, so
+	// Button(0), Button(2) and Button(3) are free while the room is drawn and can
+	// carry the hints without a new segment. Button(1) stays the room action, so a
+	// hint never shares an id with LOAD or VERIFY.
 	static constexpr int ResourceHint(int Index)
 	{
 		return Index == 0 ? Button(0) : (Index == 1 ? Button(2) : Button(3));
@@ -371,14 +369,6 @@ struct CProjection
 // identity is localized per receiver: a Chinese client reads 系统, every other
 // client reads system.
 CVisualIdentity SystemAuthorIdentity(ELanguage Language);
-
-// Logical slot whose mapped id may carry that identity in one view. Outside the
-// resource room the system author uses the first chat slot, which no projection
-// of the table, the lobby or the verification room ever occupies. The resource
-// room borrows most visual slots for its list, so the author moves to a slot the
-// list can never reach; scanning from the end keeps the id out of every entry,
-// including the ones that only appear after LOAD.
-int SystemAuthorSlot(const CProjection &Projection, const int *pVisualId, bool ResourceRoom);
 
 // One real spectator as the projection shows it. It carries the identity and
 // the visible pose of that client, never a card of any hand.

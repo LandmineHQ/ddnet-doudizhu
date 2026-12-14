@@ -3068,7 +3068,9 @@ TEST(DouDizhuPresentation, ResourceButtonsCarryTheirLabels)
 
 // The resource room borrows table slots because a dedicated segment would push
 // COUNT past MAX_CLIENTS. Its single button is snapped in the same frame as the
-// entries, so it must not be borrowed by any entry.
+// entries, so it must not be borrowed by any entry, and the chat stand-in slots
+// stay free as well: a system whisper is queued in every flow, and a skin on the
+// id its author identity is written to would print the line under a skin name.
 TEST(DouDizhuPresentation, ResourceSlotsAreUniqueAndLeaveTheRoomButtonFree)
 {
 	std::set<int> Slots;
@@ -3098,6 +3100,13 @@ TEST(DouDizhuPresentation, ResourceSlotsAreUniqueAndLeaveTheRoomButtonFree)
 		EXPECT_NE(Slot, CVisualId::Hint()) << "the table commit hint is borrowed by the grid";
 	}
 	EXPECT_EQ(static_cast<int>(HintSlots.size()), CVisualId::RESOURCE_HINTS);
+
+	// The chat stand-ins are shared with the server authored private messages,
+	// which are queued while the viewer sits in this room. A grid entry on one of
+	// those slots would take the id the author identity is written to.
+	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+		EXPECT_EQ(Slots.count(CVisualId::ChatHead(Head)), 0u)
+			<< "chat head slot " << Head << " is borrowed by the resource grid";
 }
 
 namespace
@@ -3780,34 +3789,158 @@ TEST(DouDizhuPresentation, OnlyTheReceivedWhisperTeamIsASystemWhisper)
 	EXPECT_FALSE(IsSystemWhisperTeam(TEAM_SPECTATORS));
 }
 
-// The system author must never borrow an id that a projected object of the same
-// view already uses: the client would then attribute the message to that object
-// or drop it. Outside the resource room the dedicated first chat slot is free;
-// inside the room the scan has to avoid every entry the list may create.
-TEST(DouDizhuPresentation, SystemAuthorSlotAvoidsEveryProjectedId)
+namespace
 {
-	CProjectionInput TableInput;
-	EXPECT_EQ(SystemAuthorSlot(CProjection{}, TableInput.m_aVisualId, false), SYSTEM_AUTHOR_SLOT);
-
-	bool aOccupied[MAX_CLIENTS] = {};
-	aOccupied[1] = aOccupied[4] = true;
-	CProjectionInput RoomInput;
-	BuildVisualIdMap(aOccupied, 4, RoomInput.m_aVisualId);
-	RoomInput.m_ViewerClientId = 4;
-	RoomInput.m_ResourceVisible = RESOURCE_SKIN_COUNT;
-	RoomInput.m_ResourceSettled = RESOURCE_SKIN_COUNT;
-	RoomInput.m_aButtons[1] = true;
-	RoomInput.m_apButtonNames[1] = "Load";
-	const CProjection Room = BuildResourceProjection(RoomInput);
-
-	const int Slot = SystemAuthorSlot(Room, RoomInput.m_aVisualId, true);
-	ASSERT_GE(Slot, 0);
-	ASSERT_LT(Slot, CVisualId::COUNT);
-	ASSERT_GE(RoomInput.m_aVisualId[Slot], 0) << "the author id has to be snapshotted";
-	for(const CVisualTee &Tee : Room.m_Tees)
+// One view is free of chat stand-ins when every projected object owns a valid id
+// of its own and none of the four chat slots maps to any of those ids. The ids of
+// the chat slots also stay clear of the viewer itself, because the stock path
+// already snaps that client's own player.
+void ExpectChatHeadsFree(const CProjection &Projection, const int *pVisualId, int ViewerClientId, const char *pView)
+{
+	std::set<int> Ids;
+	for(const CVisualTee &Tee : Projection.m_Tees)
 	{
-		EXPECT_NE(Tee.m_Id, RoomInput.m_aVisualId[Slot])
-			<< "slot " << Slot << " collides with role " << VisualRoleName(Tee.m_Role);
+		EXPECT_GE(Tee.m_Id, 0) << pView << ": role " << VisualRoleName(Tee.m_Role);
+		EXPECT_LT(Tee.m_Id, MAX_CLIENTS) << pView << ": role " << VisualRoleName(Tee.m_Role);
+		EXPECT_TRUE(Ids.insert(Tee.m_Id).second) << pView << ": duplicate id " << Tee.m_Id
+											    << " of role " << VisualRoleName(Tee.m_Role);
+	}
+
+	std::set<int> ChatIds;
+	for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+	{
+		const int Id = pVisualId[CVisualId::ChatHead(Head)];
+		EXPECT_GE(Id, 0) << pView << ": chat head " << Head << " has no client id";
+		EXPECT_LT(Id, MAX_CLIENTS) << pView << ": chat head " << Head;
+		EXPECT_NE(Id, ViewerClientId) << pView << ": chat head " << Head << " uses the viewer id";
+		EXPECT_TRUE(ChatIds.insert(Id).second) << pView << ": chat head " << Head << " reuses id " << Id;
+		EXPECT_EQ(Ids.count(Id), 0u) << pView << ": chat head " << Head << " shares id " << Id
+										  << " with a projected object";
+	}
+}
+} // namespace
+
+// The chat stand-ins carry the identity of a queued line, so they have to be free
+// in every view the controller can build. A reused id is not a cosmetic problem:
+// the projection would snap two objects of the same type under one id, the server
+// would add both to the snapshot CRC while the client keeps a single object per
+// (type, id) when it applies a delta, and the client would then reject the whole
+// snapshot. The resource room is the risky one, because it borrows table slots for
+// its 80 entries while a system whisper is already queued for the viewer.
+TEST(DouDizhuPresentation, ChatHeadSlotsAvoidEveryProjectedView)
+{
+	// The resource room, fully revealed: 80 entries, three hints, the LOAD button.
+	{
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[1] = aOccupied[4] = true;
+		CProjectionInput Input;
+		BuildVisualIdMap(aOccupied, 4, Input.m_aVisualId);
+		Input.m_ViewerClientId = 4;
+		Input.m_SeatCount = 3;
+		Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
+		Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+		Input.m_aButtons[1] = true;
+		Input.m_apButtonNames[1] = "Load";
+		const CProjection Projection = BuildResourceProjection(Input);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT);
+		ExpectChatHeadsFree(Projection, Input.m_aVisualId, 4, "resource room");
+	}
+
+	// The verification room: eight candidates, four code cards, CONFIRM and the
+	// four prompt objects.
+	{
+		CVerificationRoom Room;
+		ASSERT_TRUE(Room.Begin(0, s_aSeed));
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[0] = true;
+		CProjectionInput Input;
+		BuildVisualIdMap(aOccupied, 0, Input.m_aVisualId);
+		Input.m_ViewerClientId = 0;
+		Input.m_SeatCount = 3;
+		Input.m_pVerification = &Room.Challenge(0);
+		Input.m_VerificationVisible = true;
+		Input.m_aButtons[1] = true;
+		Input.m_apButtonNames[1] = "Confirm";
+		const CProjection Projection = BuildVerificationProjection(Input);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::CODE_CARD), VERIFICATION_CODE_LENGTH);
+		ExpectChatHeadsFree(Projection, Input.m_aVisualId, 0, "verification room");
+	}
+
+	// The lobby: three seat avatars, JOIN, SPECTATE and the three AI switches.
+	{
+		CTableSession Session;
+		ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+		CVisualIdentity aIdentity[MAX_SEATS];
+		for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+		{
+			aIdentity[Seat].m_Valid = true;
+			str_format(aIdentity[Seat].m_aName, sizeof(aIdentity[Seat].m_aName), "player-%d", Seat);
+			str_copy(aIdentity[Seat].m_aSkin, "default", sizeof(aIdentity[Seat].m_aSkin));
+		}
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[0] = true;
+		CTestInput Test;
+		BuildVisualIdMap(aOccupied, 0, Test.m_Input.m_aVisualId);
+		Test.m_Input.m_ViewerClientId = 0;
+		Test.m_Input.m_SeatCount = Session.SeatCount();
+		Test.m_Input.m_pSeatIdentity = aIdentity;
+		Test.m_Input.m_aButtons[1] = true;
+		Test.m_Input.m_apButtonNames[1] = "Join";
+		Test.m_Input.m_aButtons[2] = true;
+		Test.m_Input.m_apButtonNames[2] = "Spectate";
+		Test.m_Input.m_SeatTogglesEnabled = true;
+		for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+			Test.m_Input.m_aSeatToggleVisible[Seat] = true;
+		const CProjection Projection = BuildLobbyProjection(Test.m_Input);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::LOBBY_AVATAR), Session.SeatCount());
+		ASSERT_EQ(CountSeatToggles(Projection), Session.SeatCount());
+		ExpectChatHeadsFree(Projection, Test.m_Input.m_aVisualId, 0, "lobby");
+	}
+
+	// The seated view during a hand: own hand as faces, the played cards, the
+	// bottom cards, the two seat labels, the four phase buttons and LEAVE.
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	// One played card has to exist, because its slot is the one a verification
+	// code card borrows and the one that collided with the author id before.
+	const int LeadSeat = Session.ActingSeat();
+	ASSERT_GE(LeadSeat, 0);
+	{
+		std::vector<CCard> Play{Session.Seat(LeadSeat).m_Hand.front()};
+		char aError[128] = "";
+		ASSERT_TRUE(Session.Play(LeadSeat, Play, aError, sizeof(aError))) << aError;
+	}
+	const int ViewerSeat = Session.ActingSeat();
+	ASSERT_GE(ViewerSeat, 0);
+	{
+		CTestInput Test;
+		Test.SyncWithSession(Session);
+		Test.m_Input.m_VisibleHandCards = MAX_HAND_CARDS;
+		Test.m_Input.m_ViewerActs = true;
+		Test.m_Input.m_TableLeaveEnabled = true;
+		for(int Button = 0; Button < 4; Button++)
+		{
+			Test.m_Input.m_aButtons[Button] = true;
+			Test.m_Input.m_apButtonNames[Button] = Button == 1 ? "Play" : "Pass";
+		}
+		const CProjection Projection = BuildProjection(Session, ViewerSeat, Test.m_Input);
+		ASSERT_EQ(CountRole(Projection, EVisualRole::AVATAR), 3);
+		ASSERT_GT(CountRole(Projection, EVisualRole::CARD_FACE), 0);
+		ASSERT_GT(CountRole(Projection, EVisualRole::PLAYED_CARD), 0);
+		ExpectChatHeadsFree(Projection, Test.m_Input.m_aVisualId, 0, "seated table");
+	}
+
+	// The spectator view of the same hand: every seat as a fan of backs, the
+	// bottom cards and the watcher ring with its overflow indicator.
+	{
+		CTestInput Test = MakeSpectatorInput(CVisualId::SPECTATORS_SHOWN + 1);
+		FillSpectator(Test, CVisualId::SPECTATORS_SHOWN + 1);
+		Test.SyncWithSession(Session);
+		Test.m_Input.m_VisibleHandCards = 0;
+		const CProjection Projection = BuildProjection(Session, -1, Test.m_Input);
+		EXPECT_TRUE(Projection.m_PublicOnly);
+		ASSERT_EQ(static_cast<int>(SpectatorTees(Projection).size()), CVisualId::SPECTATORS_SHOWN + 1);
+		ExpectChatHeadsFree(Projection, Test.m_Input.m_aVisualId, 0, "spectator table");
 	}
 }
 

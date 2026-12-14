@@ -245,8 +245,6 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 		m_aRegion[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectateReturn[Client] = doudizhu::ERegion::LOBBY;
 		m_aSpectatorRouteTick[Client] = -1;
-		m_aSystemAuthorId[Client] = -1;
-		m_aSystemAuthorTick[Client] = -1;
 		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
 		{
 			m_aSpectatorRouteId[Client][Index] = -1;
@@ -330,8 +328,6 @@ void CGameControllerDouDizhu::OnReset()
 		m_aTestSpectatorActionCooldown[Client] = 0;
 		m_aSpectatorJumpTick[Client] = 0;
 		m_aSpectatorRouteTick[Client] = -1;
-		m_aSystemAuthorId[Client] = -1;
-		m_aSystemAuthorTick[Client] = -1;
 		for(int Index = 0; Index < doudizhu::CVisualId::SPECTATORS_SHOWN; Index++)
 		{
 			m_aSpectatorRouteId[Client][Index] = -1;
@@ -1906,6 +1902,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	{
 		m_aChatHeadId[ClientId][Head] = -1;
 		m_aChatHeadTick[ClientId][Head] = -1;
+		m_aChatHeadSequence[ClientId][Head] = -1;
 	}
 	for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
 	{
@@ -1915,8 +1912,6 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	// The beans belong to the exact name, so the cache is bound here and the read
 	// runs in the database thread. A new connection on a reused client id starts
 	// from its own name, never from the total of the previous occupant.
-	m_aSystemAuthorId[ClientId] = -1;
-	m_aSystemAuthorTick[ClientId] = -1;
 	if(m_Points != nullptr)
 		m_Points->Load(ClientId, Server()->ClientName(ClientId), Server()->Tick());
 
@@ -1998,8 +1993,6 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	// already queued keeps running in the write queue of m_Points.
 	if(m_Points != nullptr)
 		m_Points->Disconnect(ClientId);
-	m_aSystemAuthorId[ClientId] = -1;
-	m_aSystemAuthorTick[ClientId] = -1;
 
 	// The loading state and the flow belong to the connection.
 	m_ResourceRoom.Clear(ClientId);
@@ -2038,6 +2031,7 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	{
 		m_aChatHeadId[ClientId][Head] = -1;
 		m_aChatHeadTick[ClientId][Head] = -1;
+		m_aChatHeadSequence[ClientId][Head] = -1;
 	}
 	// A message that is still waiting for this receiver cannot be delivered any
 	// more; marking it served keeps the slot FIFO moving.
@@ -3631,8 +3625,10 @@ bool CGameControllerDouDizhu::QueueChat(int ChatterClientId, int Team, const cha
 	Message.m_Team = Team;
 	Message.m_VersionFlags = VersionFlags;
 	Message.m_QueuedTick = Server()->Tick();
-	Message.m_Slot = doudizhu::FIRST_CHAT_PROXY_SLOT +
-		Message.m_Sequence % (doudizhu::CVisualId::CHAT_HEADS - doudizhu::FIRST_CHAT_PROXY_SLOT);
+	// Players, spectators and the server author draw from one rotation: a slot
+	// only ever carries one identity, so sharing the pool is what keeps the
+	// identities from colliding, not a separate reserve.
+	Message.m_Slot = Message.m_Sequence % doudizhu::CVisualId::CHAT_HEADS;
 	str_copy(Message.m_aText, pText, sizeof(Message.m_aText));
 	CaptureMessageIdentity(Message);
 
@@ -3658,8 +3654,9 @@ bool CGameControllerDouDizhu::QueueChat(int ChatterClientId, int Team, const cha
 
 // Queues one server written line for a single receiver. It is not chat between
 // players: the client renders it as a received private message, whose author is
-// the projected "system" identity of SnapChatHeads rather than a real client.
-// No identity is captured, because the author does not belong to a connection.
+// the "system" identity. The identity is captured here in the language of the
+// receiver and the line takes the next slot of the same rotation a player line
+// uses, so SnapChatHeads projects it exactly like any other speaker.
 bool CGameControllerDouDizhu::QueueSystemWhisper(int ClientId, const char *pEnglish, const char *pChinese)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
@@ -3684,6 +3681,7 @@ bool CGameControllerDouDizhu::QueueSystemWhisper(int ClientId, const char *pEngl
 
 	CQueuedChat &Message = m_aQueuedChat[Entry];
 	Message = CQueuedChat{};
+	const doudizhu::ELanguage Language = LanguageFor(ClientId);
 	Message.m_Active = true;
 	Message.m_SystemMessage = true;
 	Message.m_Sequence = m_QueuedChatSequence++;
@@ -3691,8 +3689,9 @@ bool CGameControllerDouDizhu::QueueSystemWhisper(int ClientId, const char *pEngl
 	Message.m_Team = TEAM_WHISPER_RECV;
 	Message.m_VersionFlags = CGameContext::FLAG_SIX;
 	Message.m_QueuedTick = Server()->Tick();
-	Message.m_Slot = doudizhu::SYSTEM_AUTHOR_SLOT;
-	str_copy(Message.m_aText, doudizhu::Text(LanguageFor(ClientId), pEnglish, pChinese), sizeof(Message.m_aText));
+	Message.m_Slot = Message.m_Sequence % doudizhu::CVisualId::CHAT_HEADS;
+	Message.m_Identity = doudizhu::SystemAuthorIdentity(Language);
+	str_copy(Message.m_aText, doudizhu::Text(Language, pEnglish, pChinese), sizeof(Message.m_aText));
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
 		Message.m_aPending[Client] = Client == ClientId;
@@ -3861,42 +3860,16 @@ void CGameControllerDouDizhu::SnapChatIdentity(int Id, const doudizhu::CVisualId
 // viewer. The identity is re-sent on every snapshot while the message waits,
 // because the client drops a name it no longer receives a player info for.
 //
-// The first slot belongs to the "system" author of the server written private
-// messages and is never used by a player line. Outside the resource room it is
-// free in every projection; the resource room borrows most slots for its list,
-// so SystemAuthorSlot moves the author to a slot the list did not reach.
-void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick, const doudizhu::CProjection &Projection)
+// Every view uses the same four slots: the projection of the table, the lobby,
+// the verification room and the resource room leaves them free, so a line of a
+// player, of a spectator or of the server author is projected the same way and
+// the flow of the viewer does not matter here.
+void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick)
 {
 	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
 		return;
 
-	const bool ResourceRoom = m_aFlow[ViewerClientId] == EClientFlow::RESOURCE;
-	const int AuthorSlot = doudizhu::SystemAuthorSlot(Projection, m_aVisualId, ResourceRoom);
-	const int AuthorId = AuthorSlot >= 0 ? m_aVisualId[AuthorSlot] : -1;
-	if(m_aSystemAuthorId[ViewerClientId] != AuthorId)
-	{
-		// The view now maps another id to the author. The identity the receiver was
-		// shown belongs to the old id, so the waiting window restarts.
-		m_aSystemAuthorId[ViewerClientId] = AuthorId;
-		m_aSystemAuthorTick[ViewerClientId] = -1;
-	}
-	if(AuthorId >= 0)
-	{
-		// Snapped on every frame rather than only while a line waits: the client
-		// drops a client info it stops receiving, and the identity has to be on the
-		// wire before the message that names it.
-		SnapChatIdentity(AuthorId, doudizhu::SystemAuthorIdentity(LanguageFor(ViewerClientId)));
-		if(m_aSystemAuthorTick[ViewerClientId] < 0)
-			m_aSystemAuthorTick[ViewerClientId] = ServerTick;
-	}
-
-	// The resource room borrows the remaining chat slots for its 79 entries, so a
-	// stand-in with the same id would overwrite a resource picture. Only the
-	// system author above is projected there; player lines wait instead.
-	if(ResourceRoom)
-		return;
-
-	for(int Slot = doudizhu::FIRST_CHAT_PROXY_SLOT; Slot < doudizhu::CVisualId::CHAT_HEADS; Slot++)
+	for(int Slot = 0; Slot < doudizhu::CVisualId::CHAT_HEADS; Slot++)
 	{
 		int Oldest = -1;
 		for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
@@ -3929,15 +3902,32 @@ void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick, 
 // that keeps the receiver's client info ahead of the message in practice
 // without widening the server interface. It is not a strict ordering guarantee
 // between an unreliable snapshot and a vital chat message.
+//
+// The queue is drained in sequence order, not in array order. Player lines and
+// server authored lines share one rotation of slots, so two lines can become
+// ready in the same tick; sending them by sequence keeps a multi line message,
+// such as the three lines of the skin hint, in the order it was written.
 void CGameControllerDouDizhu::FlushQueuedChat(int ServerTick)
 {
 	// A line that no receiver can be served for must not block its slot forever,
-	// for example while the only receiver sits in the resource room.
+	// for example while the receiver is disconnected or has not rebuilt its id
+	// map yet.
 	constexpr int MAX_AGE_TICKS = 15 * 50;
 
+	int aOrder[MAX_QUEUED_CHATS];
+	int OrderCount = 0;
 	for(int Index = 0; Index < MAX_QUEUED_CHATS; Index++)
 	{
-		CQueuedChat &Message = m_aQueuedChat[Index];
+		if(m_aQueuedChat[Index].m_Active)
+			aOrder[OrderCount++] = Index;
+	}
+	std::sort(aOrder, aOrder + OrderCount, [this](int Left, int Right) {
+		return m_aQueuedChat[Left].m_Sequence < m_aQueuedChat[Right].m_Sequence;
+	});
+
+	for(int Position = 0; Position < OrderCount; Position++)
+	{
+		CQueuedChat &Message = m_aQueuedChat[aOrder[Position]];
 		if(!Message.m_Active)
 			continue;
 
@@ -3947,44 +3937,23 @@ void CGameControllerDouDizhu::FlushQueuedChat(int ServerTick)
 		{
 			if(!Message.m_aPending[Client])
 				continue;
-			if(Message.m_SystemMessage)
+			// Both kinds of line are dropped for the same reasons; only the reason
+			// a live client still counts as unreachable differs. Guidance of this
+			// game type has to reach the receiver even with DND or whispers turned
+			// off, but it still needs a live 0.6 client that the projected author
+			// id belongs to, while a player line keeps the stock receive filter.
+			const bool Sixup = Message.m_SystemMessage && Server()->IsSixup(Client);
+			const bool Dropping = Expired || GameServer()->m_apPlayers[Client] == nullptr || Sixup ||
+				(!Message.m_SystemMessage && !ReceivesChat(Client, Message.m_Team, Message.m_VersionFlags));
+			if(Dropping)
 			{
-				// Guidance of this game type: it must reach the receiver even with
-				// DND or whispers turned off, but it still needs a live 0.6 client
-				// that the projected author id belongs to.
-				if(Expired || GameServer()->m_apPlayers[Client] == nullptr || Server()->IsSixup(Client))
+				if(Message.m_SystemMessage)
 				{
 					log_warn("doudizhu", "system chat dropped; slot=%d seq=%d receiver=%d reason=%s",
 						Message.m_Slot, Message.m_Sequence, Client,
 						Expired ? "expired" : (GameServer()->m_apPlayers[Client] == nullptr ? "left" : "sixup"));
-					Message.m_aPending[Client] = false;
-					Message.m_aSent[Client] = true;
-					continue;
 				}
-				const int AuthorId = m_aSystemAuthorId[Client];
-				const int AuthorTick = m_aSystemAuthorTick[Client];
-				if(AuthorId < 0 || AuthorTick < 0 || ServerTick <= AuthorTick + 2)
-				{
-					AnyPending = true;
-					continue;
-				}
-				CNetMsg_Sv_Chat Out;
-				Out.m_Team = TEAM_WHISPER_RECV;
-				Out.m_ClientId = AuthorId;
-				Out.m_pMessage = Message.m_aText;
-				Server()->SendPackMsg(&Out, MSGFLAG_VITAL | MSGFLAG_NORECORD, Client);
-				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
-					log_info("doudizhu-test", "system chat delivered; slot=%d seq=%d author_id=%d receiver=%d",
-						Message.m_Slot, Message.m_Sequence, AuthorId, Client);
-				Message.m_aPending[Client] = false;
-				Message.m_aSent[Client] = true;
-				continue;
-			}
-			const bool Dropping = Expired || GameServer()->m_apPlayers[Client] == nullptr ||
-				!ReceivesChat(Client, Message.m_Team, Message.m_VersionFlags);
-			if(Dropping)
-			{
-				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+				else if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 				{
 					const char *pReason = Expired ? "expired" :
 						(GameServer()->m_apPlayers[Client] == nullptr ? "left" : "out-of-range");
@@ -3995,8 +3964,9 @@ void CGameControllerDouDizhu::FlushQueuedChat(int ServerTick)
 				Message.m_aSent[Client] = true;
 				continue;
 			}
-			// The slot may not carry a stand-in for this receiver yet: the
-			// resource room borrows it, or the id map has not been rebuilt.
+			// The slot may not carry a stand-in for this receiver yet: the id map
+			// has not been rebuilt, or the line is newer than the identity that
+			// the slot currently shows.
 			const int Slot = Message.m_Slot;
 			const int Id = m_aChatHeadId[Client][Slot];
 			const int IdentityTick = m_aChatHeadTick[Client][Slot];
@@ -4012,14 +3982,18 @@ void CGameControllerDouDizhu::FlushQueuedChat(int ServerTick)
 			}
 
 			CNetMsg_Sv_Chat Out;
-			Out.m_Team = Message.m_Team == TEAM_ALL ? 0 : 1;
+			Out.m_Team = Message.m_SystemMessage ? TEAM_WHISPER_RECV : (Message.m_Team == TEAM_ALL ? 0 : 1);
 			Out.m_ClientId = Id;
 			Out.m_pMessage = Message.m_aText;
 			Server()->SendPackMsg(&Out, MSGFLAG_VITAL | MSGFLAG_NORECORD, Client);
 			if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 			{
-				log_info("doudizhu-test", "chat delivered; slot=%d seq=%d proxy_id=%d receiver=%d",
-					Message.m_Slot, Message.m_Sequence, Id, Client);
+				if(Message.m_SystemMessage)
+					log_info("doudizhu-test", "system chat delivered; slot=%d seq=%d author_id=%d receiver=%d",
+						Message.m_Slot, Message.m_Sequence, Id, Client);
+				else
+					log_info("doudizhu-test", "chat delivered; slot=%d seq=%d proxy_id=%d receiver=%d",
+						Message.m_Slot, Message.m_Sequence, Id, Client);
 			}
 			Message.m_aPending[Client] = false;
 			Message.m_aSent[Client] = true;
@@ -4525,8 +4499,6 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 		m_aQueuedChat[Index].m_aPending[ClientId] = false;
 		m_aQueuedChat[Index].m_aSent[ClientId] = true;
 	}
-	m_aSystemAuthorId[ClientId] = -1;
-	m_aSystemAuthorTick[ClientId] = -1;
 
 	// Player state that outlives a respawn. The AFK mark of the stock join path is
 	// cleared like on a fresh connection; the emote override and the cached target
@@ -5389,7 +5361,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	// Chat stand-ins are snapped in the same tick as the rest of the view, so a
 	// queued line can be delivered once the receiver has had the identity.
 	if(SnappingClient >= 0)
-		SnapChatHeads(SnappingClient, ServerTick, Projection);
+		SnapChatHeads(SnappingClient, ServerTick);
 
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		DumpProjectionForTest(SnappingClient, Projection);

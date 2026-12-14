@@ -285,39 +285,6 @@ CVisualIdentity SystemAuthorIdentity(ELanguage Language)
 	return Identity;
 }
 
-int SystemAuthorSlot(const CProjection &Projection, const int *pVisualId, bool ResourceRoom)
-{
-	if(pVisualId == nullptr)
-		return -1;
-	if(!ResourceRoom)
-		return SYSTEM_AUTHOR_SLOT;
-
-	// The resource room draws its 79 entries from borrowed table slots, so the
-	// ordinary chat slot can already carry a skin picture. Scan backwards over the
-	// logical slots and take the first one the list did not reach in this frame:
-	// a mapped id has to exist, and no projected object may already own it. The
-	// scan starts at the end because the entries fill the slot order from the
-	// front, so the tail is the part of the range the list reaches last, and a
-	// crowded server that leaves the tail unmapped is handled by the id check.
-	for(int Slot = CVisualId::COUNT - 1; Slot >= 0; Slot--)
-	{
-		if(pVisualId[Slot] < 0)
-			continue;
-		bool Used = false;
-		for(const CVisualTee &Tee : Projection.m_Tees)
-		{
-			if(Tee.m_Id == pVisualId[Slot])
-			{
-				Used = true;
-				break;
-			}
-		}
-		if(!Used)
-			return Slot;
-	}
-	return -1;
-}
-
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)
 {
 	int Next = 0;
