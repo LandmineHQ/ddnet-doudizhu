@@ -1123,3 +1123,136 @@ TEST(DouDizhuSession, SaturatingAddKeepsExtremesInsteadOfWrapping)
 	EXPECT_EQ(SaturatingAdd(static_cast<int64_t>(5), static_cast<int64_t>(-10)), -5);
 	EXPECT_EQ(SaturatingAdd(static_cast<int64_t>(1) << 40, -(static_cast<int64_t>(1) << 40)), 0);
 }
+
+// A mid-hand leave hands the seat to the server only for the running hand. Once
+// that hand settles and returns to LOBBY, the handoff mark and temporary bot
+// flag must clear so the seat can be joined again; repeating mid-hand leaves
+// across more hands than there are seats must never lock the lobby out of JOIN.
+TEST(DouDizhuSession, HandoffClearsWhenHandReturnsToLobbyAcrossRepeatedHands)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	EXPECT_FALSE(Session.HandOffSeat(0)) << "a lobby seat is released, not handed off";
+
+	// Mirror a server with sv_ddz_bots 1: all empty seats are filled with
+	// ordinary bots before a human presses JOIN.
+	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+		Session.SetBot(Seat, true);
+
+	for(int Round = 0; Round < 5; Round++)
+	{
+		ASSERT_EQ(Session.State(), ESessionState::LOBBY) << "round " << Round;
+		const int JoinedSeat = Session.PickJoinableSeat();
+		ASSERT_GE(JoinedSeat, 0) << "lobby lost JOIN after " << Round << " handed off hands";
+
+		Session.SetBot(JoinedSeat, false);
+		ASSERT_TRUE(Session.SetSeatClient(JoinedSeat, CLIENT_A));
+		Session.SetConnected(JoinedSeat, true);
+		char aError[128] = "";
+		ASSERT_TRUE(Session.Ready(JoinedSeat, aError, sizeof(aError))) << aError;
+
+		ASSERT_NE(AdvanceTo(Session, ESessionState::BIDDING), -1) << "round " << Round;
+		BidThreeAndSkipReveal(Session);
+		ASSERT_EQ(Session.State(), ESessionState::PLAYING) << "round " << Round;
+
+		// Leave mid hand and hand the seat to the server bot.
+		ASSERT_TRUE(Session.HandOffSeat(JoinedSeat)) << "round " << Round;
+		EXPECT_TRUE(Session.IsBot(JoinedSeat));
+		EXPECT_TRUE(Session.IsHandoff(JoinedSeat));
+		EXPECT_EQ(Session.ClientInSeat(JoinedSeat), -1);
+		EXPECT_EQ(Session.PickJoinableSeat(), -1) << "no join while the hand is running";
+
+		// Let the three bot seats finish the hand via timeouts through SETTLING
+		// and back to LOBBY.
+		ASSERT_NE(AdvanceTo(Session, ESessionState::SETTLING, 2000), -1) << "round " << Round;
+		ASSERT_NE(AdvanceTo(Session, ESessionState::LOBBY, 200), -1) << "round " << Round;
+
+		// The temporary handoff seat is cleared back to empty, while the other two
+		// ordinary bot seats remain ready and non-handoff.
+		for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+		{
+			EXPECT_FALSE(Session.IsHandoff(Seat)) << "round " << Round << " seat " << Seat;
+			if(Seat == JoinedSeat)
+			{
+				EXPECT_FALSE(Session.IsBot(Seat)) << "round " << Round << " seat " << Seat;
+				EXPECT_FALSE(Session.Seat(Seat).m_Ready) << "round " << Round << " seat " << Seat;
+			}
+			else
+			{
+				EXPECT_TRUE(Session.IsBot(Seat)) << "round " << Round << " seat " << Seat;
+				EXPECT_TRUE(Session.Seat(Seat).m_Ready) << "round " << Round << " seat " << Seat;
+			}
+		}
+
+		// Refill bots like FillBots() does with sv_ddz_bots 1: every seat is a
+		// normal bot again, and JOIN stays available.
+		EXPECT_EQ(Session.PickJoinableSeat(), JoinedSeat) << "empty chair is preferred before bot refill";
+		Session.SetBot(JoinedSeat, true);
+		EXPECT_FALSE(Session.IsHandoff(JoinedSeat));
+		EXPECT_GE(Session.PickJoinableSeat(), 0) << "normal bots must remain joinable in round " << Round;
+	}
+}
+
+// Hitting the redeal cap resets BIDDING straight back to LOBBY without passing
+// through SETTLING. A seat handed off during bidding must still clear its
+// handoff mark on that reset.
+TEST(DouDizhuSession, HandoffClearsAfterRedealCapResetToLobby)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	Session.SetBot(1, true);
+	Session.SetBot(2, true);
+	ASSERT_TRUE(Session.SetSeatClient(0, CLIENT_A));
+	Session.SetConnected(0, true);
+	char aError[128] = "";
+	ASSERT_TRUE(Session.Ready(0, aError, sizeof(aError))) << aError;
+	ASSERT_NE(AdvanceTo(Session, ESessionState::BIDDING), -1);
+
+	ASSERT_TRUE(Session.HandOffSeat(0));
+	EXPECT_TRUE(Session.IsHandoff(0));
+
+	int Guard = 0;
+	while(Session.State() != ESessionState::LOBBY)
+	{
+		ASSERT_LT(++Guard, 200) << "stuck in " << SessionStateName(Session.State());
+		if(Session.State() == ESessionState::BIDDING)
+		{
+			const int Seat = Session.ActingSeat();
+			ASSERT_GE(Seat, 0);
+			ASSERT_TRUE(Session.Bid(Seat, 0, aError, sizeof(aError))) << aError;
+		}
+		else
+		{
+			Session.Tick();
+		}
+	}
+
+	EXPECT_FALSE(Session.IsHandoff(0));
+	EXPECT_FALSE(Session.IsBot(0));
+	EXPECT_EQ(Session.PickJoinableSeat(), 0);
+}
+
+// Leaving during the SETTLING display window still calls HandOffSeat because
+// the session has not left SETTLING yet; returning to LOBBY must release it.
+TEST(DouDizhuSession, HandoffDuringSettlingClearsWhenReturningToLobby)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	Session.SetBot(1, true);
+	Session.SetBot(2, true);
+	ASSERT_TRUE(Session.SetSeatClient(0, CLIENT_A));
+	Session.SetConnected(0, true);
+	char aError[128] = "";
+	ASSERT_TRUE(Session.Ready(0, aError, sizeof(aError))) << aError;
+	ASSERT_NE(AdvanceTo(Session, ESessionState::BIDDING), -1);
+	BidThreeAndSkipReveal(Session);
+	ASSERT_NE(AdvanceTo(Session, ESessionState::SETTLING, 2000), -1);
+
+	ASSERT_TRUE(Session.HandOffSeat(0));
+	EXPECT_TRUE(Session.IsHandoff(0));
+	ASSERT_NE(AdvanceTo(Session, ESessionState::LOBBY, 200), -1);
+
+	EXPECT_FALSE(Session.IsHandoff(0));
+	EXPECT_FALSE(Session.IsBot(0));
+	EXPECT_EQ(Session.PickJoinableSeat(), 0);
+}

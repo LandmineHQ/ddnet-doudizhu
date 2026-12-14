@@ -182,6 +182,7 @@ bool CTableSession::SetSeatClient(int Seat, int ClientId)
 	m_aSeats[Seat].m_ClientId = ClientId;
 	m_aSeats[Seat].m_Connected = true;
 	m_aSeats[Seat].m_Ready = false;
+	m_aSeats[Seat].m_Handoff = false;
 	return true;
 }
 
@@ -193,6 +194,7 @@ void CTableSession::ClearSeat(int Seat)
 	m_aSeats[Seat].m_ClientId = -1;
 	m_aSeats[Seat].m_Connected = false;
 	m_aSeats[Seat].m_Ready = false;
+	m_aSeats[Seat].m_Handoff = false;
 	// A released seat must not keep the cards of a hand nobody is playing any
 	// more: the next owner would otherwise receive a stale hand. Scores and the
 	// last delta stay, because the table keeps showing the running result.
@@ -241,12 +243,51 @@ void CTableSession::SetBot(int Seat, bool Bot)
 	}
 	else
 	{
+		m_aSeats[Seat].m_Handoff = false;
 		if(m_aSeats[Seat].m_ClientId < 0)
 		{
 			m_aSeats[Seat].m_Connected = false;
 			m_aSeats[Seat].m_Ready = false;
 		}
 	}
+}
+
+bool CTableSession::IsHandoff(int Seat) const
+{
+	if(Seat < 0 || Seat >= MAX_SEATS)
+		return false;
+	return m_aSeats[Seat].m_Handoff;
+}
+
+bool CTableSession::HandOffSeat(int Seat)
+{
+	if(Seat < 0 || Seat >= MAX_SEATS)
+		return false;
+	if(m_State == ESessionState::LOBBY)
+		return false;
+	SetBot(Seat, true);
+	m_aSeats[Seat].m_Handoff = true;
+	return true;
+}
+
+int CTableSession::PickJoinableSeat() const
+{
+	if(m_State != ESessionState::LOBBY)
+		return -1;
+	for(int Seat = 0; Seat < m_Config.m_SeatCount; Seat++)
+	{
+		if(m_aSeats[Seat].m_ClientId < 0 && !m_aSeats[Seat].m_Bot)
+			return Seat;
+	}
+	for(int Seat = 0; Seat < m_Config.m_SeatCount; Seat++)
+	{
+		if(m_aSeats[Seat].m_ClientId >= 0)
+			continue;
+		if(!m_aSeats[Seat].m_Bot || m_aSeats[Seat].m_Handoff)
+			continue;
+		return Seat;
+	}
+	return -1;
 }
 
 bool CTableSession::HasHumanSeat() const
@@ -1106,14 +1147,34 @@ bool CTableSession::Settle(char *pError, int ErrorSize)
 	return true;
 }
 
-void CTableSession::EndHandToLobby()
+void CTableSession::PrepareSeatsForLobby()
 {
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		if(m_aSeats[Seat].m_Handoff)
+		{
+			// A handoff only exists so the server can finish the hand the client
+			// left mid round. Once the hand ends (through settlement or the redeal
+			// cap), drop both the handoff mark and the temporary bot seat so the
+			// seat can be joined again in the next lobby instead of locking the
+			// table out of JOIN.
+			m_aSeats[Seat].m_Handoff = false;
+			m_aSeats[Seat].m_Bot = false;
+			m_aSeats[Seat].m_Connected = false;
+			m_aSeats[Seat].m_Ready = false;
+			continue;
+		}
 		// A bot seat stays ready. Clearing it here cannot be recovered: DriveBotSeat
 		// has no lobby action and FillBots skips seats that are already bots, so a
 		// cleared bot seat would hold a full table in the lobby until a human toggled
 		// it to human and back. Only a human has to ready up again.
 		m_aSeats[Seat].m_Ready = m_aSeats[Seat].m_Bot;
+	}
+}
+
+void CTableSession::EndHandToLobby()
+{
+	PrepareSeatsForLobby();
 	ResetHandState();
 	EnterState(ESessionState::LOBBY, -1);
 }
@@ -1196,11 +1257,7 @@ CSettleResult CTableSession::ComputeSettle(const CConfig &Config, int BidMultipl
 
 void CTableSession::ResetToLobby()
 {
-	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
-		// Same rule as EndHandToLobby: a bot seat is already present and ready,
-		// and nothing in the lobby path sets it ready again. Clearing it here
-		// would leave a full table unready after the redeal cap is hit.
-		m_aSeats[Seat].m_Ready = m_aSeats[Seat].m_Bot;
+	PrepareSeatsForLobby();
 	ResetHandState();
 	EnterState(ESessionState::LOBBY, -1);
 }

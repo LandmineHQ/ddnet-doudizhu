@@ -162,9 +162,6 @@ private:
 	// Display identity per seat, refreshed from the real client while it holds
 	// the seat and replaced by a generated AI identity once the server drives it.
 	doudizhu::CVisualIdentity m_aSeatIdentity[doudizhu::MAX_SEATS];
-	// Set for a seat whose client left mid hand. The server finishes the hand on
-	// that seat even when `sv_ddz_bots` is off.
-	bool m_aSeatHandoff[doudizhu::MAX_SEATS] = {false, false, false, false};
 
 	// Client the current projection input is being built for.
 	int m_ProjectionClientId = -1;
@@ -395,6 +392,7 @@ private:
 	void UpdateSeatIdentities();
 	void RefreshSeatIdentity(int Seat);
 	void ReleaseSeatToLobby(int ClientId, int Seat);
+	void SyncReleasedHandoffSeats();
 	void HandOffSeat(int ClientId, int Seat);
 	void MoveClientToLobby(int ClientId);
 	// The one way out of a seat, shared by the kill key and the table's LEAVE

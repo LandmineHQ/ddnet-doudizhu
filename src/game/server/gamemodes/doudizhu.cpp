@@ -287,7 +287,6 @@ void CGameControllerDouDizhu::OnReset()
 		m_aSeatIsBot[Seat] = false;
 		m_Session.SetBot(Seat, false);
 		ClearSelection(Seat);
-		m_aSeatHandoff[Seat] = false;
 		m_aSeatIdentity[Seat] = doudizhu::CVisualIdentity{};
 		m_aSeatOwnerName[Seat][0] = '\0';
 		m_aSeatOwnerClient[Seat] = -1;
@@ -919,7 +918,7 @@ void CGameControllerDouDizhu::DriveHandoffForTest(int ClientId)
 
 	// The seat is gone from the client and the server took it over: that pair is
 	// exactly what the handoff is supposed to produce.
-	if(Step >= 1 && !IsSeatedClient(ClientId) && m_aSeatHandoff[Seat])
+	if(Step >= 1 && !IsSeatedClient(ClientId) && m_Session.IsHandoff(Seat))
 	{
 		m_aTestHandoffDone[ClientId] = true;
 		m_aTestHandoffStep[ClientId] = 0;
@@ -1480,8 +1479,10 @@ void CGameControllerDouDizhu::Tick()
 	// Leaving the settlement returns every seated human to the lobby. The seats
 	// themselves are released here rather than in the session, because the session
 	// keeps the score: only the client binding and the cards of the finished hand
-	// are dropped, and a handed off seat stays a server driven seat for the next
-	// hand.
+	// are dropped. Handed off seats already had their temporary handoff and bot
+	// flags cleared by EndHandToLobby; SyncReleasedHandoffSeats below completes
+	// their controller-side release so FillBots can either refill a normal
+	// joinable AI seat or leave the chair empty.
 	if(PreviousState == ESessionState::SETTLING && m_Session.State() == ESessionState::LOBBY)
 	{
 		// The transition itself is logged here: the human facing "hand finished"
@@ -1559,6 +1560,7 @@ void CGameControllerDouDizhu::Tick()
 	// lobby start, so a seat that becomes ready on this tick can start the hand on
 	// the same tick instead of waiting for the next one.
 	TickAutoReady();
+	SyncReleasedHandoffSeats();
 
 	// Server driven seats, for a table that a single human plays alone and for a
 	// seat whose client left in the middle of a hand. The fill only happens in
@@ -1569,7 +1571,16 @@ void CGameControllerDouDizhu::Tick()
 		FillBots();
 		StartHandWhenLobbyReady();
 		char aBotError[128] = "";
+		const doudizhu::ESessionState BeforeBot = m_Session.State();
 		DriveBotSeat(aBotError, sizeof(aBotError));
+		if(BeforeBot != ESessionState::LOBBY && m_Session.State() == ESessionState::LOBBY)
+		{
+			// A bidding round can return straight to LOBBY when the redeal cap
+			// is hit on a bot pass; finish releasing any handed off seat in the
+			// same tick so the next snapshot immediately offers JOIN.
+			SyncReleasedHandoffSeats();
+			FillBots();
+		}
 	}
 
 	// The flow of every client has to follow the facts after the session moved:
@@ -1762,34 +1773,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 		return false;
 	}
 
-	int Seat = -1;
-	for(int Candidate = 0; Candidate < m_Session.SeatCount(); Candidate++)
-	{
-		if(m_Session.ClientInSeat(Candidate) < 0 && !m_Session.IsBot(Candidate))
-		{
-			Seat = Candidate;
-			break;
-		}
-	}
-	if(Seat < 0)
-	{
-		for(int Candidate = 0; Candidate < m_Session.SeatCount(); Candidate++)
-		{
-			if(m_Session.ClientInSeat(Candidate) >= 0)
-				continue;
-			if(!m_Session.IsBot(Candidate))
-				continue;
-			// A seat a hand is still running on cannot be handed to a new player:
-			// its cards belong to the running hand, not to the chair. An AI seat
-			// that a player explicitly switched on is joinable again in the lobby,
-			// otherwise a table with one human and two explicit bots would have no
-			// way to seat a second human until both bots were toggled by hand.
-			if(m_aSeatHandoff[Candidate])
-				continue;
-			Seat = Candidate;
-			break;
-		}
-	}
+	const int Seat = m_Session.PickJoinableSeat();
 
 	if(Seat < 0)
 	{
@@ -1808,7 +1792,6 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	// A client now owns the seat, so a stale "keep this seat empty" choice of the
 	// previous lobby must not apply to it.
 	m_aBotChoice[Seat] = -1;
-	m_aSeatHandoff[Seat] = false;
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
 
@@ -2814,7 +2797,7 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 		{
 			if(m_Session.ClientInSeat(Seat) >= 0)
 				continue;
-			if(m_aSeatHandoff[Seat])
+			if(m_Session.IsHandoff(Seat))
 				continue;
 			m_ProjectionInput.m_aSeatToggleVisible[Seat] = true;
 			m_ProjectionInput.m_aSeatBotChoices[Seat] = m_Session.IsBot(Seat);
@@ -4288,11 +4271,11 @@ void CGameControllerDouDizhu::RefreshSeatIdentity(int Seat)
 		return;
 	doudizhu::CVisualIdentity Identity;
 	// A server driven seat is decided first. `SetBot` clears the client id, and a
-	// handoff keeps `m_aSeatHandoff` even while the old client is still connected,
+	// handoff keeps `IsHandoff` even while the old client is still connected,
 	// so checking the client first would keep showing the human who left. The
 	// seat has to read as the AI that actually plays it, in the table as well as
 	// in the lobby thumbnail.
-	if(m_Session.IsBot(Seat) || m_aSeatHandoff[Seat])
+	if(m_Session.IsBot(Seat) || m_Session.IsHandoff(Seat))
 	{
 		m_aSeatIdentity[Seat] = doudizhu::ServerDrivenIdentity(Seat);
 		return;
@@ -4334,7 +4317,6 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 	m_Session.ClearSeat(Seat);
 	m_Session.SetBot(Seat, false);
 	m_aSeatIsBot[Seat] = false;
-	m_aSeatHandoff[Seat] = false;
 	m_aBotChoice[Seat] = -1;
 	m_aLookTargetSeat[Seat] = -1;
 	ClearSelection(Seat);
@@ -4353,6 +4335,22 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 		Teams().SetForceCharacterTeam(ClientId, TEAM_FLOCK);
 	}
 	log_info("doudizhu", "seat released; seat=%d client_id=%d", Seat, ClientId);
+}
+
+// Completes the controller side release for any seat whose session side handoff
+// ended when the hand returned to LOBBY (after SETTLING or after the redeal cap).
+// EndHandToLobby and ResetToLobby already dropped m_Handoff and the temporary
+// m_Bot flag; running ReleaseSeatToLobby(-1, Seat) syncs m_aSeatIsBot,
+// m_aBotChoice and the display identity before FillBots runs.
+void CGameControllerDouDizhu::SyncReleasedHandoffSeats()
+{
+	if(m_Session.State() != ESessionState::LOBBY)
+		return;
+	for(int Seat = 0; Seat < m_Session.SeatCount(); Seat++)
+	{
+		if(m_aSeatIsBot[Seat] && !m_Session.IsBot(Seat))
+			ReleaseSeatToLobby(-1, Seat);
+	}
 }
 
 // Takes a client out of a seat. During a hand the server finishes the hand on
@@ -4377,9 +4375,8 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 		return;
 	}
 	CancelAutoReady(Seat);
-	m_Session.SetBot(Seat, true);
+	m_Session.HandOffSeat(Seat);
 	m_aSeatIsBot[Seat] = true;
-	m_aSeatHandoff[Seat] = true;
 	m_aBotChoice[Seat] = -1;
 	// The seat was played by a human until now, so it never had a level. It gets
 	// one here, from the same config a bot seat would read, and keeps it for the
@@ -4541,7 +4538,7 @@ void CGameControllerDouDizhu::StartAutoReady(int Seat)
 	if(Seat < 0 || Seat >= m_Session.SeatCount())
 		return;
 	const int ClientId = m_Session.ClientInSeat(Seat);
-	if(ClientId < 0 || m_Session.IsBot(Seat) || m_aSeatHandoff[Seat])
+	if(ClientId < 0 || m_Session.IsBot(Seat) || m_Session.IsHandoff(Seat))
 		return;
 	if(m_Session.State() != ESessionState::LOBBY)
 		return;
@@ -4577,7 +4574,7 @@ void CGameControllerDouDizhu::TickAutoReady()
 			continue;
 		const int ClientId = m_Session.ClientInSeat(Seat);
 		if(m_Session.State() != ESessionState::LOBBY || ClientId < 0 || m_Session.IsBot(Seat) ||
-			m_aSeatHandoff[Seat] || GameServer()->m_apPlayers[ClientId] == nullptr || m_Session.Seat(Seat).m_Ready)
+			m_Session.IsHandoff(Seat) || GameServer()->m_apPlayers[ClientId] == nullptr || m_Session.Seat(Seat).m_Ready)
 		{
 			CancelAutoReady(Seat);
 			continue;
@@ -4839,29 +4836,18 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 		Urls.m_HasBase ? 1 : 0, Urls.m_HasCommunity ? 1 : 0, Server()->Tick());
 }
 
-// True when the table is still in its lobby and a seat is free, which is exactly
-// the condition a client is allowed to take a seat under. A hand in progress must
-// not be joinable: taking a seat mid hand would move cards between players.
+// True when the table is still in its lobby and a seat is joinable, which is
+// exactly the condition under which a client is allowed to take a seat. A hand
+// in progress must not be joinable: taking a seat mid hand would move cards
+// between players.
 //
-// A drive seat that only the default fill created (no explicit choice by a
-// player, no handoff) does not block the join: it exists to let one human play
-// alone, so a second human takes it over. A seat that was explicitly switched to
-// AI is kept free of joins, so the switch has the effect the player asked for.
+// Both an empty chair and an ordinary bot seat are joinable in the lobby so a
+// human can always replace a bot without toggling it off first; only a handed
+// off seat that still carries a running hand is excluded, and that flag clears
+// as soon as the hand returns to LOBBY.
 bool CGameControllerDouDizhu::CanJoinTable() const
 {
-	if(m_Session.State() != ESessionState::LOBBY)
-		return false;
-	for(int Seat = 0; Seat < m_Session.SeatCount(); Seat++)
-	{
-		if(m_Session.ClientInSeat(Seat) >= 0)
-			continue;
-		if(!m_Session.IsBot(Seat))
-			return true;
-		if(m_aSeatHandoff[Seat])
-			continue;
-		return true;
-	}
-	return false;
+	return m_Session.PickJoinableSeat() >= 0;
 }
 
 void CGameControllerDouDizhu::ToggleSeatBot(int ViewerSeat, int TargetSeat)
@@ -4878,7 +4864,7 @@ void CGameControllerDouDizhu::ToggleSeatBot(int ViewerSeat, int TargetSeat)
 		return;
 	// A handed off seat belongs to a hand that is still running, so the lobby
 	// switch does not exist for it either.
-	if(m_aSeatHandoff[TargetSeat])
+	if(m_Session.IsHandoff(TargetSeat))
 		return;
 
 	const bool EnableBot = !m_Session.IsBot(TargetSeat);

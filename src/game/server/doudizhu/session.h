@@ -145,6 +145,11 @@ struct CSeatState
 	// True when the server drives this seat instead of a client. The seat keeps
 	// m_ClientId == -1 so no code path can mistake it for a connected player.
 	bool m_Bot = false;
+	// True when this seat was handed to the server mid hand because its human
+	// left. Only lives while that hand is running: EndHandToLobby and
+	// ResetToLobby clear it together with the temporary bot flag so the seat can
+	// be joined again in the next lobby.
+	bool m_Handoff = false;
 	bool m_IsLandlord = false;
 	bool m_PassedThisRound = false;
 	bool m_Doubled = false;
@@ -212,9 +217,19 @@ public:
 
 	// Server driven seat management. A bot seat is occupied and connected from
 	// the session's point of view, but has no client id, so it is never mistaken
-	// for a real player. The seat can always be taken over by a client.
+	// for a real player. An ordinary bot seat can always be taken over by a
+	// client in the lobby; a handed off seat is reserved for the running hand
+	// until the hand returns to LOBBY.
 	bool IsBot(int Seat) const;
 	void SetBot(int Seat, bool Bot);
+	bool IsHandoff(int Seat) const;
+	// Hands a seat over to the server for the remainder of the running hand.
+	// Returns false in LOBBY, where leaving releases the seat instead.
+	bool HandOffSeat(int Seat);
+	// Picks the first seat a joining human may take in LOBBY: an empty seat
+	// first, otherwise a non-handoff bot seat. Returns -1 when no seat is
+	// joinable or a hand is already running.
+	int PickJoinableSeat() const;
 	bool HasHumanSeat() const;
 
 	const CSeatState &Seat(int Seat) const;
@@ -376,6 +391,7 @@ private:
 	void StartPlaying();
 	bool Settle(char *pError, int ErrorSize);
 	void EndHandToLobby();
+	void PrepareSeatsForLobby();
 	// Delegated action for a seat that timed out or is disconnected. Returns
 	// false when no legal delegated action exists.
 	bool Delegate(int Seat, char *pError, int ErrorSize);
