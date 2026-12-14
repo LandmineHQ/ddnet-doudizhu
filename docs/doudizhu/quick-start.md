@@ -2,7 +2,7 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta10`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
+当前版本：模组 `v0.0.1-beta11`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
 CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档。Windows 与 Linux 是两个并列的构建作业；文档站作业不依赖编译，与两者同时起跑，`deploy-pages` 只等它；容器镜像作业只依赖 Linux 构建，不等 Windows。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
@@ -35,7 +35,7 @@ docker compose logs -f    # 跟踪服务端日志，第一次启动时用它确�
 docker compose down       # 停止并删除容器
 ```
 
-正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta10`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
+正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta11`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
 
 不用 Compose 时，等价的单条命令是：
 
@@ -64,7 +64,7 @@ docker run -d --name ddnet-doudizhu --restart unless-stopped \
 | 牌局状态 | 否，全在内存里，重启即清空 |
 | 服务端日志 | 否，`logfile` 为空，写标准输出，由 `docker compose logs` 读取 |
 | 配置与地图 | 是，位于卷内 `/opt/ddnet/data/` |
-| DDNet 通用 SQLite 排名库 | 是，`sv_sqlite_file` 默认 `ddnet-server.sqlite`，位于 `/home/ddnet/.local/share/ddnet/`；斗地主不使用它 |
+| DDNet/Dou Dizhu SQLite 数据库 | 是，位于卷内 `/opt/ddnet/data/ddnet-server.sqlite`；`sv_sqlite_file` 默认仍是 `ddnet-server.sqlite`，入口脚本把 `/home/ddnet/.local/share/ddnet` 链到卷上，所以这个文件写入的就是命名卷 |
 
 每次容器启动时，入口脚本会先对比镜像内的只读模板与卷内内容，只补卷中缺失的普通文件：
 
@@ -72,7 +72,7 @@ docker run -d --name ddnet-doudizhu --restart unless-stopped \
 - 手动删掉的文件会在下次启动时补回，新版本新增的地图或配置文件也会进入旧卷；
 - 空目录 `mapres/` 会保留：DDNet 只靠它识别数据目录，服务端不读取其中任何图片；
 - 如果模板需要文件的位置在卷里是目录或符号链接、卷不可写或复制失败，容器打印 `entrypoint:` 开头的错误并以非零状态退出，不会带着残缺数据启动；
-- 入口需要以 root 补卷，补完后用 `setpriv` 降为 `ddnet`（uid 10001）再启动服务端；已存在文件的属主和权限不改，新建文件和目录归 `ddnet` 所有。降权时同时把 `HOME` 设为 `/home/ddnet`，DDNet 的运行时状态目录 `$USERDIR` 因此落在 `/home/ddnet/.local/share/ddnet/`，与 `/opt/ddnet/data` 卷分开：卷里放的是配置和地图，运行时状态不进卷。
+- 入口需要以 root 补卷，补完后用 `setpriv` 降为 `ddnet`（uid 10001）再启动服务端；已存在文件的属主和权限不改，新建文件和目录归 `ddnet` 所有。降权时同时把 `HOME` 设为 `/home/ddnet`。服务端仍按默认 `sv_sqlite_file ddnet-server.sqlite` 在 `$USERDIR` 下打开数据库，但入口会把 `/home/ddnet/.local/share/ddnet` 做成指向卷的符号链接，`$USERDIR` 日志仍是 `/home/ddnet/.local/share/ddnet`，实际写盘却落在 `/opt/ddnet/data/ddnet-server.sqlite`：DDNet 竞速积分与斗地主 `%s_ddz_points` / `%s_ddz_hands` 都在这一个文件里。升级旧容器首次启动时，如果家目录里还存在旧的真实目录，入口会把 `ddnet-server.sqlite` 与它的 `-wal`、`-shm` 一起移进卷；卷里已有同名库时不覆盖，旧副本改名为 `.legacy` 保留在卷内。
 
 配置项直接改卷内的 `data/autoexec_server.cfg`。命名卷不在宿主机的普通路径下，用项目镜像把文件取出来改，再放回去；不需要额外镜像，也不需要容器内有编辑器：
 
@@ -139,7 +139,7 @@ sv_ddz_max_multiplier 64
 - `sv_ddz_base_score`：一个农民底注的底分。
 - `sv_ddz_max_multiplier`：叫分、炸弹、抢地主、明牌与春天的组合倍率上限；农民的单独加倍不在这个上限内。
 
-积分存在模组自己的表里，与 `sv_sqlite_file` 指向的跑图排名库互不影响。没有可用的数据库连接时，牌局仍能发牌、结算与显示，但积分只在本局内存中有效，重连后从 0 开始。
+积分存在模组自己的表里（`%s_ddz_points`、`%s_ddz_hands`、`%s_ddz_hands_backup`），与 `sv_sqlite_file` 指向的跑图排名库共用同一个文件，但表名与读写互不影响；默认 Docker 部署中该文件在命名卷的 `/opt/ddnet/data/ddnet-server.sqlite`。没有可用的数据库连接时，牌局仍能发牌、结算与显示，但积分只在本局内存中有效，重连后从 0 开始。
 
 ## 四、材质地址
 

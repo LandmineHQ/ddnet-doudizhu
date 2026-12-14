@@ -29,6 +29,15 @@ points in `record_points` / `%s_points`, so a modded server can share a database
 with the racing statistics without either side changing the other's numbers.
 All three table names carry the configured SQL prefix `%s`.
 
+In the default Docker deployment the SQLite file is stored in the named volume
+at `/opt/ddnet/data/ddnet-server.sqlite`: the container entrypoint links
+`/home/ddnet/.local/share/ddnet` to the volume, so the default
+`sv_sqlite_file ddnet-server.sqlite` resolves into the volume without changing
+the configuration. On the first start after upgrading, an older database under
+`/home/ddnet/.local/share/ddnet` (with its `-wal` and `-shm` sidecars) is moved
+into the volume; an existing database in the volume is never overwritten and
+the older copy is kept as `ddnet-server.sqlite.legacy`.
+
 ```sql
 -- SQLite: the collate is BINARY. MySQL uses utf8mb4_bin instead.
 CREATE TABLE IF NOT EXISTS %s_ddz_points (

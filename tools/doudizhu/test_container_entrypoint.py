@@ -57,6 +57,8 @@ class EntrypointTest(unittest.TestCase):
         self.template = self.root / "template"
         self.data = self.root / "data"
         self.run_dir = self.root / "run"
+        self.home = self.root / "home"
+        self.home.mkdir()
         self.run_dir.mkdir()
         (self.template / "maps").mkdir(parents=True)
         (self.template / "maps7").mkdir()
@@ -71,6 +73,30 @@ class EntrypointTest(unittest.TestCase):
         stub = self.run_dir / "DDNet-Server"
         self.write(stub, SERVER_STUB.encode())
         stub.chmod(0o755)
+        self.symlinks_work = self.probe_symlinks()
+
+    def probe_symlinks(self) -> bool:
+        """True when `ln -s` makes a real symlink, not a copy.
+
+        MSYS/Git Bash on Windows without symlink support emulates `ln -s` by
+        copying a directory. The entrypoint detects that case and keeps the old
+        layout, so the link-specific tests only mean something where the host
+        can create real links (the Linux CI job is one).
+        """
+        probe = self.root / "symlink-probe"
+        target = self.root / "symlink-target"
+        target.mkdir()
+        result = subprocess.run(
+            [self.shell, "-c", f'ln -s "{target}" "{probe}" && test -L "{probe}"'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def require_symlinks(self) -> None:
+        if not self.symlinks_work:
+            self.skipTest("this shell cannot create real symbolic links")
 
     @staticmethod
     def write(path: pathlib.Path, payload: bytes) -> None:
@@ -86,6 +112,9 @@ class EntrypointTest(unittest.TestCase):
         environment = dict(os.environ)
         environment["DOUDIZHU_TEMPLATE_DIR"] = str(self.template)
         environment["DOUDIZHU_DATA_DIR"] = str(self.data)
+        # The entrypoint links `$HOME/.local/share/ddnet` to the data volume, so
+        # tests must never inherit the developer's real home directory.
+        environment["HOME"] = str(self.home)
         if path_prefix is not None:
             environment["PATH"] = os.pathsep.join(
                 [str(path_prefix), environment.get("PATH", "")]
@@ -218,6 +247,68 @@ class EntrypointTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("server: -f custom.cfg", result.stdout)
 
+    def test_sqlite_database_lives_in_the_volume_behind_a_link(self) -> None:
+        self.require_symlinks()
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        link = self.home / ".local/share/ddnet"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), self.data.resolve())
+        # Writing the default sv_sqlite_file path lands in the named volume.
+        self.write(link / "ddnet-server.sqlite", b"volume-db")
+        self.assertEqual(self.data_file("ddnet-server.sqlite"), b"volume-db")
+
+    def test_legacy_database_files_move_into_the_volume(self) -> None:
+        self.require_symlinks()
+        legacy = self.home / ".local/share/ddnet"
+        legacy.mkdir(parents=True)
+        self.write(legacy / "ddnet-server.sqlite", b"legacy-db")
+        self.write(legacy / "ddnet-server.sqlite-wal", b"legacy-wal")
+        self.write(legacy / "ddnet-server.sqlite-shm", b"legacy-shm")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("ddnet-server.sqlite"), b"legacy-db")
+        self.assertEqual(self.data_file("ddnet-server.sqlite-wal"), b"legacy-wal")
+        self.assertEqual(self.data_file("ddnet-server.sqlite-shm"), b"legacy-shm")
+        self.assertTrue(legacy.is_symlink())
+        self.assertEqual(legacy.resolve(), self.data.resolve())
+        self.assertIn("moved", result.stdout)
+
+    def test_an_existing_volume_database_is_not_overwritten(self) -> None:
+        self.require_symlinks()
+        self.data.mkdir(parents=True)
+        self.write(self.data / "ddnet-server.sqlite", b"volume-db")
+        legacy = self.home / ".local/share/ddnet"
+        legacy.mkdir(parents=True)
+        self.write(legacy / "ddnet-server.sqlite", b"legacy-db")
+        result = self.run_entrypoint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.data_file("ddnet-server.sqlite"), b"volume-db")
+        self.assertIn("kept existing", result.stdout)
+        self.assertEqual(self.data_file("ddnet-server.sqlite.legacy"), b"legacy-db")
+        self.assertTrue(legacy.is_symlink())
+        self.assertEqual(legacy.resolve(), self.data.resolve())
+
+    def test_the_database_link_is_idempotent(self) -> None:
+        self.require_symlinks()
+        self.assertEqual(self.run_entrypoint().returncode, 0)
+        second = self.run_entrypoint()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        link = self.home / ".local/share/ddnet"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), self.data.resolve())
+        self.assertNotIn("moved", second.stdout)
+
+    def test_a_legacy_directory_with_other_files_stops_the_start(self) -> None:
+        self.require_symlinks()
+        legacy = self.home / ".local/share/ddnet"
+        legacy.mkdir(parents=True)
+        self.write(legacy / "notes.txt", b"keep me")
+        result = self.run_entrypoint()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot move into the volume", result.stderr)
+        self.assertFalse(legacy.is_symlink())
+
     def test_the_root_branch_hands_the_server_the_run_users_home(self) -> None:
         """The image starts the entrypoint as root, so this branch has to work.
 
@@ -230,8 +321,8 @@ class EntrypointTest(unittest.TestCase):
         image smoke test in `ci.yml` covers the same property with a real
         `setpriv` and a real volume.
         """
-        home = self.root / "home"
-        home.mkdir()
+        home = self.home
+        self.assertTrue(home.is_dir())
         bin_dir = self.write_fakes(home)
         result = self.run_entrypoint(path_prefix=bin_dir, env_extra={"HOME": "/root"})
         self.assertEqual(result.returncode, 0, result.stderr)

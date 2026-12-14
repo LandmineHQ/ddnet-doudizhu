@@ -122,6 +122,94 @@ done <<EOF
 $(list -type f)
 EOF
 
+# Persist the DDNet/Dou Dizhu SQLite database inside the named volume.
+#
+# The server resolves `sv_sqlite_file` (default `ddnet-server.sqlite`) against
+# its save directory, `$USERDIR`, which is `$HOME/.local/share/ddnet`.
+# `GetPath` only concatenates that directory with the filename, so the way to
+# keep the file in the volume is to make `$HOME/.local/share/ddnet` a symlink
+# to it. The server then writes the database, its WAL sidecar and its shared
+# memory file into the volume while still logging the usual `$USERDIR` path.
+#
+# The migration is idempotent and never overwrites a database that is already
+# in the volume:
+#   * the link already exists: nothing to do;
+#   * an older image left a real directory: move `ddnet-server.sqlite`, `-wal`
+#     and `-shm` into the volume, then replace the directory with the link;
+#   * nothing is there yet: create the parents and the link.
+link_database_into_volume() {
+	run_home=$1
+	legacy_dir="${run_home}/.local/share/ddnet"
+	legacy_db="${legacy_dir}/ddnet-server.sqlite"
+	target_dir="${DATA_DIR}"
+
+	# A previous start already linked the directory: leave it alone.
+	if [ -L "${legacy_dir}" ]; then
+		return 0
+	fi
+
+	# The link points at the volume, so its parent directory must exist. Create
+	# it as the run user so the server can write its database there.
+	mkdir -p "${run_home}/.local/share" ||
+		fail "cannot create the parent directory of ${legacy_dir}"
+	own "${run_home}/.local"
+	own "${run_home}/.local/share"
+
+	# Some shells (MSYS/Git Bash on Windows without symlink support) emulate
+	# `ln -s` by copying the target directory. That would silently duplicate the
+	# volume and make the next start refuse the copy as an unknown legacy
+	# directory, so probe once and keep the old layout when no real link works.
+	probe="${run_home}/.local/share/.ddnet-link-probe-$$"
+	rm -f "${probe}" 2>/dev/null || true
+	if ! ln -s "${target_dir}" "${probe}" 2>/dev/null || [ ! -L "${probe}" ]; then
+		rm -rf "${probe}" 2>/dev/null || true
+		printf 'entrypoint: symbolic links are not supported; database stays in %s\n' "${legacy_dir}"
+		return 0
+	fi
+	rm -f "${probe}" 2>/dev/null || true
+
+	if [ -d "${legacy_dir}" ]; then
+		# An older image wrote a real directory. Move the database files out of it
+		# before replacing it, but never clobber a database that is already in the
+		# volume: that is the current one.
+		for suffix in "" "-wal" "-shm"; do
+			legacy_file="${legacy_db}${suffix}"
+			target_file="${target_dir}/ddnet-server.sqlite${suffix}"
+			if [ ! -f "${legacy_file}" ]; then
+				continue
+			fi
+			if [ -e "${target_file}" ]; then
+				# The volume already holds this file (it is the current database).
+				# Keep it untouched, and move the older copy aside inside the volume
+				# instead of deleting it.
+				mv "${legacy_file}" "${target_file}.legacy" ||
+					fail "cannot move ${legacy_file} aside into the volume"
+				own "${target_file}.legacy"
+				printf 'entrypoint: kept existing %s; older copy saved as %s\n' "${target_file}" "${target_file}.legacy"
+				continue
+			fi
+			mv "${legacy_file}" "${target_file}" ||
+				fail "cannot move ${legacy_file} into the volume"
+			own "${target_file}"
+			printf 'entrypoint: moved %s into the volume\n' "${legacy_file}"
+		done
+		# Only remove the directory when it is now empty; anything else in it was
+		# not ours to move, and deleting it would lose data.
+		rmdir "${legacy_dir}" 2>/dev/null || true
+	fi
+
+	# A leftover directory that still holds files we did not move is not ours to
+	# delete; linking over it would hide its contents. Stop instead.
+	if [ -e "${legacy_dir}" ] && [ -d "${legacy_dir}" ] && [ "$(ls -A "${legacy_dir}" 2>/dev/null)" ]; then
+		fail "${legacy_dir} is a directory with files we cannot move into the volume"
+	fi
+	rmdir "${legacy_dir}" 2>/dev/null || true
+
+	ln -s "${target_dir}" "${legacy_dir}" ||
+		fail "cannot link ${legacy_dir} to ${target_dir}"
+	printf 'entrypoint: linked %s to %s\n' "${legacy_dir}" "${target_dir}"
+}
+
 # The server must not keep the privileges this script needed for the volume.
 #
 # `setpriv` changes the identity but not the environment, so the server would
@@ -137,8 +225,15 @@ if [ "${AM_ROOT}" = "true" ]; then
 		fail "cannot determine the home directory of ${RUN_USER}"
 	[ -d "${run_home}" ] ||
 		fail "the home directory ${run_home} of ${RUN_USER} is missing"
+	link_database_into_volume "${run_home}"
 	exec setpriv --reuid "${RUN_USER}" --regid "${RUN_USER}" --init-groups \
 		env HOME="${run_home}" ./DDNet-Server "$@"
+fi
+
+# The ordinary user branch, used by the tests and by an image started with
+# `--user`: the link goes wherever HOME points.
+if [ -n "${HOME:-}" ]; then
+	link_database_into_volume "${HOME}"
 fi
 
 exec ./DDNet-Server "$@"
