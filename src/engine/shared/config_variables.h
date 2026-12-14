@@ -276,7 +276,7 @@ MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of second
 // a release, because this file is expanded into the shared config by both sides
 // and must stay free of extra includes.
 MACRO_CONFIG_STR(SvMotd, sv_motd, 900,
-	"Dou Dizhu v0.0.1-beta9 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta10 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -560,6 +560,10 @@ MACRO_CONFIG_STR(SvDdzSkinCommunityDownloadUrl, sv_ddz_skin_community_download_u
 // type and are read when the table is created.
 MACRO_CONFIG_INT(SvDdzBaseScore, sv_ddz_base_score, 10, 1, 1000, CFGFLAG_SERVER, "Dou Dizhu only: base score of one hand before any multiplier")
 MACRO_CONFIG_INT(SvDdzMaxMultiplier, sv_ddz_max_multiplier, 64, 1, 1024, CFGFLAG_SERVER, "Dou Dizhu only: cap of the combined stake multiplier")
+// The background music is a looping map sound source and needs no switch: it
+// is client side and follows the player's own map volume. The event cues are
+// server driven, so a deployment that wants a silent table can turn them off.
+MACRO_CONFIG_INT(SvDdzSound, sv_ddz_sound, 1, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: trigger embedded map sound effects for clicks, card plays and round results")
 MACRO_CONFIG_INT(SvHighBandwidth, sv_high_bandwidth, 0, 0, 1, CFGFLAG_SERVER, "Use high bandwidth mode. Doubles the bandwidth required for the server. LAN use only")
 MACRO_CONFIG_INT(SvPreInput, sv_preinput, 1, 0, 1, CFGFLAG_SERVER, "Sends client inputs to other clients before their correct tick. Increases the bandwidth required for the server")
 MACRO_CONFIG_INT(SvMaxPreInputsPerTick, sv_max_preinputs_per_tick, 8, 0, 1000, CFGFLAG_SERVER, "Maximum number of inputs per tick and client that are sent on to the other clients as preinput (0 for no limit)")
@@ -629,7 +633,7 @@ MACRO_CONFIG_INT(HttpAllowInsecure, http_allow_insecure, 0, 0, 1, CFGFLAG_CLIENT
 // Server only (CFGFLAG_SERVER). Keep the version in sync with
 // src/game/server/doudizhu/version.h when cutting a release.
 MACRO_CONFIG_STR(SvWelcome, sv_welcome, 256,
-	"Dou Dizhu v0.0.1-beta9 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.",
+	"Dou Dizhu v0.0.1-beta10 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.",
 	CFGFLAG_SERVER, "Message that will be displayed to players who join the server")
 MACRO_CONFIG_INT(SvReservedSlots, sv_reserved_slots, 0, 0, SERVER_MAX_CLIENTS, CFGFLAG_SERVER, "The number of slots that are reserved for special players")
 MACRO_CONFIG_STR(SvReservedSlotsPass, sv_reserved_slots_pass, 256, "", CFGFLAG_SERVER | CFGFLAG_NONTEEHISTORIC, "The password that is required to use a reserved slot")

@@ -133,7 +133,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta9 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta10 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -145,7 +145,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta9 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta10 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -374,6 +374,20 @@ void CGameControllerDouDizhu::OnReset()
 	m_QueuedChatSequence = 0;
 	m_LastDragState = ESessionState::LOBBY;
 	m_LastDragActingSeat = -1;
+	// The audio cursors describe a session, so a reset starts a fresh one: a
+	// stale hand index or action count would make the first hand of the new map
+	// replay the cues of the previous one.
+	m_AudioHandIndex = -1;
+	m_AudioActionCount = 0;
+	m_AudioState = -1;
+	m_AudioActingSeat = -1;
+	m_AudioLandlordSeat = -1;
+	m_AudioLastTimerSec = -1;
+	m_AudioSettleCuePending = 0;
+	m_AudioSettleCueTick = 0;
+	m_AudioSettleCueSent = false;
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		m_aLastCardSelectSoundTick[Client] = 0;
 }
 
 void CGameControllerDouDizhu::ClearSelection(int Seat)
@@ -1479,6 +1493,7 @@ void CGameControllerDouDizhu::Tick()
 			{
 			SayLang(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.",
 				"斗地主：资源已就绪，点 VERIFY 回答验证码。");
+			PlayMapSound(Client, doudizhu::ESound::ROOM_READY);
 				log_info("doudizhu", "resource load done; client_id=%d", Client);
 				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 					log_info("doudizhu-test", "resource load done; client_id=%d tick=%d", Client, Server()->Tick());
@@ -1620,6 +1635,11 @@ void CGameControllerDouDizhu::Tick()
 	if(m_Session.State() == ESessionState::LOBBY && m_aSubmittedHandId[0] != '\0' &&
 		str_comp(m_aSubmittedHandId, m_aHandId) == 0)
 		m_aHandId[0] = '\0';
+	// The audio pass runs after every driver of this tick and after the flows were
+	// reconciled, so what it compares against the previous tick is the final
+	// session of this one: a hand started by a bot, an action applied by a timeout
+	// and a seat taken by a human all produce the same cues as a click would.
+	UpdateSessionAudio();
 
 	// Chat stand-ins: a line waits until every receiver has had the identity of
 	// its stand-in snapped, which SnapChatHeads records.
@@ -1771,6 +1791,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	{
 		SayLang(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.",
 			"斗地主：请先点 LOAD，等资源列表加载完成再入座。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, resources not ready; client_id=%d", ClientId);
 		return false;
 	}
@@ -1786,6 +1807,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	{
 		SayLang(ClientId, "doudizhu: a hand is in progress. Click SPECTATE to watch, or wait for the next lobby.",
 			"斗地主：本局正在进行。点 SPECTATE 旁观，或等待下一局。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, hand running; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
 	}
@@ -1796,6 +1818,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	{
 		SayLang(ClientId, "doudizhu: no free seat. Click SPECTATE to watch.",
 			"斗地主：没有空座位。点 SPECTATE 旁观。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join failed, no free seat; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
 	}
@@ -1837,6 +1860,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	// its ready flag, so the hand waits for this countdown or for a manual press.
 	StartAutoReady(Seat);
 
+	PlayMapSound(ClientId, doudizhu::ESound::SEAT_JOIN);
 	log_info("doudizhu", "seat assigned; client_id=%d seat=%d", ClientId, Seat);
 	return true;
 }
@@ -1856,6 +1880,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	m_aLastInput[ClientId] = {};
 	// Nothing was reported for this connection yet, so its first state is logged.
 	m_aLastLoggedAfk[ClientId] = -1;
+	m_aLastCardSelectSoundTick[ClientId] = 0;
 	m_aInputClickGate[ClientId].Reset();
 	m_aInputHoldGate[ClientId].Reset();
 	m_aLookTargetSeat[0] = -1;
@@ -3459,7 +3484,20 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 		const int Candidate = HitTestVerificationCandidate(m_ProjectionInput, ViewerRelativeTarget.x, ViewerRelativeTarget.y);
 		if(Candidate < 0)
 			return false;
+		// The challenge records the picked digits, not a per candidate flag, so the
+		// direction of the toggle is the difference of the selection count.
+		const int PreviousSelected = m_VerificationRoom.Challenge(ClientId).m_SelectionCount;
 		const bool Changed = m_VerificationRoom.Toggle(ClientId, Candidate);
+		if(Changed)
+		{
+			const int Now = Server()->Tick();
+			if(Now - m_aLastCardSelectSoundTick[ClientId] >= 2)
+			{
+				m_aLastCardSelectSoundTick[ClientId] = Now;
+				const bool Selected = m_VerificationRoom.Challenge(ClientId).m_SelectionCount > PreviousSelected;
+				PlayMapSound(ClientId, Selected ? doudizhu::ESound::CARD_SELECT : doudizhu::ESound::CARD_DESELECT);
+			}
+		}
 		if(Config()->m_SvDdzTestInput)
 			log_info("doudizhu-test", "verification select; client_id=%d candidate=%d changed=%d selected=%d", ClientId,
 				Candidate, Changed ? 1 : 0, m_VerificationRoom.Challenge(ClientId).m_SelectionCount);
@@ -3480,6 +3518,7 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 	if(ToggledSeat >= 0)
 	{
 		ToggleSeatBot(-1, ToggledSeat);
+		PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 		return true;
 	}
 
@@ -3517,6 +3556,7 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
 		SayLang(ClientId, "doudizhu: back in the lobby.", "斗地主：已回到大厅。");
+		PlayMapSound(ClientId, doudizhu::ESound::SEAT_LEAVE);
 		log_info("doudizhu", "spectator leave; client_id=%d", ClientId);
 	}
 	else
@@ -4159,6 +4199,21 @@ bool CGameControllerDouDizhu::TryToggleCard(int Seat, int Index)
 		return false;
 
 	m_aSelected[Seat][Index] = !m_aSelected[Seat][Index];
+	// A drag toggles one card per tick; without the throttle a sweep across the
+	// hand would fire a click for every card. The seat's client is the listener,
+	// because a card can also be toggled through the confirm key path.
+	{
+		const int ClientId = m_Session.ClientInSeat(Seat);
+		if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		{
+			const int Now = Server()->Tick();
+			if(Now - m_aLastCardSelectSoundTick[ClientId] >= 2)
+			{
+				m_aLastCardSelectSoundTick[ClientId] = Now;
+				PlayMapSound(ClientId, m_aSelected[Seat][Index] ? doudizhu::ESound::CARD_SELECT : doudizhu::ESound::CARD_DESELECT);
+			}
+		}
+	}
 	m_aSelectedCount[Seat] = 0;
 	for(int Card = 0; Card < HandSize && Card < MAX_HAND_CARDS; Card++)
 	{
@@ -4181,6 +4236,197 @@ void CGameControllerDouDizhu::ReportError(int Seat, const char *pError)
 	str_format(aBuffer, sizeof(aBuffer), "%s%s", doudizhu::Text(Language, "doudizhu: ", "斗地主："),
 		doudizhu::LocalizeError(Language, pError));
 	GameServer()->SendChatTarget(ClientId, aBuffer);
+	// An error is exactly the moment a player needs to hear that the action did
+	// not happen; the chat line alone is easy to miss mid hand.
+	PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
+}
+
+// One embedded map sound to one client. The sound set lives inside the map, so
+// the message only names an index and the client resolves it through
+// `CMapSounds`; nothing is downloaded and nothing is loaded per cue.
+//
+// The filters mirror the projection: a client that is not in game, a 0.7 client
+// and an old client are all unable to load the map sounds or are not part of the
+// table's composition, and a demo client (negative id) has no ears.
+void CGameControllerDouDizhu::PlayMapSound(int ClientId, doudizhu::ESound Sound)
+{
+	if(!Config()->m_SvDdzSound)
+		return;
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	if(GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	if(!Server()->ClientIngame(ClientId))
+		return;
+	if(Server()->IsSixup(ClientId))
+		return;
+	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+		return;
+	const int Index = static_cast<int>(Sound);
+	if(Index < 0 || Index >= doudizhu::NUM_SOUNDS)
+		return;
+
+	CNetMsg_Sv_MapSoundGlobal Msg;
+	Msg.m_SoundId = Index;
+	// Vital so a lost packet does not silently drop the cue, and not recorded so a
+	// demo keeps the session's own timeline rather than one client's ears.
+	Server()->SendPackMsg(&Msg, MSGFLAG_VITAL | MSGFLAG_NORECORD, ClientId);
+
+	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
+		log_info("doudizhu-test", "map sound; client_id=%d sound=%d name=%s tick=%d", ClientId, Index,
+			doudizhu::SoundName(Sound), Server()->Tick());
+}
+
+// A cue of the table itself goes to the people who can see the table: the three
+// seats and every watcher. The walkable rooms are silent apart from their own
+// background loop, so a card being played is not heard by somebody who is still
+// loading skins in another room.
+void CGameControllerDouDizhu::PlayTableSound(doudizhu::ESound Sound)
+{
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		if(GameServer()->m_apPlayers[Client] == nullptr)
+			continue;
+		if(m_aFlow[Client] != EClientFlow::SEATED && m_aFlow[Client] != EClientFlow::SPECTATOR)
+			continue;
+		PlayMapSound(Client, Sound);
+	}
+}
+
+// Turns the session's own progress into cues. It runs once per tick after the
+// session moved, and it decides everything by comparing the session against the
+// values it saw last time, so a cue fires exactly once per transition no matter
+// which path (client click, bot, timeout) caused it.
+void CGameControllerDouDizhu::UpdateSessionAudio()
+{
+	const int ServerTick = Server()->Tick();
+	const doudizhu::ESessionState State = m_Session.State();
+	const int HandIndex = m_Session.HandIndex();
+
+	// A new hand starts the cursors over. The action count also guards against a
+	// history that was cleared without a hand index change (a redeal), because a
+	// shorter history can only mean the list was reset.
+	if(HandIndex != m_AudioHandIndex || static_cast<int>(m_Session.ActionHistory().size()) < m_AudioActionCount)
+	{
+		m_AudioHandIndex = HandIndex;
+		m_AudioActionCount = 0;
+		m_AudioLandlordSeat = -1;
+		m_AudioLastTimerSec = -1;
+		m_AudioSettleCuePending = 0;
+		m_AudioSettleCueTick = 0;
+		m_AudioSettleCueSent = false;
+	}
+
+	// A dealt hand announces itself once. The dealing state is entered by the
+	// session alone, so the state edge is enough.
+	if(State == doudizhu::ESessionState::DEALING && m_AudioState != static_cast<int>(doudizhu::ESessionState::DEALING))
+		PlayTableSound(doudizhu::ESound::DEAL_SHUFFLE);
+
+	// Every action that was applied since the last pass gets its cue. The history
+	// is the same list the bots read, so a bot's play sounds exactly like a
+	// player's play, which is what makes a table with three AI seats readable.
+	const std::vector<doudizhu::CActionRecord> &History = m_Session.ActionHistory();
+	bool BombOrRocketThisTick = false;
+	bool LandlordCueThisTick = false;
+	for(int Index = m_AudioActionCount; Index < static_cast<int>(History.size()); Index++)
+	{
+		const doudizhu::CActionRecord &Record = History[Index];
+		const int Cue = doudizhu::SoundForAction(Record);
+		if(Cue < 0)
+			continue;
+		const doudizhu::ESound Sound = static_cast<doudizhu::ESound>(Cue);
+		if(Sound == doudizhu::ESound::PLAY_BOMB || Sound == doudizhu::ESound::PLAY_ROCKET)
+			BombOrRocketThisTick = true;
+		if(Sound == doudizhu::ESound::ROB_LANDLORD)
+			LandlordCueThisTick = true;
+		PlayTableSound(Sound);
+	}
+	m_AudioActionCount = static_cast<int>(History.size());
+
+	// The landlord is crowned by the end of the robbing phase. When the robbing
+	// action itself was recorded in this tick its own cue already played, so the
+	// extra strike is skipped; without a rob (nobody robbed) the crowning is still
+	// worth a sound.
+	const int LandlordSeat = m_Session.LandlordSeat();
+	if(m_AudioLandlordSeat < 0 && LandlordSeat >= 0 && !LandlordCueThisTick)
+		PlayTableSound(doudizhu::ESound::ROB_LANDLORD);
+	m_AudioLandlordSeat = LandlordSeat;
+
+	// The result of a hand is announced after the play that ended it has been
+	// heard. A spring adds its own accent first, and a bomb or a rocket pushes the
+	// fanfare back far enough not to be buried under the impact.
+	const doudizhu::CSettleResult &Settle = m_Session.SettleResult();
+	if(State == doudizhu::ESessionState::SETTLING && m_AudioState != static_cast<int>(doudizhu::ESessionState::SETTLING))
+	{
+		const bool Spring = Settle.m_Valid && (Settle.m_Spring || Settle.m_AntiSpring);
+		if(Spring)
+			PlayTableSound(doudizhu::ESound::SPRING_ACCENT);
+		m_AudioSettleCuePending = 1;
+		m_AudioSettleCueTick = ServerTick + (Spring ? 28 : (BombOrRocketThisTick ? 25 : 12));
+		m_AudioSettleCueSent = false;
+	}
+	if(m_AudioSettleCuePending != 0 && !m_AudioSettleCueSent && ServerTick >= m_AudioSettleCueTick)
+	{
+		m_AudioSettleCueSent = true;
+		m_AudioSettleCuePending = 0;
+		if(Settle.m_Valid)
+		{
+			for(int Seat = 0; Seat < m_Session.SeatCount(); Seat++)
+			{
+				const int ClientId = m_Session.ClientInSeat(Seat);
+				if(ClientId >= 0)
+					PlayMapSound(ClientId, doudizhu::SoundForSeatSettlement(Settle, Seat));
+			}
+			// A watcher has no stake, so the only sensible cue is the one that says
+			// the table won: the fanfare, never the consolation phrase.
+			for(int Client = 0; Client < MAX_CLIENTS; Client++)
+			{
+				if(GameServer()->m_apPlayers[Client] == nullptr)
+					continue;
+				if(m_aFlow[Client] != EClientFlow::SPECTATOR)
+					continue;
+				PlayMapSound(Client, doudizhu::ESound::RESULT_WIN);
+			}
+		}
+	}
+
+	// Whose turn it is, and the last five seconds of that turn. Both are per
+	// client because they are a call to act, not a fact of the table: the two
+	// other seats do not need a chime to tell them it is not their turn.
+	const int ActingSeat = m_Session.ActingSeat();
+	const bool ActingPhase = State == doudizhu::ESessionState::BIDDING || State == doudizhu::ESessionState::ROBBING ||
+				 State == doudizhu::ESessionState::REVEAL || State == doudizhu::ESessionState::PLAYING;
+	if(!ActingPhase || ActingSeat < 0)
+	{
+		m_AudioLastTimerSec = -1;
+	}
+	else
+	{
+		const bool NewTurn = ActingSeat != m_AudioActingSeat || static_cast<int>(State) != m_AudioState;
+		const int ActingClient = m_Session.ClientInSeat(ActingSeat);
+		if(NewTurn)
+		{
+			m_AudioLastTimerSec = -1;
+			if(ActingClient >= 0 && !m_Session.IsBot(ActingSeat))
+				PlayMapSound(ActingClient, doudizhu::ESound::TURN_YOURS);
+		}
+		if(ActingClient >= 0 && !m_Session.IsBot(ActingSeat))
+		{
+			const int Deadline = m_Session.DeadlineTicks();
+			if(Deadline > 0)
+			{
+				const int Seconds = Deadline / Server()->TickSpeed();
+				if(Seconds >= 1 && Seconds <= 5 && Seconds != m_AudioLastTimerSec)
+				{
+					m_AudioLastTimerSec = Seconds;
+					PlayMapSound(ActingClient, doudizhu::ESound::TIMER_TICK);
+				}
+			}
+		}
+	}
+
+	m_AudioState = static_cast<int>(State);
+	m_AudioActingSeat = ActingSeat;
 }
 
 // Flow and region helpers. A client's flow is the single source of truth for
@@ -4700,6 +4946,7 @@ void CGameControllerDouDizhu::LeaveSeat(int ClientId, int Seat)
 			"斗地主：已离开座位，本局由服务器代打。");
 	else
 		SayLang(ClientId, "doudizhu: you left the seat.", "斗地主：已离开座位。");
+	PlayMapSound(ClientId, doudizhu::ESound::SEAT_LEAVE);
 	log_info("doudizhu", "seat leave; client_id=%d seat=%d state=%s", ClientId, Seat, SessionStateName(m_Session.State()));
 }
 
@@ -4771,6 +5018,7 @@ void CGameControllerDouDizhu::StartVerification(int ClientId)
 	PlaceCharacter(ClientId);
 	SayLang(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.",
 		"斗地主：按顺序点击桌面上方的四张验证码卡牌，再点 CONFIRM。");
+	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "verification enter; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(m_aFlow[ClientId]),
 		doudizhu::RegionName(m_aRegion[ClientId]));
 }
@@ -4788,6 +5036,7 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 		log_info("doudizhu", "verification accepted; client_id=%d round=%d", ClientId,
 			m_VerificationRoom.Challenge(ClientId).m_Round);
 		SayLang(ClientId, "doudizhu: verification passed.", "斗地主：验证成功。");
+		PlayMapSound(ClientId, doudizhu::ESound::ROOM_READY);
 		// Only the accepted answer opens the lobby. ConfirmLobbyEntry also clears
 		// the challenge and moves the character, so this is the one exit.
 		ConfirmLobbyEntry(ClientId);
@@ -4797,9 +5046,11 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 			m_VerificationRoom.Challenge(ClientId).m_Round);
 		SayLang(ClientId, "doudizhu: wrong code. The cards were reshuffled, pick again.",
 			"斗地主：验证码错误，已重新洗牌，请重新选择。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		break;
 	case doudizhu::CVerificationRoom::ESubmitResult::REJECTED:
 	default:
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "verification submit rejected; client_id=%d", ClientId);
 		break;
 	}
@@ -4818,6 +5069,7 @@ void CGameControllerDouDizhu::EnterSpectator(int ClientId)
 	PlaceCharacter(ClientId);
 	SayLang(ClientId, "doudizhu: spectating. Click LEAVE to return to the lobby.",
 		"斗地主：旁观中。点 LEAVE 返回大厅。");
+	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "spectator enter; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 }
 
@@ -4831,6 +5083,7 @@ void CGameControllerDouDizhu::StartResourceLoading(int ClientId)
 		return;
 	SayLang(ClientId, "doudizhu: loading table resources, the list fills up one entry at a time.",
 		"斗地主：正在加载桌面资源，列表会逐项出现。");
+	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "resource load start; client_id=%d", ClientId);
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		log_info("doudizhu-test", "resource load start; client_id=%d tick=%d", ClientId, Server()->Tick());
@@ -4983,7 +5236,10 @@ bool CGameControllerDouDizhu::TryPressButton(int Seat, const vec2 &ViewerRelativ
 		// A manual press owns the seat from now on: the automatic countdown must
 		// not announce a wait that is over.
 		if(Applied)
+		{
 			CancelAutoReady(Seat);
+			PlayMapSound(m_Session.ClientInSeat(Seat), doudizhu::ESound::SEAT_JOIN);
+		}
 	}
 	else if(str_comp(pLabel, "Bid1") == 0)
 		Applied = m_Session.Bid(Seat, 1, aError, sizeof(aError));
@@ -5063,6 +5319,7 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 	{
 		SayLang(ClientId, "doudizhu: you lead this round, so there is nothing to follow. Pick any cards.",
 			"斗地主：本轮由你领出，只需任意选牌，没有提示。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		return;
 	}
 
@@ -5074,6 +5331,7 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 		// press Pass with nothing selected, and an empty selection is already that.
 		SayLang(ClientId, "doudizhu: no card can beat the last play. Pass is the only move.",
 			"斗地主：没有能压过上家的牌，只能 Pass。");
+		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		return;
 	}
 
@@ -5104,6 +5362,7 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 	str_format(aEnglish, sizeof(aEnglish), "doudizhu: hint selected %s. Click Play to play it.", aCards);
 	str_format(aChinese, sizeof(aChinese), "斗地主：提示已选中 %s，点 Play 出牌。", aCards);
 	SayLang(ClientId, aEnglish, aChinese);
+	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "hint; seat=%d client_id=%d cards=%d combo=%s", Seat, ClientId,
 		static_cast<int>(Choice.m_Cards.size()), CombinationName(Choice.m_Combination));
 }
@@ -5278,6 +5537,7 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 		if(ToggledSeat >= 0)
 		{
 			ToggleSeatBot(Seat, ToggledSeat);
+			PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 			EndDrag(ClientId);
 		}
 		// Buttons win over cards: they are smaller and closer, so a hit there is

@@ -115,12 +115,34 @@ from pathlib import Path
 
 # src/game/mapitems.h:27-34
 MAPITEMTYPE_VERSION = 0
+MAPITEMTYPE_ENVELOPE = 3
 MAPITEMTYPE_GROUP = 4
 MAPITEMTYPE_LAYER = 5
+MAPITEMTYPE_ENVPOINTS = 6
+MAPITEMTYPE_SOUND = 7
 
 # src/game/mapitems.h:12-23
 LAYERTYPE_TILES = 2
 LAYERTYPE_QUADS = 3
+LAYERTYPE_SOUNDS = 10
+
+# src/game/mapitems.h:619-624, CSoundShape::SHAPE_RECTANGLE
+SOUND_SHAPE_RECTANGLE = 0
+
+# src/game/mapitems.h:253, the client loads at most this many sound items.
+MAX_MAPSOUNDS = 64
+
+# Sizes of the three structures this file writes, so a mismatch is a clear error
+# instead of a silently mis-shaped item.
+SOUND_ITEM_BYTES = 5 * 4  # CMapItemSound
+SOUND_LAYER_BYTES = 10 * 4  # CMapItemLayerSounds
+SOUND_SOURCE_BYTES = 13 * 4  # CSoundSource
+ENVELOPE_ITEM_BYTES = 13 * 4  # CMapItemEnvelope, the v2 struct
+ENVPOINT_BYTES = 6 * 4  # CEnvPoint
+
+# src/game/mapitems.h:40-49
+CURVETYPE_STEP = 0
+CURVETYPE_SMOOTH = 4
 
 # src/game/mapitems.h:241-249
 TILESLAYERFLAG_GAME = 1 << 0
@@ -175,6 +197,106 @@ REGIONS = (
 # World bounds of the tile grid, inset by the one tile solid border.
 ROOM_TOP = WORLD_TOP + TILE_SIZE
 ROOM_BOTTOM = WORLD_TOP + (MAP_HEIGHT - 1) * TILE_SIZE
+
+# ---------------------------------------------------------------------------
+# Audio. The names and their order are the contract with the controller: the
+# item id of a sound is its index here, and `src/game/server/doudizhu/sound.h`
+# declares the same list in the same order (checked by test_audio.py). The files
+# themselves are rendered by `tools/doudizhu/generate_audio.py` from the score in
+# that script; this file only embeds what is already on disk, so a build never
+# needs an audio encoder.
+# ---------------------------------------------------------------------------
+SOUND_MANIFEST = (
+	"bgm_calm",
+	"bgm_lobby",
+	"bgm_table",
+	"bgm_calm_midi",
+	"bgm_lobby_midi",
+	"bgm_table_midi",
+	"ui_click",
+	"card_select",
+	"card_deselect",
+	"ui_invalid",
+	"room_ready",
+	"seat_join",
+	"seat_leave",
+	"deal_shuffle",
+	"bid_1",
+	"bid_2",
+	"bid_3",
+	"bid_pass",
+	"rob_landlord",
+	"double_stake",
+	"play_card",
+	"play_pass",
+	"play_straight",
+	"play_airplane",
+	"play_bomb",
+	"play_rocket",
+	"turn_yours",
+	"timer_tick",
+	"spring_accent",
+	"result_win",
+	"result_lose",
+)
+assert len(SOUND_MANIFEST) <= MAX_MAPSOUNDS, "the client cannot load that many sounds"
+
+# The sound files are data, not build output: the release carries them inside the
+# map, and the renderer is only rerun when the score changes.
+SOUND_DIR = Path(__file__).resolve().parents[2] / "data" / "sounds" / "doudizhu"
+
+# Room background music. Each source is a loop pinned to one room anchor, and
+# the rectangle is the room's own box widened by 400 units of aim offset. The
+# important numbers are the two bounds: the box has to cover the whole walkable
+# room plus the furthest the camera can be pushed by the cursor, and it has to
+# stay inside the gap to the next room, because the client's positional falloff
+# is a hard cut at the rectangle edge (sound.cpp:119-160). A 3600 wide box at a
+# room 4096 apart leaves 496 units of silence between two rooms.
+SOUND_RECT_WIDTH = 3600.0
+SOUND_RECT_HEIGHT = 3200.0
+# The room music alternates between two arrangements of the same room: the remix
+# tracks and their General MIDI counterparts. Both sit on the room anchor; which
+# one is audible is decided by a `m_SoundEnv` on the source, not by the
+# controller. Two envelopes, one per track set, run on a 90 second cycle with a
+# 2 second crossfade, so each arrangement gets 45 seconds and the pair sums to
+# exactly 1.0 at every instant. That is what makes the alternation a crossfade
+# rather than a cut, and it costs no packets and no extra sound layer per room.
+BGM_CYCLE_MS = 90000
+BGM_SLOT_MS = 45000
+BGM_CROSSFADE_MS = 2000
+
+# (envelope name, five values). The curve type of a point shapes the segment that
+# starts at it, so the hold points carry STEP and the fade points carry SMOOTH.
+# Both envelopes use the same curve types and complementary values, which is
+# what keeps them summing to one sample for sample.
+BGM_ENVELOPES = (
+	("BGM Remix", (1.0, 1.0, 0.0, 0.0, 1.0)),
+	("BGM Midi", (0.0, 0.0, 1.0, 1.0, 0.0)),
+)
+BGM_ENV_TIMES = (
+	0,
+	BGM_SLOT_MS - BGM_CROSSFADE_MS,
+	BGM_SLOT_MS,
+	BGM_CYCLE_MS - BGM_CROSSFADE_MS,
+	BGM_CYCLE_MS,
+)
+BGM_ENV_CURVES = (
+	CURVETYPE_STEP,
+	CURVETYPE_SMOOTH,
+	CURVETYPE_STEP,
+	CURVETYPE_SMOOTH,
+	CURVETYPE_STEP,
+)
+
+BGM_LAYERS = (
+	# (layer name, sound index, sound envelope, region names it covers)
+	("BGM Calm", 0, 0, ("resource", "verification")),
+	("BGM Lobby", 1, 0, ("lobby",)),
+	("BGM Table", 2, 0, ("table",)),
+	("Calm MIDI", 3, 1, ("resource", "verification")),
+	("Lobby MIDI", 4, 1, ("lobby",)),
+	("Table MIDI", 5, 1, ("table",)),
+)
 
 # The collision floor of the two walkable rooms. The region anchors are at world
 # y = REGION_Y and the character has to stand on the floor instead of on the
@@ -1010,6 +1132,181 @@ def build_quad_layer_payload(quad_count: int, data_index: int) -> bytes:
 	])
 
 
+def sound_source(
+	ox: float,
+	oy: float,
+	*,
+	width: float = SOUND_RECT_WIDTH,
+	height: float = SOUND_RECT_HEIGHT,
+	sound_env: int = -1,
+	sound_env_offset: int = 0,
+) -> bytes:
+	"""One CSoundSource, src/game/mapitems.h:607-622, 52 bytes.
+
+	`m_Falloff = 255` with a rectangle shape is what makes the room's music play
+	at full volume everywhere inside the box and silent outside it: the mixer
+	computes `Dist > FalloffDistance ? (Radius - Dist) / (Radius - FalloffDistance) : 1`
+	(sound.cpp:113-135), so a falloff of 1.0 turns the whole interior into the
+	constant 1.0 branch. Any smaller value would fade the music out towards the
+	edge of the room, which is audible as the volume dropping when a player walks
+	to the wall.
+
+	`m_Pan = 0` and `m_Loop = 1` complete the setup: a looped source without
+	panning is a bed, not a positioned prop, and `m_TimeDelay = 0` starts it with
+	the round.
+
+	`sound_env` names an envelope whose red channel is written to the voice volume
+	every frame (mapsounds.cpp:234-237), which is how the two arrangements of a
+	room take turns; -1 disables it and leaves the source at full volume.
+	"""
+	return pack_ints([
+		fx(ox),  # m_Position.x
+		fx(oy),  # m_Position.y
+		1,  # m_Loop
+		0,  # m_Pan, a bed is not panned
+		0,  # m_TimeDelay, seconds
+		255,  # m_Falloff, flat inside the box
+		-1,  # m_PosEnv
+		0,  # m_PosEnvOffset
+		sound_env,  # m_SoundEnv
+		sound_env_offset,  # m_SoundEnvOffset
+		SOUND_SHAPE_RECTANGLE,  # m_Shape.m_Type
+		fx(width),  # m_Shape.m_Rectangle.m_Width
+		fx(height),  # m_Shape.m_Rectangle.m_Height
+	])
+
+
+def build_sound_layer_payload(source_count: int, data_index: int, sound_index: int, layer_name: str) -> bytes:
+	"""CMapItemLayerSounds, src/game/mapitems.h:624-635, 40 bytes.
+
+	Version 2 is the only version the client loads (mapsounds.cpp:127), and
+	`m_aName` is the three int name used by the editor. The sound index points
+	into the `MAPITEMTYPE_SOUND` items below, which is why the layer and the item
+	order have to be written from the same manifest.
+	"""
+	return pack_ints([
+		0,  # m_Layer.m_Version
+		LAYERTYPE_SOUNDS,  # m_Layer.m_Type
+		0,  # m_Layer.m_Flags
+		2,  # m_Version
+		source_count,  # m_NumSources
+		data_index,  # m_Data
+		sound_index,  # m_Sound
+		*name_ints(layer_name),  # m_aName
+	])
+
+
+def build_sound_item_payload(name_data_index: int, sound_data_index: int, size: int) -> bytes:
+	"""CMapItemSound, src/game/mapitems.h:637-650, 20 bytes.
+
+	`m_External = 0` means the sample is embedded in the map, which is the whole
+	point: the client decodes it with `LoadOpusFromMem` and never touches the
+	disk. `m_SoundDataSize` is deprecated in the reader but still written, and the
+	map data section is what actually carries the bytes.
+	"""
+	return pack_ints([
+		1,  # m_Version
+		0,  # m_External, embedded
+		name_data_index,  # m_SoundName
+		sound_data_index,  # m_SoundData
+		size,  # m_SoundDataSize
+	])
+
+
+def envpoint_payload(time_ms: int, curve: int, value: float) -> bytes:
+	"""One CEnvPoint, src/game/mapitems.h:505-521, 24 bytes.
+
+	`m_Time` is a CFixedTime, which stores whole milliseconds, so the time is the
+	raw millisecond count and not a 22.10 fixed point value. Values are 22.10. A
+	sound envelope reads channel 0, so the other three channels are zero.
+	"""
+	return pack_ints([time_ms, curve, fx(value), 0, 0, 0])
+
+
+def build_bgm_envelopes() -> tuple[list[tuple[int, bytes]], bytes]:
+	"""The two rotation envelopes and the point block they share.
+
+	A `CMapItemEnvelope` is a header into the single `MAPITEMTYPE_ENVPOINTS` item
+	(`render_map.cpp:55-108`), so both envelopes are described against one point
+	array: envelope 0 owns the first five points and envelope 1 the next five.
+
+	Every point writes one channel, which is what `EnvelopeEval(..., Channels = 1)`
+	reads, and the last point repeats the first value because the evaluator takes
+	its time modulo the last point time (`render_map.cpp:273-278`).
+	"""
+	points: list[bytes] = []
+	headers: list[tuple[int, bytes]] = []
+	for name, values in BGM_ENVELOPES:
+		start = len(points)
+		for time_ms, curve, value in zip(BGM_ENV_TIMES, BGM_ENV_CURVES, values):
+			points.append(envpoint_payload(time_ms, curve, value))
+		headers.append(
+			(
+				len(headers),
+				pack_ints([
+					2,  # m_Version, below the Teeworlds bezier version so CEnvPoint is used
+					1,  # m_Channels
+					start,  # m_StartPoint
+					len(values),  # m_NumPoints
+					*name_ints(name, 8),  # m_aName
+					1,  # m_Synchronized
+				]),
+			)
+		)
+	return headers, b"".join(points)
+
+
+def envelope_value(values: tuple[float, ...], t_ms: float) -> float:
+	"""Evaluate a rotation envelope the way `RenderEvalEnvelope` does.
+
+	This mirrors the client including the modulo and the two curve types the
+	envelopes use, so the checker can assert the complementarity the crossfade
+	depends on instead of trusting the table above.
+	"""
+	period = BGM_ENV_TIMES[-1]
+	t = t_ms % period
+	for index in range(len(values) - 1):
+		t0 = BGM_ENV_TIMES[index]
+		t1 = BGM_ENV_TIMES[index + 1]
+		if t0 <= t < t1:
+			a = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
+			curve = BGM_ENV_CURVES[index]
+			if curve == CURVETYPE_STEP:
+				a = 0.0
+			elif curve == CURVETYPE_SMOOTH:
+				a = -2.0 * a * a * a + 3.0 * a * a
+			return values[index] + (values[index + 1] - values[index]) * a
+	return values[-1]
+
+
+def load_sound_bytes() -> list[tuple[str, bytes]]:
+	"""Read every manifest file once, so a missing one fails before any writing."""
+	loaded: list[tuple[str, bytes]] = []
+	for name in SOUND_MANIFEST:
+		path = SOUND_DIR / f"{name}.opus"
+		if not path.is_file():
+			raise SystemExit(f"missing sound {path}; run tools/doudizhu/generate_audio.py first")
+		data = path.read_bytes()
+		if not data.startswith(b"OggS") or b"OpusHead" not in data[:256]:
+			raise SystemExit(f"{path} is not an Ogg Opus stream")
+		loaded.append((name, data))
+	return loaded
+
+
+def bgm_sources() -> list[tuple[str, int, int, list[tuple[float, float]]]]:
+	"""The room music of every layer, resolved to world anchors."""
+	origins = {region["name"]: region["origin"] for region in REGIONS}
+	layers: list[tuple[str, int, int, list[tuple[float, float]]]] = []
+	for layer_name, sound_index, sound_env, region_names in BGM_LAYERS:
+		positions: list[tuple[float, float]] = []
+		for region_name in region_names:
+			if region_name not in origins:
+				raise SystemExit(f"BGM layer {layer_name} names unknown region {region_name}")
+			positions.append(origins[region_name])
+		layers.append((layer_name, sound_index, sound_env, positions))
+	return layers
+
+
 def build_map() -> bytes:
 	"""Assemble the whole datafile.
 
@@ -1024,18 +1321,46 @@ def build_map() -> bytes:
 	if len(quads_raw) != QUAD_BYTES * len(quad_blobs):
 		raise SystemExit("quad blob size does not match the CQuad layout")
 
+	# The sound section is built as appended data blobs, because the item table
+	# refers to data by index and the indices depend on how many blobs come
+	# first. Data indices 0 and 1 are the tiles and the quads; everything after
+	# them is audio.
+	raw_data: list[bytes] = [tiles_raw, quads_raw]
+	layers: list[tuple[int, int, bytes]] = []  # (layer id, data index, payload)
+	for layer_name, sound_index, sound_env, positions in bgm_sources():
+		sources = b"".join(sound_source(x, y, sound_env=sound_env) for x, y in positions)
+		if len(sources) != SOUND_SOURCE_BYTES * len(positions):
+			raise SystemExit(f"sound layer {layer_name} source size mismatch")
+		data_index = len(raw_data)
+		raw_data.append(sources)
+		layers.append((len(layers) + 2, data_index, build_sound_layer_payload(len(positions), data_index, sound_index, layer_name)))
+
+	sound_items: list[tuple[int, bytes]] = []
+	for sound_id, (sound_name, sound_bytes) in enumerate(load_sound_bytes()):
+		name_index = len(raw_data)
+		raw_data.append(sound_name.encode("utf-8") + b"\x00")
+		sound_data_index = len(raw_data)
+		raw_data.append(sound_bytes)
+		sound_items.append((sound_id, build_sound_item_payload(name_index, sound_data_index, len(sound_bytes))))
+
 	# (type, id, payload). Ascending type order is required; within a type the
 	# ids decide the order, and the groups reference layers by layer id.
+	envelope_headers, envelope_points = build_bgm_envelopes()
+
 	items: list[tuple[int, int, bytes]] = [
 		(MAPITEMTYPE_VERSION, 0, pack_ints([1])),
 		(MAPITEMTYPE_GROUP, 0, build_group_payload(0, 1)),  # decoration before the game layer
 		(MAPITEMTYPE_GROUP, 1, build_group_payload(1, 1)),  # the game layer itself
+		(MAPITEMTYPE_GROUP, 2, build_group_payload(2, len(layers))),  # room music, one layer per track
 		(MAPITEMTYPE_LAYER, 0, build_quad_layer_payload(len(quad_blobs), 1)),
 		(MAPITEMTYPE_LAYER, 1, build_layer_payload(0)),
 	]
+	items += [(MAPITEMTYPE_LAYER, layer_id, payload) for layer_id, _, payload in layers]
+	items += [(MAPITEMTYPE_ENVELOPE, env_id, payload) for env_id, payload in envelope_headers]
+	items += [(MAPITEMTYPE_ENVPOINTS, 0, envelope_points)]
+	items += [(MAPITEMTYPE_SOUND, sound_id, payload) for sound_id, payload in sound_items]
 	items.sort(key=lambda item: (item[0], item[1]))
 
-	raw_data = [tiles_raw, quads_raw]
 	compressed = [zlib.compress(blob, 6) for blob in raw_data]
 
 	# Group items by type into the item type table.
@@ -1189,7 +1514,8 @@ def check_map(blob: bytes) -> None:
 		raise SystemExit(f"item bytes sum to {total_item_bytes}, header says {item_size}")
 
 	for expected in ((MAPITEMTYPE_VERSION, 0),
-					 (MAPITEMTYPE_GROUP, 0), (MAPITEMTYPE_GROUP, 1),
+					 (MAPITEMTYPE_ENVELOPE, 0), (MAPITEMTYPE_ENVELOPE, 1), (MAPITEMTYPE_ENVPOINTS, 0),
+					 (MAPITEMTYPE_GROUP, 0), (MAPITEMTYPE_GROUP, 1), (MAPITEMTYPE_GROUP, 2),
 					 (MAPITEMTYPE_LAYER, 0), (MAPITEMTYPE_LAYER, 1)):
 		if expected not in items:
 			raise SystemExit(f"missing item {expected[0]}:{expected[1]}")
@@ -1202,13 +1528,15 @@ def check_map(blob: bytes) -> None:
 
 	# Group items: CMap::Load requires at least the 28 byte v1 prefix
 	# (src/engine/shared/map.cpp:113-126). The parallax must be 100/100, and the
-	# decoration group must come before the game layer group.
-	for item_id, start_layer in ((0, 0), (1, 1)):
+	# decoration group must come before the game layer group. The third group
+	# holds the room music: its layers are not rendered, so its position in the
+	# group order only has to satisfy the layer index bookkeeping.
+	for item_id, start_layer, num_layers in ((0, 0, 1), (1, 1, 1), (2, 2, len(BGM_LAYERS))):
 		group_size, group_payload = items[(MAPITEMTYPE_GROUP, item_id)]
 		if group_size != 28:
 			raise SystemExit(f"group {item_id} is {group_size} bytes, expected 28")
 		group = list(struct.unpack(INT_FORMAT[0] + "7i", group_payload))
-		if group != [1, 0, 0, 100, 100, start_layer, 1]:
+		if group != [1, 0, 0, 100, 100, start_layer, num_layers]:
 			raise SystemExit(f"unexpected fields in group {item_id}: {group}")
 
 	# Quad layer: exactly the CMapItemLayerQuads struct plus its own data blob.
@@ -1293,8 +1621,186 @@ def check_map(blob: bytes) -> None:
 	if ints_name([tile_name_0, tile_name_1, tile_name_2]) != "Game":
 		raise SystemExit("the game layer name is not 'Game'")
 
-	if num_raw_data != 2:
-		raise SystemExit(f"expected two data blobs, found {num_raw_data}")
+	# Rotation envelopes. A room plays two arrangements of the same music, and the
+	# sound envelope of the source decides which one is audible. The headers live
+	# in `MAPITEMTYPE_ENVELOPE` and the points in a single
+	# `MAPITEMTYPE_ENVPOINTS` item (`render_map.cpp:55-108`), so both have to be
+	# checked together against the table the generator wrote.
+	expected_headers, expected_points = build_bgm_envelopes()
+	if len(expected_headers) != len(BGM_ENVELOPES):
+		raise SystemExit("the envelope table and the header list disagree")
+	if (MAPITEMTYPE_ENVPOINTS, 0) not in items:
+		raise SystemExit("missing envelope point block")
+	points_size, points_payload = items[(MAPITEMTYPE_ENVPOINTS, 0)]
+	if points_size != len(expected_points) or points_size != ENVPOINT_BYTES * len(BGM_ENV_TIMES) * len(BGM_ENVELOPES):
+		raise SystemExit(f"envelope point block is {points_size} bytes, expected {len(expected_points)}")
+	if points_payload != expected_points:
+		raise SystemExit("envelope point block differs from the generator's table")
+	for env_id, header in expected_headers:
+		keys = (MAPITEMTYPE_ENVELOPE, env_id)
+		if keys not in items:
+			raise SystemExit(f"missing envelope {env_id}")
+		env_size, env_payload = items[keys]
+		if env_size != ENVELOPE_ITEM_BYTES:
+			raise SystemExit(f"envelope {env_id} is {env_size} bytes, expected {ENVELOPE_ITEM_BYTES}")
+		fields = list(struct.unpack(INT_FORMAT[0] + "13i", env_payload))
+		if fields[0] != 2 or fields[1] != 1 or fields[12] != 1:
+			raise SystemExit(f"envelope {env_id} header is {fields}")
+		if ints_name(fields[4:12]) != BGM_ENVELOPES[env_id][0]:
+			raise SystemExit(f"envelope {env_id} is named {ints_name(fields[4:12])!r}")
+		if fields[2:4] != [env_id * len(BGM_ENV_TIMES), len(BGM_ENV_TIMES)]:
+			raise SystemExit(f"envelope {env_id} spans points {fields[2:4]}")
+		if env_payload != header:
+			raise SystemExit(f"envelope {env_id} differs from the generator's header")
+
+	# The crossfade is only a crossfade if the two curves sum to one everywhere: a
+	# gap drops the room into silence and an overlap plays both arrangements at
+	# once. The evaluation here mirrors `RenderEvalEnvelope`, including the modulo
+	# and the SMOOTH curve, so the assertion covers the client's reading and not
+	# just the table above it.
+	probe_times = [float(t) for t in range(0, BGM_CYCLE_MS, 250)]
+	probe_times += [0.0, 42999.0, 43000.0, 44000.0, 45000.0, 88000.0, 89000.0, 89999.0]
+	for t_ms in probe_times:
+		total = sum(envelope_value(values, t_ms) for _, values in BGM_ENVELOPES)
+		if abs(total - 1.0) > 1e-6:
+			raise SystemExit(f"rotation envelopes sum to {total} at {t_ms} ms")
+		for _, values in BGM_ENVELOPES:
+			value = envelope_value(values, t_ms)
+			if value < -1e-6 or value > 1.0 + 1e-6:
+				raise SystemExit(f"rotation envelope leaves 0..1 at {t_ms} ms: {value}")
+	if abs(envelope_value(BGM_ENVELOPES[0][1], 10000.0) - 1.0) > 1e-6:
+		raise SystemExit("the remix track is not at full volume in the first slot")
+	if abs(envelope_value(BGM_ENVELOPES[1][1], 10000.0)) > 1e-6:
+		raise SystemExit("the MIDI track is audible in the first slot")
+	if abs(envelope_value(BGM_ENVELOPES[1][1], 60000.0) - 1.0) > 1e-6:
+		raise SystemExit("the MIDI track is not at full volume in the second slot")
+	if abs(envelope_value(BGM_ENVELOPES[0][1], 60000.0)) > 1e-6:
+		raise SystemExit("the remix track is audible in the second slot")
+
+	# Room music layers. The client only loads version 2 sound layers
+	# (mapsounds.cpp:127), and a source is only enqueued when its sound index is
+	# inside the loaded set, so both the layer header and the source bytes have to
+	# be exactly what the generator wrote.
+	data_start = len(blob) - data_size
+	expected_layers = bgm_sources()
+	for layer_offset, (layer_name, sound_index, sound_env, positions) in enumerate(expected_layers):
+		layer_id = layer_offset + 2
+		layer_keys = (MAPITEMTYPE_LAYER, layer_id)
+		if layer_keys not in items:
+			raise SystemExit(f"missing sound layer {layer_id}")
+		sound_layer_size, sound_layer_payload = items[layer_keys]
+		if sound_layer_size != SOUND_LAYER_BYTES:
+			raise SystemExit(f"sound layer {layer_id} is {sound_layer_size} bytes, expected {SOUND_LAYER_BYTES}")
+		(
+			sl_layer_version,
+			sl_type,
+			sl_flags,
+			sl_version,
+			sl_num_sources,
+			sl_data,
+			sl_sound,
+			*sl_name,
+		) = struct.unpack(INT_FORMAT[0] + "10i", sound_layer_payload)
+		if (sl_layer_version, sl_type, sl_flags) != (0, LAYERTYPE_SOUNDS, 0):
+			raise SystemExit(f"sound layer {layer_id} header is wrong")
+		if sl_version != 2:
+			raise SystemExit(f"sound layer {layer_id} version {sl_version} is not 2")
+		if sl_num_sources != len(positions):
+			raise SystemExit(f"sound layer {layer_id} has {sl_num_sources} sources, expected {len(positions)}")
+		if sl_sound != sound_index:
+			raise SystemExit(f"sound layer {layer_id} plays sound {sl_sound}, expected {sound_index}")
+		if ints_name(sl_name) != layer_name:
+			raise SystemExit(f"sound layer {layer_id} is named {ints_name(sl_name)!r}, expected {layer_name!r}")
+
+		if data_sizes[sl_data] != SOUND_SOURCE_BYTES * len(positions):
+			raise SystemExit(
+				f"sound layer {layer_id} data is {data_sizes[sl_data]} bytes, "
+				f"expected {SOUND_SOURCE_BYTES * len(positions)}"
+			)
+		source_bytes = zlib.decompress(blob[data_start + data_offsets[sl_data]:])[: data_sizes[sl_data]]
+		for index, (x, y) in enumerate(positions):
+			fields = list(struct.unpack(INT_FORMAT[0] + "13i", source_bytes[index * SOUND_SOURCE_BYTES : (index + 1) * SOUND_SOURCE_BYTES]))
+			expected_fields = [
+				fx(x),
+				fx(y),
+				1,  # loop
+				0,  # no panning
+				0,  # no delay
+				255,  # flat inside the box
+				-1, 0,  # position envelope
+				sound_env, 0,  # sound envelope
+				SOUND_SHAPE_RECTANGLE,
+				fx(SOUND_RECT_WIDTH),
+				fx(SOUND_RECT_HEIGHT),
+			]
+			if fields != expected_fields:
+				raise SystemExit(f"sound layer {layer_id} source {index} is {fields}, expected {expected_fields}")
+
+	# Sound items: one per manifest entry, in manifest order. The client resolves
+	# a `Sv_MapSoundGlobal` id through this list, so the id has to be the index.
+	for sound_id, sound_name in enumerate(SOUND_MANIFEST):
+		keys = (MAPITEMTYPE_SOUND, sound_id)
+		if keys not in items:
+			raise SystemExit(f"missing sound item {sound_id} ({sound_name})")
+		sound_size, sound_payload = items[keys]
+		if sound_size != SOUND_ITEM_BYTES:
+			raise SystemExit(f"sound item {sound_id} is {sound_size} bytes, expected {SOUND_ITEM_BYTES}")
+		item_version, item_external, name_index, data_index_sound, data_size_field = struct.unpack(
+			INT_FORMAT[0] + "5i", sound_payload
+		)
+		if item_version != 1:
+			raise SystemExit(f"sound item {sound_id} version {item_version} is not 1")
+		if item_external != 0:
+			raise SystemExit(f"sound item {sound_id} is external; the map has to embed it")
+		embedded_name = zlib.decompress(blob[data_start + data_offsets[name_index]:])[: data_sizes[name_index]]
+		if embedded_name != sound_name.encode("utf-8") + b"\x00":
+			raise SystemExit(f"sound item {sound_id} is named {embedded_name!r}, expected {sound_name!r}")
+		if data_sizes[data_index_sound] != data_size_field:
+			raise SystemExit(f"sound item {sound_id} declares {data_size_field} bytes, blob is {data_sizes[data_index_sound]}")
+		opus = zlib.decompress(blob[data_start + data_offsets[data_index_sound]:])[: data_sizes[data_index_sound]]
+		if not opus.startswith(b"OggS") or b"OpusHead" not in opus[:256] or b"OpusTags" not in opus[:2048]:
+			raise SystemExit(f"sound item {sound_id} ({sound_name}) is not an Ogg Opus stream")
+
+	# Room coverage. The music of a room is a loop pinned to that room's anchor, so a
+	# region nobody covers would be silent and a region covered twice would play
+	# two beds at once. The horizontal spacing matters as well: the client cuts a
+	# source off at the edge of its rectangle, so two rectangles that overlap would
+	# mix the music of two rooms in the gap between them.
+	covered: dict[str, set[int]] = {region["name"]: set() for region in REGIONS}
+	for _, _, sound_env, region_names in BGM_LAYERS:
+		for region_name in region_names:
+			if region_name not in covered:
+				raise SystemExit(f"BGM layer names unknown region {region_name}")
+			if sound_env in covered[region_name]:
+				raise SystemExit(f"region {region_name} has two layers on envelope {sound_env}")
+			covered[region_name].add(sound_env)
+	for region_name, envs in covered.items():
+		if envs != set(range(len(BGM_ENVELOPES))):
+			raise SystemExit(f"region {region_name} is covered by envelopes {sorted(envs)}, expected every one")
+	boxes: list[tuple[str, int, float]] = []
+	for layer_name, _, sound_env, positions in expected_layers:
+		for x, _ in positions:
+			boxes.append((layer_name, sound_env, x))
+	for first in range(len(boxes)):
+		for second in range(first + 1, len(boxes)):
+			name_a, env_a, x_a = boxes[first]
+			name_b, env_b, x_b = boxes[second]
+			# Two arrangements of the same room share the anchor on purpose: they
+			# are never audible at the same time, because the envelopes that drive
+			# them are complementary. Every other pair has to be far enough apart
+			# that the rectangles do not overlap, or the gap between two rooms would
+			# play both rooms at once.
+			if x_a == x_b and env_a != env_b:
+				continue
+			if abs(x_a - x_b) < SOUND_RECT_WIDTH:
+				raise SystemExit(
+					f"BGM rectangles of {name_a} at {x_a} and {name_b} at {x_b} overlap: "
+					f"they are {abs(x_a - x_b)} apart, the box is {SOUND_RECT_WIDTH} wide"
+				)
+
+	expected_raw_data = 2 + len(expected_layers) + 2 * len(SOUND_MANIFEST)
+	if num_raw_data != expected_raw_data:
+		raise SystemExit(f"expected {expected_raw_data} data blobs, found {num_raw_data}")
 	if data_offsets[0] != 0:
 		raise SystemExit("first data offset is not zero")
 	for index in range(num_raw_data):
@@ -1310,7 +1816,6 @@ def check_map(blob: bytes) -> None:
 			f"({quad_count} quads of {QUAD_BYTES} bytes)"
 		)
 
-	data_start = len(blob) - data_size
 	tiles = zlib.decompress(blob[data_start + data_offsets[0]:])
 	if len(tiles) != expected_tiles_size:
 		raise SystemExit(f"decompressed tile data is {len(tiles)} bytes, expected {expected_tiles_size}")
@@ -1580,6 +2085,12 @@ def check_map(blob: bytes) -> None:
 	)
 	print("map check: rooms at tiles " + ", ".join(f"{name} {rect}" for name, rect in room_rects))
 	print(f"map check: collision floor row {FLOOR_TILE_Y} (world y {REGION_Y + FLOOR_OFFSET:g}) in the walkable rooms")
+	print(
+		f"map check: {len(SOUND_MANIFEST)} embedded sounds, {len(BGM_LAYERS)} BGM layers, "
+		f"{len(BGM_ENVELOPES)} rotation envelopes ({BGM_CYCLE_MS // 1000}s cycle), "
+		f"{SOUND_RECT_WIDTH:g}x{SOUND_RECT_HEIGHT:g} boxes, closest pair "
+		f"{min(abs(boxes[a][2] - boxes[b][2]) for a in range(len(boxes)) for b in range(a + 1, len(boxes)) if boxes[a][2] != boxes[b][2]):g} apart"
+	)
 	for region in REGIONS:
 		origin_x, origin_y = region["origin"]
 		tile_xy = tile_of(origin_x, origin_y)

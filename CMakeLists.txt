@@ -3165,6 +3165,7 @@ if(SERVER)
     doudizhu/rules.h
     doudizhu/session.cpp
     doudizhu/session.h
+    doudizhu/sound.h
     doudizhu/verification.cpp
     doudizhu/verification.h
     entities/character.cpp
@@ -3540,6 +3541,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     doudizhu_ready_test.cpp
     doudizhu_rules_test.cpp
     doudizhu_session_test.cpp
+    doudizhu_sound_test.cpp
     doudizhu_verification_test.cpp
     editor_test.cpp
     fs_test.cpp

@@ -9,6 +9,7 @@
 #include <game/server/doudizhu/regions.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/session.h>
+#include <game/server/doudizhu/sound.h>
 #include <game/server/doudizhu/verification.h>
 #include <game/server/gamecontroller.h>
 
@@ -204,6 +205,31 @@ private:
 	int m_aSelectedCount[doudizhu::MAX_SEATS] = {};
 	int m_LastInputTick[MAX_CLIENTS] = {};
 	CNetObj_PlayerInput m_aLastInput[MAX_CLIENTS] = {};
+	// Audio progress of the running session, so a cue fires exactly once per
+	// transition instead of once per tick. The hand index is what makes the
+	// counters restart when a new hand is dealt, and the action count is the
+	// cursor into the public action history.
+	int m_AudioHandIndex = -1;
+	int m_AudioActionCount = 0;
+	// Session state and acting seat observed at the previous audio pass.
+	int m_AudioState = -1;
+	int m_AudioActingSeat = -1;
+	// Landlord observed at the previous audio pass, -1 before one was crowned.
+	int m_AudioLandlordSeat = -1;
+	// Last whole second of the turn clock that was already announced.
+	int m_AudioLastTimerSec = -1;
+	// Pending win/lose stinger of a settled hand: 0 when nothing is scheduled,
+	// otherwise the server tick at which the per seat cue is sent. The delay
+	// exists so the fanfare of a hand that ended on a bomb does not overlap the
+	// bomb itself.
+	int m_AudioSettleCuePending = 0;
+	int m_AudioSettleCueTick = 0;
+	// True once the result cue of the current hand has been sent.
+	bool m_AudioSettleCueSent = false;
+	// Server tick of the last card selection cue per client. A drag crosses one
+	// card per tick, so the cue is throttled to avoid a machine gun of clicks
+	// while the mouse sweeps the hand.
+	int m_aLastCardSelectSoundTick[MAX_CLIENTS] = {};
 	// Last value a `doudizhu-test` run reported for this client. -1 means nothing
 	// reported yet, so the first observed state is logged as well.
 	int m_aLastLoggedAfk[MAX_CLIENTS];
@@ -485,6 +511,15 @@ private:
 	bool TryPressButton(int Seat, const vec2 &ViewerRelativeTarget);
 	void UpdateLookTarget(int Seat, const vec2 &ViewerRelativeTarget);
 	void ReportError(int Seat, const char *pError);
+	// Audio. The sound set is embedded in the map, so a cue is one message to the
+	// clients that can see the object it belongs to; there is no per view state
+	// on the client that could be out of sync with the session.
+	void PlayMapSound(int ClientId, doudizhu::ESound Sound);
+	// Sends a cue to every client that is sitting at the table or watching it.
+	void PlayTableSound(doudizhu::ESound Sound);
+	// Turns the session's own progress into cues: a dealt hand, a crowned
+	// landlord, new actions, whose turn it is and the result of the hand.
+	void UpdateSessionAudio();
 	vec2 ViewerRelativeTarget(int ClientId) const;
 	void SendStatus(int ClientId);
 	bool IsSeatedClient(int ClientId) const;

@@ -111,7 +111,21 @@ Snap(SnappingClient)
 
 发送走 `FlushQueuedChat`，按 `m_Sequence` 升序而非数组下标顺序，保证多行消息（如三条皮肤提示）不乱序。某个接收者的槽位尚无可用映射 id 时该行等待，过期（15 秒）则丢弃并记日志，不借用真实玩家 id。
 
-## 九、日志与可观测性
+## 九、声音与音乐
+
+客户端没有合成器，`CSound` 只播放解码后的 PCM，也没有变调或逐 voice 控制，所以实时 MIDI 不可行。牌桌的全部声音都是离线渲染好的 Ogg Opus，直接内嵌在 `doudizhu.map` 里：客户端加载地图时用 `LoadOpusFromMem` 解码进 `CMapSounds`，运行期不需要下载，也不需要额外的客户端代码。地图上限 `MAX_MAPSOUNDS = 64`，当前用了 31 条。
+
+规范来源分三处，互不重叠：`src/game/server/doudizhu/sound.h` 定义 31 个 `ESound` 与它们的名字，`tools/doudizhu/make_map.py` 的 `SOUND_MANIFEST` 按同一顺序写出 `MAPITEMTYPE_SOUND`（声音 id 就是下标），`data/sounds/doudizhu/<name>.opus` 是被嵌入的字节。三者由 `tools/doudizhu/test_audio.py` 交叉校验，顺序或名字对不上会直接失败。
+
+**背景音乐**走 `LAYERTYPE_SOUNDS`：每个房间在自己的锚点上放一个循环源，`m_Loop = 1`、`m_Pan = 0`、`SHAPE_RECTANGLE`、`m_Falloff = 255`。最后一项是关键——矩形声场的衰减公式在 `m_Falloff = 255` 时整块内部恒为 1.0，房间内音量处处相同，走到墙边不会变小声；矩形之外直接静音。箱体取 3600 × 3200，房宽 1216 加准星最大偏移仍在其内，而四房锚点相距 4096 大于箱宽，所以最近的一对矩形也不会重叠，跨房串音为零。全部曲目都带 `LOOP_START=0` 注释，循环点由解码器精确对齐到采样。BGM 由客户端的 `snd_ambient_volume` 控制，与服务端无关，也不占任何网络带宽。
+
+六个循环源是同一个房间的两套编排：`bgm_calm` / `bgm_lobby` / `bgm_table` 是电子 Remix 编配，`bgm_calm_midi` / `bgm_lobby_midi` / `bgm_table_midi` 是同一房间的经典 General MIDI 编配（钢琴、拨奏弦乐、木琴、铜管、手风琴、立式贝斯与轻型原声鼓组）。两套音源同锚点重叠放置，靠音源自带的 `m_SoundEnv` 轮流发声：地图写两条 90 秒周期的声量包络（`MAPITEMTYPE_ENVELOPE` 加一个共用的 `MAPITEMTYPE_ENVPOINTS`），前 45 秒 Remix 为 1、MIDI 为 0，后 45 秒互换，两个交接处各用 2 秒 Hermite 平滑交叉淡化，任意时刻两者之和恒为 1。客户端 `CMapSounds::OnRender` 每帧把包络红通道写进 voice 音量，所以轮换不需要客户端改动、不需要服务端发包，也不需要每个房间多开一层音频层。`make_map.py` 的 `check_map` 用与客户端相同的求值规则（含对末点取模与 SMOOTH 曲线）逐点校验互补性，包络写错会让地图生成直接失败。
+
+**事件音效**走 `Sv_MapSoundGlobal`：服务端只发一个下标，客户端解析成 `CMapSounds::Play(CHN_GLOBAL, id)`，听的是 `snd_game_volume`。控制器侧只有 `PlayMapSound`/`PlayTableSound` 两个入口，前者过滤未入局、0.7 与不支持 128 槽位的客户端，后者只发给 `SEATED` 与 `SPECTATOR`。25 条事件覆盖按钮、选牌、入座离座、发牌、叫分、抢地主、加倍、各类牌型、轮到谁、倒计时与胜负。除了点击类直接挂在输入路径上，桌面级事件统一由 `UpdateSessionAudio()` 每 tick 比对 session 进度产生：新动作按 `ActionHistory` 回放、地主确定、进入 SETTLING 后按是否春天与最后是否为炸弹延迟若干 tick 再播胜负乐句，因此人点、AI 打、超时代打产生同一套声音，也天然不会重复。`sv_ddz_sound 0` 可整体关闭事件音效。
+
+曲目与音效全部由 `tools/doudizhu/generate_audio.py` 从符号谱面渲染：拨弦用物理建模（拨点梳状塑形、分音非谐性、按次衰减），木鱼/竹板/编钟/堂鼓各有自己的模态比例与衰减，房间混响是早期反射加扩散尾巴。三段循环曲是 Remix 编制：拨弦与木竹打击乐保留民乐色彩，电子 lead、八度跳跃合成贝斯、反拍和弦 chop、按四分音符摆动的 sidechain pad 与流行鼓组负责律动，每段 A 段八小节、B 段提升八小节，而不是把一小节重复半分钟。循环点先把尾巴按模回卷到开头，再把接缝处的残余阶跃按 4 ms 斜坡摊平；此前那版把开头几毫秒混进结尾，反而在接缝处造出一个可听的跳变。渲染只在本机进行，产物提交进仓库，构建与 CI 都不需要音频编码器。
+
+## 十、日志与可观测性
 
 服务端在关键节点写结构化日志：
 
@@ -123,7 +137,7 @@ Snap(SnappingClient)
 
 这些日志是自动化验收的主要证据来源，因为客户端截图像素在无窗口环境下拿不到。
 
-## 十、相关页面
+## 十一、相关页面
 
 - 每个阶段的输入：[界面、视角与输入](presentation.md)
 - 地图与材质的生成：[地图与材质打包](assets.md)

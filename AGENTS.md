@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta9`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta10`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -19,6 +19,7 @@ src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
 data/skins/                                  80 张 ddz1_*.png，唯一规范来源
+data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
 data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
 docs/doudizhu/                               文档站正文
@@ -55,7 +56,7 @@ Python（六个模块，逐个传参）：
 ```sh
 python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_check_server_package \
   tools.doudizhu.test_container_entrypoint tools.doudizhu.test_package_assets \
-  tools.doudizhu.test_sync_official_skins svg.test_render_docs_art
+  tools.doudizhu.test_sync_official_skins tools.doudizhu.test_audio svg.test_render_docs_art
 ```
 
 - 不要用 `python -m unittest discover -s tools/doudizhu`：该目录不是可导入的包，discover 会失败。
@@ -100,6 +101,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 ## 五、资源与皮肤镜像
 
 - `data/skins/` 的 80 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
+- `data/sounds/doudizhu/` 的 31 个 `.opus` 由 `tools/doudizhu/generate_audio.py` 渲染，是唯一规范来源；声音 id 与名字以 `src/game/server/doudizhu/sound.h` 为准，`make_map.py` 的 `SOUND_MANIFEST` 必须与它逐项一致，`test_audio.py` 会校验顺序、名字、循环标记与地图内嵌结果。渲染需要仓库自带的 `ddnet-libs/opus` Windows DLL，构建与 CI 不需要重新渲染。
+- 背景音乐是地图里的 `LAYERTYPE_SOUNDS` 循环源，由客户端 `snd_ambient_volume` 控制；事件音效走 `Sv_MapSoundGlobal`，由 `sv_ddz_sound` 开关和客户端 `snd_game_volume` 控制。
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
 - 原因：客户端 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`（`src/game/client/components/skins.cpp` 里是二选一的三目表达式），只发布一份会让这些玩家看到默认 tee。
 - 两个基址各自可配：`sv_ddz_skin_download_url` 与 `sv_ddz_skin_community_download_url`（`src/engine/shared/config_variables.h`，二进制默认均为空，部署值在 `data/autoexec_server.cfg`）。两者互相独立，可以指向不同主机或目录。
