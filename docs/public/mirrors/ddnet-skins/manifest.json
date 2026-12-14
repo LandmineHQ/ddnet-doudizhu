@@ -1,5 +1,5 @@
 {
-  "catalog_sha256": "28e4e1e6b3e62672fc8fe885bb694a507db79b73ce6438b9c348c77b06546334",
+  "catalog_sha256": "8fa98ab5fc5c4f3babd00e10f2eafab95337c50b8f48e50cd2c42e1832a9544f",
   "catalog_url": "https://skins.ddnet.org/skin/skins.json",
   "note": "Mirror of the official DDNet skin database. License labels are copied from the catalog; they are not a grant from this repository.",
   "schema_version": 1,
@@ -43946,6 +43946,31 @@
         "path": "community/uhd/Waan.png",
         "sha256": "2bf469c5f50b8eae90814c5ea2d05e09b2a4bf9c019c183f4c46cc3bf4fa7bba",
         "url": "https://skins.ddnet.org/skin/community/uhd/Waan.png"
+      }
+    },
+    {
+      "creator": "PRO_Gaming1921",
+      "date": "2026-12-14",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "santa_Otter",
+      "skinpack": "",
+      "standard": {
+        "bytes": 17775,
+        "etag": "\"6b1f8f2b-456f\"",
+        "last_modified": "Mon, 14 Dec 2026 06:39:39 GMT",
+        "path": "community/santa_Otter.png",
+        "sha256": "08c15f3afd6d8b44f8e6d0bf6a68c5db75980b47610a8b9edd0384dbb0513f7f",
+        "url": "https://skins.ddnet.org/skin/community/santa_Otter.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 42691,
+        "etag": "\"6b1f8f2b-a6c3\"",
+        "last_modified": "Mon, 14 Dec 2026 06:39:39 GMT",
+        "path": "community/uhd/santa_Otter.png",
+        "sha256": "2cdad2f82ae8a24c7d2eefb63fd227df2bf93cef15301588c8ad49683f332303",
+        "url": "https://skins.ddnet.org/skin/community/uhd/santa_Otter.png"
       }
     }
   ],

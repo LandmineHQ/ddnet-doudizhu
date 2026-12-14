@@ -9,9 +9,9 @@ Each skin keeps the creator and license label the official catalog publishes.
 Where that label is `unknown`, this mirror makes no claim about reuse.
 
 Catalog version: `1.0.0`  
-Catalog SHA-256: `28e4e1e6b3e62672fc8fe885bb694a507db79b73ce6438b9c348c77b06546334`  
-Entries mirrored: 2176  
-Images: 3045
+Catalog SHA-256: `8fa98ab5fc5c4f3babd00e10f2eafab95337c50b8f48e50cd2c42e1832a9544f`  
+Entries mirrored: 2177  
+Images: 3047
 
 | Skin | Type | Creator | License | UHD | Source |
 | --- | --- | --- | --- | --- | --- |
@@ -2191,6 +2191,7 @@ Images: 3045
 | Paniru_red | community | Pan1ka | CC BY | no | <https://skins.ddnet.org/skin/community/Paniru_red.png> |
 | purple cat | community | 酸十 | CC BY | yes | <https://skins.ddnet.org/skin/community/purple%20cat.png> |
 | Waan | community | Mint | CC BY | yes | <https://skins.ddnet.org/skin/community/Waan.png> |
+| santa_Otter | community | PRO_Gaming1921 | CC BY | yes | <https://skins.ddnet.org/skin/community/santa_Otter.png> |
 
 The license column reproduces the label from the DDNet catalog. It is not a
 license grant from this repository, and this repository does not relicense
