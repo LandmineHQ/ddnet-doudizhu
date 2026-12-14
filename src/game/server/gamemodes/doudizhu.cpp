@@ -396,12 +396,29 @@ void CGameControllerDouDizhu::EndDrag(int ClientId)
 // real client as long as that client's own player object is suppressed for this
 // viewer, which is what SnapPlayer does for every foreign client. Only the
 // viewer itself always keeps its real id, because the stock path snaps it.
+//
+// The two walkable rooms forward the real player objects of the peers standing in
+// the same room, so their ids have to stay free. Those peers are reserved here by
+// the same rule SnapPlayer / SnapCharacter use, which means the slot map never
+// hands out an id that a visible peer already occupies.
 void CGameControllerDouDizhu::UpdateVisualIds(int ViewerClientId)
 {
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 		m_aClientOccupied[Client] = false;
 	if(ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS && GameServer()->m_apPlayers[ViewerClientId] != nullptr)
+	{
 		m_aClientOccupied[ViewerClientId] = true;
+		// The room peers of this viewer are the only foreign clients that keep
+		// their stock player and character objects, so they are the only foreign
+		// ids that a projected object must not take.
+		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		{
+			if(Client == ViewerClientId)
+				continue;
+			if(IsVisibleRoomPeer(ViewerClientId, Client))
+				m_aClientOccupied[Client] = true;
+		}
+	}
 	// A demo has no local tee and no suppressed players, so every real id has to
 	// stay free for the stock path.
 	if(ViewerClientId < 0)
@@ -2165,7 +2182,9 @@ bool CGameControllerDouDizhu::SnapPlayer(int SnappingClient, CPlayer *pPlayer) c
 		return true;
 	if(pPlayer->GetCid() == SnappingClient)
 		return true;
-	return false;
+	// A peer standing in the same walkable room keeps its own player object, so
+	// the name plate and the scoreboard entry of that person stay correct.
+	return IsVisibleRoomPeer(SnappingClient, pPlayer->GetCid());
 }
 
 bool CGameControllerDouDizhu::SnapCharacter(int SnappingClient, CCharacter *pCharacter) const
@@ -2178,7 +2197,54 @@ bool CGameControllerDouDizhu::SnapCharacter(int SnappingClient, CCharacter *pCha
 		return true;
 	if(pCharacter->GetPlayer()->GetCid() == SnappingClient)
 		return true;
-	return false;
+	return IsVisibleRoomPeer(SnappingClient, pCharacter->GetPlayer()->GetCid());
+}
+
+// A client counts as a peer of the walkable room Flow when it really stands in
+// that room. The rejected clients are covered here as well: a 0.7 client and an
+// old client without 128 player support are put on the spectator team and keep
+// their default LOBBY flow, so the team check is what keeps them out of a room's
+// peer list even though their flow field still reads LOBBY.
+bool CGameControllerDouDizhu::IsWalkableRoomClient(int ClientId, EClientFlow Flow) const
+{
+	if(Flow != EClientFlow::RESOURCE && Flow != EClientFlow::LOBBY)
+		return false;
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return false;
+	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
+	if(pPlayer == nullptr)
+		return false;
+	if(!Server()->ClientIngame(ClientId))
+		return false;
+	if(Server()->IsSixup(ClientId))
+		return false;
+	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+		return false;
+	if(pPlayer->GetTeam() == TEAM_SPECTATORS)
+		return false;
+	return m_aFlow[ClientId] == Flow;
+}
+
+// The peers of one room are its lowest eligible client ids, so the visible set is
+// the same for every viewer of that room and the last arrival is the one that
+// stays hidden when the budget is spent. IsRoomPeerVisible is the shared rule:
+// UpdateVisualIds reserves the ids it selects and SnapPlayer / SnapCharacter
+// forward exactly those peers, which keeps the two paths from disagreeing.
+bool CGameControllerDouDizhu::IsVisibleRoomPeer(int ViewerClientId, int OtherClientId) const
+{
+	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
+		return false;
+	if(OtherClientId < 0 || OtherClientId >= MAX_CLIENTS || OtherClientId == ViewerClientId)
+		return false;
+	const EClientFlow Flow = m_aFlow[ViewerClientId];
+	if(!IsWalkableRoomClient(ViewerClientId, Flow))
+		return false;
+	bool aEligible[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		aEligible[Client] = IsWalkableRoomClient(Client, Flow);
+	const int MaxPeers = Flow == EClientFlow::RESOURCE ? doudizhu::MAX_RESOURCE_ROOM_PEERS :
+																doudizhu::MAX_LOBBY_ROOM_PEERS;
+	return doudizhu::IsRoomPeerVisible(aEligible, ViewerClientId, OtherClientId, MaxPeers);
 }
 
 void CGameControllerDouDizhu::ModifyCharacterSnapshot(int SnappingClient, CCharacter *pCharacter, CNetObj_Character *pStock, CNetObj_DDNetCharacter *pDDNet)
@@ -3757,17 +3823,23 @@ bool CGameControllerDouDizhu::RouteEmoticon(int ChatterClientId, int Emoticon, i
 		return false;
 	if(GameServer()->m_apPlayers[TargetClientId] == nullptr)
 		return false;
-	// Only a watcher is projected as a spectator avatar. A seated player, a lobby
-	// visitor and a client in the resource room are still rendered through the
-	// stock player path, so their bubble already names the right id.
-	if(m_aFlow[ChatterClientId] != EClientFlow::SPECTATOR)
-		return false;
-
 	// The speaker's own echo keeps its real id: its own snapshot is not suppressed,
 	// so the client already has the matching client info and the bubble belongs on
 	// the real tee.
 	if(TargetClientId == ChatterClientId)
 		return false;
+	// Only a watcher is projected as a spectator avatar. Every other speaker is
+	// either a peer of the receiver's walkable room, which keeps its stock tee and
+	// takes the bubble there, or it is not in the receiver's snapshot at all.
+	if(m_aFlow[ChatterClientId] != EClientFlow::SPECTATOR)
+	{
+		CPlayer *pChatter = GameServer()->m_apPlayers[ChatterClientId];
+		if(pChatter != nullptr && SnapPlayer(TargetClientId, pChatter))
+			return false;
+		// The receiver does not render this speaker: a bubble on the real id would
+		// land on whatever projected object reuses it, so it is dropped instead.
+		return true;
+	}
 
 	// Only a receiver that is itself watching the table has a spectator projection
 	// to attach the bubble to.

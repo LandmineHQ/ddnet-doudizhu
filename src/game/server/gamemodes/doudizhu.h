@@ -58,9 +58,17 @@ public:
 	bool OnPlayerKill(CPlayer *pPlayer, int Weapon) override;
 
 	// Snapshot suppression hooks. Returning false means this controller takes
-	// over the projection of that object for this viewer.
+	// over the projection of that object for this viewer. The two walkable rooms
+	// are the exception: a peer standing in the same room keeps its stock objects,
+	// so people can see each other while they load skins or wait in the lobby.
 	bool SnapPlayer(int SnappingClient, CPlayer *pPlayer) const override;
 	bool SnapCharacter(int SnappingClient, CCharacter *pCharacter) const override;
+	// True when ClientId really stands in the walkable room Flow describes: a
+	// supported 0.6 client that is in game, on a playing team and in that flow.
+	bool IsWalkableRoomClient(int ClientId, EClientFlow Flow) const;
+	// True when OtherClientId is one of the peers ViewerClientId may see in its
+	// own walkable room, i.e. inside the id budget of that room.
+	bool IsVisibleRoomPeer(int ViewerClientId, int OtherClientId) const;
 
 	// Snapshot value hooks.
 	void ModifyCharacterSnapshot(int SnappingClient, CCharacter *pCharacter, CNetObj_Character *pStock, CNetObj_DDNetCharacter *pDDNet) override;

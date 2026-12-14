@@ -3820,6 +3820,119 @@ void ExpectChatHeadsFree(const CProjection &Projection, const int *pVisualId, in
 }
 } // namespace
 
+// The two walkable rooms forward the real player objects of the peers standing in
+// them, so those peers keep their own client ids. The budget is what keeps a full
+// room from costing a card, a button or a chat slot: the id map must never hand
+// out an id that a visible peer still owns, or the same id would be written twice
+// into one snapshot and the client would reject the frame on every CRC.
+TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
+{
+	// The limits are derived from the slot layout, so a change of the layout moves
+	// them. These values pin the current arithmetic.
+	EXPECT_EQ(MaxResourceViewSlot(), 87);
+	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 88);
+	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 88);
+	EXPECT_EQ(MaxLobbyViewSlot(), 60);
+	EXPECT_EQ(LOBBY_REQUIRED_SLOTS, 61);
+	EXPECT_EQ(MAX_LOBBY_ROOM_PEERS, MAX_CLIENTS - 1 - 61);
+
+	// The selection rule itself: lowest ids win, the viewer never takes a place of
+	// its own budget, and a peer outside the budget is hidden.
+	{
+		bool aEligible[MAX_CLIENTS] = {};
+		for(int Client = 10; Client < 20; Client++)
+			aEligible[Client] = true;
+		EXPECT_FALSE(IsRoomPeerVisible(nullptr, 10, 11, 3)) << "no eligibility set, nothing is visible";
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 10, 10, 3)) << "a viewer is not its own peer";
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 10, 9, 3)) << "an ineligible id is never visible";
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 10, MAX_CLIENTS, 3)) << "an out of range id is never visible";
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 10, 11, 0)) << "a zero budget admits nobody";
+		EXPECT_TRUE(IsRoomPeerVisible(aEligible, 10, 11, 3));
+		EXPECT_TRUE(IsRoomPeerVisible(aEligible, 10, 13, 3));
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 10, 14, 3)) << "the fourth peer is over the budget";
+		// The viewer's own id does not consume a place: a viewer in the middle of
+		// the list still sees the same three lowest peers.
+		EXPECT_TRUE(IsRoomPeerVisible(aEligible, 12, 13, 3));
+		EXPECT_TRUE(IsRoomPeerVisible(aEligible, 12, 11, 3));
+		EXPECT_FALSE(IsRoomPeerVisible(aEligible, 12, 14, 3));
+	}
+
+	// The resource room at its budget: the viewer plus the maximum number of peers
+	// are real clients, and the full 80 entry manifest still fits.
+	{
+		constexpr int Viewer = 5;
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[Viewer] = true;
+		int Assigned = 0;
+		for(int Client = 0; Client < MAX_CLIENTS && Assigned < MAX_RESOURCE_ROOM_PEERS; Client++)
+		{
+			if(Client == Viewer)
+				continue;
+			aOccupied[Client] = true;
+			Assigned++;
+		}
+		ASSERT_EQ(Assigned, MAX_RESOURCE_ROOM_PEERS);
+
+		CProjectionInput Input;
+		BuildVisualIdMap(aOccupied, Viewer, Input.m_aVisualId);
+		Input.m_ViewerClientId = Viewer;
+		Input.m_SeatCount = 3;
+		Input.m_ResourceVisible = RESOURCE_SKIN_COUNT;
+		Input.m_ResourceSettled = RESOURCE_SKIN_COUNT;
+		Input.m_aButtons[1] = true;
+		Input.m_apButtonNames[1] = "Load";
+		const CProjection Projection = BuildResourceProjection(Input);
+
+		EXPECT_EQ(CountRole(Projection, EVisualRole::RESOURCE_SKIN), RESOURCE_SKIN_COUNT) << "a full room must not cost a resource entry";
+		EXPECT_EQ(CountRole(Projection, EVisualRole::HINT), CVisualId::RESOURCE_HINTS);
+		EXPECT_EQ(CountRole(Projection, EVisualRole::BUTTON), 1);
+		ExpectChatHeadsFree(Projection, Input.m_aVisualId, Viewer, "resource room at peer budget");
+		for(const CVisualTee &Tee : Projection.m_Tees)
+			EXPECT_FALSE(aOccupied[Tee.m_Id]) << "a resource object took the id of a visible peer";
+		for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+			EXPECT_FALSE(aOccupied[Input.m_aVisualId[CVisualId::ChatHead(Head)]]) << "a chat head took the id of a visible peer";
+	}
+
+	// The lobby at its budget: the viewer plus the maximum number of peers are real
+	// clients, and the thumbnail, both buttons and all three switches still fit.
+	{
+		constexpr int Viewer = 5;
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[Viewer] = true;
+		int Assigned = 0;
+		for(int Client = 0; Client < MAX_CLIENTS && Assigned < MAX_LOBBY_ROOM_PEERS; Client++)
+		{
+			if(Client == Viewer)
+				continue;
+			aOccupied[Client] = true;
+			Assigned++;
+		}
+		ASSERT_EQ(Assigned, MAX_LOBBY_ROOM_PEERS);
+
+		CTestInput Test;
+		BuildVisualIdMap(aOccupied, Viewer, Test.m_Input.m_aVisualId);
+		Test.m_Input.m_ViewerClientId = Viewer;
+		Test.m_Input.m_SeatCount = 3;
+		Test.m_Input.m_aButtons[1] = true;
+		Test.m_Input.m_apButtonNames[1] = "Join";
+		Test.m_Input.m_aButtons[2] = true;
+		Test.m_Input.m_apButtonNames[2] = "Spectate";
+		Test.m_Input.m_SeatTogglesEnabled = true;
+		for(int Seat = 0; Seat < 3; Seat++)
+			Test.m_Input.m_aSeatToggleVisible[Seat] = true;
+		const CProjection Projection = BuildLobbyProjection(Test.m_Input);
+
+		EXPECT_EQ(CountRole(Projection, EVisualRole::LOBBY_AVATAR), 3) << "a full lobby must not cost a seat avatar";
+		EXPECT_EQ(CountSeatToggles(Projection), 3);
+		EXPECT_EQ(CountRole(Projection, EVisualRole::BUTTON), 5) << "JOIN, SPECTATE and the three switches";
+		ExpectChatHeadsFree(Projection, Test.m_Input.m_aVisualId, Viewer, "lobby at peer budget");
+		for(const CVisualTee &Tee : Projection.m_Tees)
+			EXPECT_FALSE(aOccupied[Tee.m_Id]) << "a lobby object took the id of a visible peer";
+		for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+			EXPECT_FALSE(aOccupied[Test.m_Input.m_aVisualId[CVisualId::ChatHead(Head)]]) << "a chat head took the id of a visible peer";
+	}
+}
+
 // The chat stand-ins carry the identity of a queued line, so they have to be free
 // in every view the controller can build. A reused id is not a cosmetic problem:
 // the projection would snap two objects of the same type under one id, the server

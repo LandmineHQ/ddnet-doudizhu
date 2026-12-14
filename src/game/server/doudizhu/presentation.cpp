@@ -285,6 +285,35 @@ CVisualIdentity SystemAuthorIdentity(ELanguage Language)
 	return Identity;
 }
 
+// True when OtherClientId is among the MaxPeers lowest eligible ids of the room,
+// not counting ViewerClientId itself. The walkable rooms forward the real player
+// objects of their peers, so the peer list and the slot budget have to be decided
+// by one rule: UpdateVisualIds reserves the id of every visible peer, and
+// SnapPlayer / SnapCharacter send exactly those peers through the stock path.
+bool IsRoomPeerVisible(const bool *pEligible, int ViewerClientId, int OtherClientId, int MaxPeers)
+{
+	if(pEligible == nullptr || MaxPeers <= 0)
+		return false;
+	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
+		return false;
+	if(OtherClientId < 0 || OtherClientId >= MAX_CLIENTS || OtherClientId == ViewerClientId)
+		return false;
+	if(!pEligible[OtherClientId])
+		return false;
+	// The lowest ids win, so the same viewer always sees the same peers while the
+	// room fills up and the last arrival is the one that stays hidden.
+	int Preceding = 0;
+	for(int Client = 0; Client < OtherClientId; Client++)
+	{
+		if(Client == ViewerClientId || !pEligible[Client])
+			continue;
+		Preceding++;
+		if(Preceding >= MaxPeers)
+			return false;
+	}
+	return true;
+}
+
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)
 {
 	int Next = 0;

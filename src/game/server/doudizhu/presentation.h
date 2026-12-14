@@ -286,12 +286,77 @@ struct CVisualId
 	static constexpr int SpectatorLeaveButton() { return Button(1); }
 };
 
+// Highest logical slot the resource room view needs a mapped client id for: its
+// 80 borrowed grid entries, the room button, the three hint lines and the four
+// chat stand-in slots. The walkable rooms forward the real player objects of the
+// peers standing in them, so the ids those players keep have to stay out of this
+// range; the limit is derived from the slot functions instead of written down, so
+// a change of the layout can never silently invalidate it.
+//
+// These live outside CVisualId on purpose: a constexpr member function cannot be
+// called in a constant expression while its own class is still incomplete, which
+// is exactly what a static_assert inside the class would need.
+constexpr int MaxResourceViewSlot()
+{
+	int MaxSlot = CVisualId::ChatHead(CVisualId::CHAT_HEADS - 1);
+	if(CVisualId::ResourceLoadButton() > MaxSlot)
+		MaxSlot = CVisualId::ResourceLoadButton();
+	for(int Index = 0; Index < CVisualId::RESOURCE_HINTS; Index++)
+	{
+		if(CVisualId::ResourceHint(Index) > MaxSlot)
+			MaxSlot = CVisualId::ResourceHint(Index);
+	}
+	for(int Index = 0; Index < CVisualId::RESOURCE_ENTRIES; Index++)
+	{
+		if(CVisualId::ResourceSlot(Index) > MaxSlot)
+			MaxSlot = CVisualId::ResourceSlot(Index);
+	}
+	return MaxSlot;
+}
+// Same for the lobby: the three seat avatars, JOIN, SPECTATE, the three AI
+// switches and the four chat stand-in slots.
+constexpr int MaxLobbyViewSlot()
+{
+	int MaxSlot = CVisualId::ChatHead(CVisualId::CHAT_HEADS - 1);
+	if(CVisualId::LobbyJoinButton() > MaxSlot)
+		MaxSlot = CVisualId::LobbyJoinButton();
+	if(CVisualId::LobbySpectateButton() > MaxSlot)
+		MaxSlot = CVisualId::LobbySpectateButton();
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+	{
+		if(CVisualId::Avatar(Seat) > MaxSlot)
+			MaxSlot = CVisualId::Avatar(Seat);
+		if(CVisualId::SeatToggle(Seat + 1) > MaxSlot)
+			MaxSlot = CVisualId::SeatToggle(Seat + 1);
+	}
+	return MaxSlot;
+}
+constexpr int RESOURCE_REQUIRED_SLOTS = MaxResourceViewSlot() + 1;
+constexpr int LOBBY_REQUIRED_SLOTS = MaxLobbyViewSlot() + 1;
+static_assert(RESOURCE_REQUIRED_SLOTS <= CVisualId::COUNT, "the resource room slots must fit CVisualId");
+static_assert(LOBBY_REQUIRED_SLOTS <= CVisualId::COUNT, "the lobby slots must fit CVisualId");
+// Number of other real players of the same walkable room whose stock player and
+// character objects can be forwarded to one viewer. One id belongs to the viewer
+// itself and the rest of the required range to the projection, so a peer list
+// longer than this would cost a card, a button or a chat slot.
+constexpr int MAX_RESOURCE_ROOM_PEERS = MAX_CLIENTS - 1 - RESOURCE_REQUIRED_SLOTS;
+constexpr int MAX_LOBBY_ROOM_PEERS = MAX_CLIENTS - 1 - LOBBY_REQUIRED_SLOTS;
+static_assert(MAX_RESOURCE_ROOM_PEERS > 0, "the resource room must have room for peers");
+static_assert(MAX_LOBBY_ROOM_PEERS > 0, "the lobby must have room for peers");
+
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
 // logical slot. Ids in pReserved are skipped: that is the viewer itself and any
 // object that is still sent through the stock path for this viewer. Everything
 // else is available, because the controller suppresses the player objects of the
 // other clients for this viewer.
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap);
+
+// True when OtherClientId is among the MaxPeers lowest eligible ids of the room,
+// not counting ViewerClientId itself. The viewer's own id map and the stock
+// player/character snapshots both call this one rule on the same eligibility set,
+// so a forwarded peer always keeps its real id and a peer beyond the budget is
+// suppressed on both paths instead of being written twice under two ids.
+bool IsRoomPeerVisible(const bool *pEligible, int ViewerClientId, int OtherClientId, int MaxPeers);
 
 // Display identity of one seat, copied from the real player or generated for a
 // server driven seat. The projection only reads it, so a client that disconnects
