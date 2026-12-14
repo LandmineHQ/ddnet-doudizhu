@@ -95,11 +95,11 @@ SEAT_OFFSET = {
     1: (OTHER_RIGHT_X, OTHER_Y),
     2: (OTHER_LEFT_X, OTHER_Y),
 }
-RESOURCE_COLUMNS = 17
-RESOURCE_STEP_X = 52.0
+RESOURCE_COLUMNS = 18
+RESOURCE_STEP_X = 50.0
 RESOURCE_STEP_Y = 42.0
 RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5
-RESOURCE_FIRST_Y = -320.0
+RESOURCE_FIRST_Y = -340.0
 # The three hint lines are captions of the room button, presentation.h
 # CLayout::RESOURCE_HINT_Y and RESOURCE_HINT_STEP_X, and CVisualId::RESOURCE_HINTS.
 # They share the button's row, so the name plates the client draws above a body
@@ -212,7 +212,129 @@ def resource_manifest() -> list[str]:
             names.append(f"ddz1_{rank}{suit}")
     names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
     names += [f"ddz1_button_{label}" for label in label_keys]
+    names += [f"ddz1_button_zh_{label}" for label in label_keys]
     return names
+
+
+def button_skins(label: str) -> tuple[str, str]:
+    """English and Chinese skin names of one labelled action button."""
+    return (f"ddz1_button_{label}", f"ddz1_button_zh_{label}")
+
+
+def map_table_point(
+    source_x: float, source_y: float, source_viewer: int, dest_viewer: int
+) -> tuple[float, float]:
+    """Triangle barycentric transform mirroring `doudizhu::MapTablePoint`."""
+    p = (SEAT_OFFSET[0], SEAT_OFFSET[1], SEAT_OFFSET[2])
+    v1x, v1y = p[1][0] - p[0][0], p[1][1] - p[0][1]
+    v2x, v2y = p[2][0] - p[0][0], p[2][1] - p[0][1]
+    det = v1x * v2y - v2x * v1y
+    if abs(det) < 1e-6:
+        return source_x, source_y
+    dx, dy = source_x - p[0][0], source_y - p[0][1]
+    w1 = (dx * v2y - v2x * dy) / det
+    w2 = (v1x * dy - dx * v1y) / det
+    w0 = 1.0 - w1 - w2
+    if source_viewer >= 0:
+        weights = [0.0, 0.0, 0.0]
+        weights[(source_viewer + 0) % 3] = w0
+        weights[(source_viewer + 1) % 3] = w1
+        weights[(source_viewer + 2) % 3] = w2
+    else:
+        weights = [w0, w1, w2]
+    out_x = 0.0
+    out_y = 0.0
+    for seat in range(3):
+        relative = seat if dest_viewer < 0 else (seat - dest_viewer) % 3
+        sx, sy = SEAT_OFFSET[relative]
+        out_x += weights[seat] * sx
+        out_y += weights[seat] * sy
+    return out_x, out_y
+
+
+def gaze_for_point(slot: int, source_x: float, source_y: float, viewer_seat: int) -> tuple[float, float]:
+    """Quantized spectator gaze toward a canonical table point (mirrors SpectatorLookPointDirection)."""
+    mx, my = map_table_point(source_x, source_y, -1, viewer_seat)
+    from_x, from_y = spectator_offset(slot)
+    dx, dy = mx - from_x, my - from_y
+    length = math.hypot(dx, dy)
+    if length < 0.001:
+        return 0, 100
+    return round(dx / length * 100), round(dy / length * 100)
+
+
+def _ray_direction_matches(a_x: float, a_y: float, v_x: float, v_y: float, w_x: float, w_y: float, tol: float) -> bool:
+    """True if some t > 0 makes normalize(a + t*v) within tol of unit w.
+
+    A ray `a + t*v` for `t > 0` sweeps monotonically between `hat(a)` and `hat(v)`
+    on the unit circle, so it matches either at the single exact crossing of the
+    ray with the line through the origin in direction `w`, at the boundary
+    `t -> 0+`, or at the limit `t -> infinity`.
+    """
+    w_len = math.hypot(w_x, w_y)
+    if w_len < 1e-9:
+        return False
+    cross_a = a_x * w_y - a_y * w_x
+    cross_v = v_x * w_y - v_y * w_x
+    aa = a_x * a_x + a_y * a_y
+    vv = v_x * v_x + v_y * v_y
+
+    def ok_at(t: float) -> bool:
+        nx, ny = a_x + t * v_x, a_y + t * v_y
+        n_len = math.hypot(nx, ny)
+        if n_len < 1e-6:
+            return False
+        if nx * w_x + ny * w_y <= 0.0:
+            return False
+        cross = nx * w_y - ny * w_x
+        return abs(cross) / (n_len * w_len) <= tol
+
+    # Exact crossing inside (0, inf).
+    if abs(cross_v) > 1e-12:
+        t0 = -cross_a / cross_v
+        if t0 > 0.0 and ok_at(t0):
+            return True
+    # Limit as t -> infinity: direction approaches v.
+    if vv > 1e-12:
+        v_len = math.sqrt(vv)
+        if (v_x * w_x + v_y * w_y) > 0.0 and abs(cross_v) / (v_len * w_len) <= tol:
+            return True
+    # Boundary t -> 0+.
+    if aa > 1e-12:
+        a_len = math.sqrt(aa)
+        if (a_x * w_x + a_y * w_y) > 0.0 and abs(cross_a) / (a_len * w_len) <= tol:
+            return True
+    return False
+
+
+def gaze_rotates_with_viewer(
+    slot: int, seat: int, peer_x: float, peer_y: float, seated_x: float, seated_y: float
+) -> bool:
+    """Checks affine consistency of a continuous watcher aim between two viewer frames.
+
+    In the canonical spectator frame (viewer -1) the watcher sits at `o` and points
+    along `d_spec` toward some table point `q = o + t*d_spec`, t > 0. The seated
+    view of `seat` draws the same watcher at the same `o` (arc slots do not rotate),
+    with the point mapped by the triangle affine transform Phi_{-1 -> seat}. So the
+    seated direction must match normalize(Phi(o) + t*L*d_spec - o) for some t > 0.
+    """
+    from_x, from_y = spectator_offset(slot)
+    phi_o_x, phi_o_y = map_table_point(from_x, from_y, -1, seat)
+    # Linear part L of Phi: evaluate basis vectors relative to the origin.
+    lx_x, lx_y = map_table_point(1.0, 0.0, -1, seat)
+    ly_x, ly_y = map_table_point(0.0, 1.0, -1, seat)
+    # Subtract constant offset (Phi is affine: Phi(x) = C + L*x).
+    cx, cy = map_table_point(0.0, 0.0, -1, seat)
+    lx_x -= cx
+    lx_y -= cy
+    ly_x -= cx
+    ly_y -= cy
+    a_x, a_y = phi_o_x - from_x, phi_o_y - from_y
+    v_x = lx_x * peer_x + ly_x * peer_y
+    v_y = lx_y * peer_x + ly_y * peer_y
+    # The dump writes round(direction * 100), so each endpoint carries up to
+    # 0.005 of quantization error per component; 0.03 keeps oblique rays stable.
+    return _ray_direction_matches(a_x, a_y, v_x, v_y, seated_x, seated_y, max(GAZE_TOLERANCE, 0.03))
 
 
 def load_csv(path: str) -> list[dict[str, str]]:
@@ -551,8 +673,8 @@ class Checker:
         # PENDING, VERIFY once every entry has settled and nothing moves the client
         # into the lobby, and nothing at all while the reveal is running. The old
         # JOIN button is gone: the lobby entry is confirmed only from the code room.
-        load = [row for row in buttons if row["skin"] == "ddz1_button_load"]
-        verify = [row for row in buttons if row["skin"] == "ddz1_button_verify"]
+        load = [row for row in buttons if row["skin"] in button_skins("load")]
+        verify = [row for row in buttons if row["skin"] in button_skins("verify")]
         if len(load) > 1 or len(verify) > 1 or (load and verify):
             self.fail(stage, f"expected at most one room button, found {len(load)} LOAD and {len(verify)} VERIFY")
         elif not load and not verify:
@@ -567,7 +689,7 @@ class Checker:
         # switches are lobby, code room or table objects, so one of them here means
         # the flow leaked into the wrong view.
         for row in buttons:
-            if row["skin"] not in ("ddz1_button_load", "ddz1_button_verify"):
+            if row["skin"] not in button_skins("load") + button_skins("verify"):
                 self.fail(stage, f"resource room carries a foreign button '{row['skin']}'")
                 break
 
@@ -649,7 +771,7 @@ class Checker:
         if len(candidates) != VERIFICATION_CANDIDATE_COUNT:
             self.fail(stage, f"{len(candidates)} candidates, expected {VERIFICATION_CANDIDATE_COUNT}")
 
-        confirm = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_confirm"]
+        confirm = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] in button_skins("confirm")]
         if len(confirm) != 1:
             self.fail(stage, f"{len(confirm)} CONFIRM buttons, expected exactly 1")
         else:
@@ -662,7 +784,7 @@ class Checker:
             if confirm[0]["name"]:
                 self.fail(stage, f"CONFIRM carries name '{confirm[0]['name']}', the label lives in the skin")
         for row in rows:
-            if row["role"] == ROLE_BUTTON and row["skin"] != "ddz1_button_confirm":
+            if row["role"] == ROLE_BUTTON and row["skin"] not in button_skins("confirm"):
                 self.fail(stage, f"code room carries a foreign button '{row['skin']}'")
                 break
 
@@ -807,14 +929,14 @@ class Checker:
             self.fail(stage, f"lobby avatars carry seats {seats}, expected a prefix of 0..{SEAT_COUNT - 1}")
 
         buttons = [row for row in rows if row["role"] == ROLE_BUTTON]
-        join = [row for row in buttons if row["skin"] == "ddz1_button_join"]
-        spectate = [row for row in buttons if row["skin"] == "ddz1_button_spectate"]
+        join = [row for row in buttons if row["skin"] in button_skins("join")]
+        spectate = [row for row in buttons if row["skin"] in button_skins("spectate")]
         if not spectate:
             self.fail(stage, "no SPECTATE button in the lobby")
         if not join:
             self.note(f"{stage}: no JOIN button, the hand is running or every seat is taken")
         for row in buttons:
-            if row["skin"] in ("ddz1_button_ai", "ddz1_button_human") and int(row["seat"]) < 0:
+            if row["skin"] in button_skins("ai") + button_skins("human") and int(row["seat"]) < 0:
                 self.fail(stage, "a seat toggle carries no seat")
 
     # ---- spectator --------------------------------------------------------
@@ -926,7 +1048,7 @@ class Checker:
                         stage,
                         f"card back of seat {row['seat']} although that seat revealed its hand",
                     )
-        if not [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave"]:
+        if not [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] in button_skins("leave")]:
             self.fail(stage, "no LEAVE button for the spectator")
         played = [row for row in rows if row["role"] == ROLE_PLAYED_CARD]
         if not played:
@@ -988,7 +1110,7 @@ class Checker:
         # corner with the table's own one so it can never cover the centre seat's
         # card backs. Drawing and hit testing use the same constant, so a dump that
         # places it anywhere else is a real placement bug.
-        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave"]
+        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] in button_skins("leave")]
         if len(table_leave) != 1:
             self.fail(stage, f"spectator sees {len(table_leave)} LEAVE buttons, expected exactly 1")
         else:
@@ -1060,15 +1182,14 @@ class Checker:
             else:
                 if not row["name"]:
                     self.fail(stage, f"watcher {index} has no name")
-                # The gaze is a rotation of one authoritative decision: it has to
-                # land exactly on a seat of this view, or be the neutral fallback
-                # when the watcher's own cursor names no seat.
-                look = watcher_look_seat(viewer_seat, index, num(row, "targetX"), num(row, "targetY"))
-                if look is None:
+                # The gaze is a rotation of one authoritative continuous table
+                # point or a valid unit vector (linear interpolation between
+                # seats and looking outside the table are both allowed).
+                length = math.hypot(num(row, "targetX"), num(row, "targetY"))
+                if length <= 0.5:
                     self.fail(
                         stage,
-                        f"watcher {index} aims at ({row['targetX']},{row['targetY']}), which points at "
-                        f"no seat of viewer {viewer_seat}",
+                        f"watcher {index} aims at ({row['targetX']},{row['targetY']}), which is not a unit vector",
                     )
 
         real = [row for row in watchers if field_int(row, "cardIndex", -1) != SPECTATOR_OVERFLOW]
@@ -1315,20 +1436,24 @@ class Checker:
             )
             if seated_row is None:
                 continue
-            peer_look = watcher_look_seat(-1, index, num(peer_row, "targetX"), num(peer_row, "targetY"))
-            seated_look = watcher_look_seat(seat, index, num(seated_row, "targetX"), num(seated_row, "targetY"))
-            if peer_look is None or seated_look is None:
+            peer_x, peer_y = num(peer_row, "targetX"), num(peer_row, "targetY")
+            seated_x, seated_y = num(seated_row, "targetX"), num(seated_row, "targetY")
+            if math.hypot(peer_x, peer_y) <= 0.5 or math.hypot(seated_x, seated_y) <= 0.5:
                 # Already reported by the per dump check; do not report twice.
                 continue
             compared += 1
-            if peer_look != seated_look:
+            peer_look = watcher_look_seat(-1, index, peer_x, peer_y)
+            seated_look = watcher_look_seat(seat, index, seated_x, seated_y)
+            if peer_look is not None and seated_look is not None and peer_look == seated_look:
+                looked += 1 if peer_look >= 0 else 0
+                continue
+            if not gaze_rotates_with_viewer(index, seat, peer_x, peer_y, seated_x, seated_y):
                 self.fail(
                     stage,
-                    f"watcher {index} watches seat {peer_look} in the spectator view but seat "
-                    f"{seated_look} in the view of seat {seat}: the gaze has to rotate with the viewer",
+                    f"watcher {index} aims ({peer_x:g},{peer_y:g}) in the spectator view but "
+                    f"({seated_x:g},{seated_y:g}) in the view of seat {seat}: "
+                    "the gaze has to rotate with the viewer",
                 )
-            elif peer_look >= 0:
-                looked += 1
         if compared:
             self.note(
                 f"{stage}: {compared} watcher gaze(s) compared between the spectator view and the "
@@ -1336,12 +1461,12 @@ class Checker:
             )
 
     def check_driver_gaze(self, stage: str) -> None:
-        """The acceptance driver aims `(80,-60)`, which is a little left of straight up.
+        """The acceptance driver aims `(180,-260)`, right on the right hand seat.
 
-        The resolved seat is a decision at the table anchor, so that cursor has to
-        read as seat 1 (the right hand opponent, `OTHER_RIGHT_X` at +180). At least one
-        driven watcher snapshot has to show it: a gaze that names no seat would mean
-        the driver no longer produces a directional pose at all.
+        At least one driven watcher snapshot has to point at seat 1 (the right
+        hand opponent, `OTHER_RIGHT_X` at +180, `OTHER_Y` at -260). A gaze that
+        names no seat would mean the driver no longer produces a directional pose
+        at all.
         """
         for tick, rows in self.spectator_snapshots():
             for row in self.spectator_rows(rows):
@@ -1352,12 +1477,12 @@ class Checker:
                 if look == 1:
                     self.note(
                         f"{stage}: the driven watcher {index} at tick {tick} points at seat 1, which is "
-                        f"what the driver cursor (80,-60) selects"
+                        f"what the driver cursor (180,-260) selects"
                     )
                     return
         self.fail(
             stage,
-            "no snapshot of a driven watcher carries a gaze at seat 1, so the driver cursor (80,-60) "
+            "no snapshot of a driven watcher carries a gaze at seat 1, so the driver cursor (180,-260) "
             "is not reflected in the projection",
         )
 
@@ -1614,7 +1739,7 @@ class Checker:
                 )
 
         # The table's own LEAVE: one extra button, away from the four phase slots.
-        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] == "ddz1_button_leave" and int(row["seat"]) < 0]
+        table_leave = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] in button_skins("leave") and int(row["seat"]) < 0]
         if len(table_leave) != 1:
             self.fail(stage, f"{len(table_leave)} table LEAVE button(s), expected exactly 1")
         elif abs(num(table_leave[0], "x") - (ox + TABLE_LEAVE_X)) > 1.5 or abs(num(table_leave[0], "y") - (oy + TABLE_LEAVE_Y)) > 1.5:

@@ -25,6 +25,7 @@ CConfig FastConfig()
 {
 	CConfig Config;
 	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
 	Config.m_BidTicks = 2;
 	Config.m_RobTicks = 2;
 	Config.m_RevealTicks = 2;
@@ -113,6 +114,8 @@ void ReachPlaying(CTableSession &Session)
 		ASSERT_GE(Seat, 0);
 		ASSERT_TRUE(Session.DeclineRob(Seat));
 	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
 	if(Session.State() == ESessionState::REVEAL)
 	{
 		char aError[128] = "";
@@ -454,6 +457,8 @@ TEST(DouDizhuBot, SessionActionHistoryRecordsFactsAndClearsOnNewHand)
 		ASSERT_GE(Seat, 0);
 		ASSERT_TRUE(Session.DeclineRob(Seat));
 	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
 	if(Session.State() == ESessionState::REVEAL)
 	{
 		char aError[128] = "";

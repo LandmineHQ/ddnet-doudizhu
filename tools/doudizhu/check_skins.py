@@ -24,6 +24,7 @@ def manifest(source: Path) -> list[str]:
 	names = [f"ddz1_{rank}{suit}" for suit in SUIT_KEYS for rank in RANK_KEYS]
 	names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
 	names += [f"ddz1_button_{label}" for label in labels]
+	names += [f"ddz1_button_zh_{label}" for label in labels]
 	return names
 
 

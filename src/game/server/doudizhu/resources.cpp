@@ -50,6 +50,10 @@ struct CResourceTable
 		{
 			str_format(m_aNames[Next++], MAX_SKIN_LENGTH, "ddz1_button_%s", pLabel);
 		}
+		for(const char *pLabel : s_apButtonLabels)
+		{
+			str_format(m_aNames[Next++], MAX_SKIN_LENGTH, "ddz1_button_zh_%s", pLabel);
+		}
 	}
 };
 
@@ -86,10 +90,27 @@ int ResourceSkinIndex(const char *pName)
 
 const char *ResourceButtonLabel(int Index)
 {
-	const int LabelIndex = Index - RESOURCE_FIRST_LABELLED_BUTTON;
+	const int LabelIndex = Index < RESOURCE_FIRST_ZH_LABELLED_BUTTON ? Index - RESOURCE_FIRST_LABELLED_BUTTON :
+																		  Index - RESOURCE_FIRST_ZH_LABELLED_BUTTON;
 	if(LabelIndex < 0 || LabelIndex >= RESOURCE_LABELLED_BUTTONS)
 		return "";
 	return s_apButtonLabels[LabelIndex];
+}
+
+void FormatButtonSkinName(ELanguage Language, const char *pLabel, char *pOut, int OutSize)
+{
+	char aLowered[32];
+	const char *pSource = pLabel != nullptr ? pLabel : "?";
+	str_copy(aLowered, pSource, sizeof(aLowered));
+	for(char *pChar = aLowered; *pChar != '\0'; pChar++)
+	{
+		if(*pChar >= 'A' && *pChar <= 'Z')
+			*pChar = static_cast<char>(*pChar - 'A' + 'a');
+	}
+	if(Language == ELanguage::ZH)
+		str_format(pOut, OutSize, "ddz1_button_zh_%s", aLowered);
+	else
+		str_format(pOut, OutSize, "ddz1_button_%s", aLowered);
 }
 
 namespace

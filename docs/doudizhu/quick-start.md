@@ -2,7 +2,7 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta11`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
+当前版本：模组 `v0.0.1-beta12`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
 CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档。Windows 与 Linux 是两个并列的构建作业；文档站作业不依赖编译，与两者同时起跑，`deploy-pages` 只等它；容器镜像作业只依赖 Linux 构建，不等 Windows。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
@@ -35,7 +35,7 @@ docker compose logs -f    # 跟踪服务端日志，第一次启动时用它确�
 docker compose down       # 停止并删除容器
 ```
 
-正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta11`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
+正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta12`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
 
 不用 Compose 时，等价的单条命令是：
 
@@ -107,7 +107,7 @@ DDNet-Server.exe -f data/autoexec_server.cfg        # Windows 11 x64
 
 `autoexec_server.cfg` 会加载服务端的默认配置，其中已经包含斗地主房间和纹理地址的默认值。地图在包内的 `data/maps/` 与 `data/maps7/` 下，服务端按工作目录解析这些相对路径。
 
-服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。80 张牌面纹理属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
+服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。103 张牌面纹理属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
 
 Windows 包自带运行期 DLL（libcurl、libpng、sqlite3、zlib、libwinpthread 等），不需要额外安装。
 
@@ -173,7 +173,7 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 客户端进入服务器后会经历四步，每一步都由点击推进，没有自动传送：
 
-1. **材质房间**：80 个条目（52 张牌面、3 张王与花色、卡背、透明皮肤、空白按钮与 23 个标签按钮）逐条出现，点 LOAD 开始加载。
+1. **材质房间**：103 个条目（52 张牌面、3 张王与花色、卡背、透明皮肤、空白按钮与 23 个英文及 23 个中文标签按钮）逐条出现，点 LOAD 开始加载。
 2. **验证房间**：屏幕上方用透明 tee 的名称显示一个四张牌组成的验证码，点出同样的四张牌后确认。
 3. **大厅**：三个座位可选，点 JOIN 上桌，点 Ready 准备。
 4. **牌局**：叫分、抢地主、明牌、出牌，结束后回到大厅。
@@ -219,7 +219,7 @@ cmake -S . -B build -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTE
 cmake --build build --target game-server testrunner doudizhu_assets
 ```
 
-`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 是 Release 资产，站点不发布它。
+`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 是 Release 资产，站点不发布它。
 
 Windows 上需要 MSVC，并且 Rust 使用原生 MSVC 目标；如果用 MinGW 交叉编译，必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`，否则 cargo 产出 `.lib` 而链接器在找 `.a`。
 

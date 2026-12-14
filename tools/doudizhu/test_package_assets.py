@@ -31,9 +31,11 @@ const char *const s_apButtonLabels[] = {
 
 
 def manifest_names() -> list[str]:
+    labels = ("ready", "bid1", "play", "pass", "ai", "human", "load", "confirm")
     names = [f"ddz1_{rank}{suit}" for suit in ("s", "h", "c", "d") for rank in ("3", "4", "5", "6", "7", "8", "9", "10", "j", "q", "k", "a", "2")]
     names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
-    names += ["ddz1_button_ready", "ddz1_button_bid1", "ddz1_button_play", "ddz1_button_pass", "ddz1_button_ai", "ddz1_button_human", "ddz1_button_load", "ddz1_button_confirm"]
+    names += [f"ddz1_button_{label}" for label in labels]
+    names += [f"ddz1_button_zh_{label}" for label in labels]
     return names
 
 

@@ -455,13 +455,15 @@ class CheckerTest(unittest.TestCase):
     # ---- manifest ---------------------------------------------------------
     def test_manifest_has_80_unique_entries(self) -> None:
         manifest = cp.resource_manifest()
-        self.assertEqual(len(manifest), 80)
-        self.assertEqual(len(set(manifest)), 80)
+        self.assertEqual(len(manifest), 103)
+        self.assertEqual(len(set(manifest)), 103)
         self.assertEqual(manifest[0], "ddz1_3s")
         self.assertEqual(manifest[51], "ddz1_2d")
         self.assertEqual(manifest[52:57], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"])
         self.assertEqual(manifest[57], "ddz1_button_ready")
-        self.assertEqual(manifest[-3:], ["ddz1_button_verify", "ddz1_button_confirm", "ddz1_button_hint"])
+        self.assertEqual(manifest[79], "ddz1_button_hint")
+        self.assertEqual(manifest[80], "ddz1_button_zh_ready")
+        self.assertEqual(manifest[-3:], ["ddz1_button_zh_verify", "ddz1_button_zh_confirm", "ddz1_button_zh_hint"])
 
     # ---- resource room ----------------------------------------------------
     def test_resource_full_grid_passes(self) -> None:
@@ -1351,6 +1353,8 @@ class CheckerTest(unittest.TestCase):
         self.assertTrue(any("the gaze has to rotate with the viewer" in message for message in checker.failures))
 
     def test_seated_watcher_aiming_at_no_seat_fails(self) -> None:
+        # A continuous gaze between seats or outside the table is legal now:
+        # only a zero vector is rejected because it carries no direction.
         rows = seated_dump(0, tick=1500)
         next(
             entry for entry in rows if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "0"
@@ -1358,7 +1362,115 @@ class CheckerTest(unittest.TestCase):
         write_dump(self.dir, "projection-viewer0-client0", rows)
         checker = self.checker()
         checker.check_table(0, 0)
-        self.assertTrue(any("points at no seat" in message for message in checker.failures))
+        self.assertEqual(checker.failures, [], checker.failures)
+
+        rows = seated_dump(0, tick=1500)
+        next(
+            entry for entry in rows if entry["role"] == "spectator-avatar" and entry["cardIndex"] == "0"
+        ).update({"targetX": "0", "targetY": "0"})
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertTrue(any("not a unit vector" in message for message in checker.failures))
+
+    def test_seated_watcher_unrotated_continuous_gaze_fails(self) -> None:
+        # Continuous look points are mapped through the seat triangle, so an
+        # off-seat gaze copied from the spectator frame without rotating must fail.
+        midpoint = (0.0, -130.0)
+        outside = (340.0, -420.0)
+        spectator = spectator_dump(5, overflow=True, tick=1500)
+        for index, entry in enumerate(cp.Checker.spectator_rows(self.checker(), spectator)):
+            if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW):
+                continue
+            point = midpoint if index % 2 == 0 else outside
+            entry["targetX"], entry["targetY"] = (str(value) for value in cp.gaze_for_point(index, point[0], point[1], -1))
+        write_dump(self.dir, "projection-spectator-client1", spectator)
+        for seat in (0, 1, 2):
+            rows = seated_dump(seat, tick=1500)
+            for index, entry in enumerate(cp.Checker.spectator_rows(self.checker(), rows)):
+                if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW):
+                    continue
+                point = midpoint if index % 2 == 0 else outside
+                entry["targetX"], entry["targetY"] = (
+                    str(value) for value in cp.gaze_for_point(index, point[0], point[1], seat)
+                )
+            write_dump(self.dir, f"projection-viewer{seat}-client{seat}", rows)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertEqual(checker.failures, [], checker.failures)
+
+        # Break the rotation: seat 1 copies the canonical spectator gaze unchanged.
+        rows = seated_dump(1, tick=1500)
+        for index, entry in enumerate(cp.Checker.spectator_rows(self.checker(), rows)):
+            if entry["cardIndex"] == str(cp.SPECTATOR_OVERFLOW):
+                continue
+            point = midpoint if index % 2 == 0 else outside
+            entry["targetX"], entry["targetY"] = (
+                str(value) for value in cp.gaze_for_point(index, point[0], point[1], -1)
+            )
+        write_dump(self.dir, "projection-viewer1-client1", rows)
+        checker = self.checker()
+        checker.check_spectator_sequence()
+        self.assertTrue(
+            any("the gaze has to rotate with the viewer" in message for message in checker.failures),
+            checker.failures,
+        )
+
+    def test_chinese_button_skins_pass_all_stages(self) -> None:
+        # The resource room: LOAD and VERIFY in Chinese.
+        for button in ("load", "verify"):
+            rows = resource_rows(full=True)
+            buttons = [entry for entry in rows if entry["role"] == "button"]
+            self.assertEqual(len(buttons), 1)
+            buttons[0]["skin"] = f"ddz1_button_zh_{button}"
+            write_dump(self.dir, "projection-resource-client0", rows)
+            checker = self.checker()
+            checker.check_resource(0)
+            self.assertEqual(checker.failures, [], f"resource {button}: {checker.failures}")
+
+        # The verification room: CONFIRM in Chinese.
+        rows = verification_rows()
+        confirm = next(entry for entry in rows if entry["skin"] == "ddz1_button_confirm")
+        confirm["skin"] = "ddz1_button_zh_confirm"
+        write_dump(self.dir, "projection-verification-client0", rows)
+        checker = self.checker()
+        checker.check_verification(0)
+        self.assertEqual(checker.failures, [], checker.failures)
+
+        # The lobby: JOIN and SPECTATE in Chinese.
+        rows = lobby_rows()
+        for entry in rows:
+            if entry["skin"] == "ddz1_button_join":
+                entry["skin"] = "ddz1_button_zh_join"
+            elif entry["skin"] == "ddz1_button_spectate":
+                entry["skin"] = "ddz1_button_zh_spectate"
+        write_dump(self.dir, "projection-lobby-client0", rows)
+        checker = self.checker()
+        checker.check_lobby(0)
+        self.assertEqual(checker.failures, [], checker.failures)
+
+        # The table: phase button and LEAVE in Chinese.
+        for seat in range(3):
+            rows = table_rows(seat)
+            for entry in rows:
+                if entry["skin"] == "ddz1_button_play":
+                    entry["skin"] = "ddz1_button_zh_play"
+                elif entry["skin"] == "ddz1_button_leave":
+                    entry["skin"] = "ddz1_button_zh_leave"
+            write_dump(self.dir, f"projection-viewer{seat}-client0", rows)
+            checker = self.checker()
+            checker.check_table(seat, 0)
+            self.assertEqual(checker.failures, [], f"table seat {seat}: {checker.failures}")
+
+        # The spectator view: LEAVE in Chinese.
+        rows = spectator_rows()
+        for entry in rows:
+            if entry["skin"] == "ddz1_button_leave":
+                entry["skin"] = "ddz1_button_zh_leave"
+        write_dump(self.dir, "projection-spectator-client1", rows)
+        checker = self.checker()
+        checker.check_spectator(1)
+        self.assertEqual(checker.failures, [], checker.failures)
 
     def test_sequence_needs_a_spectator_dump(self) -> None:
         self.write_log(self.handoff_log())

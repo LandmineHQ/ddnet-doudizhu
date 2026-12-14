@@ -36,6 +36,7 @@ enum class ESessionState : uint8_t
 	DEALING,
 	BIDDING,
 	ROBBING,
+	BOTTOM_REVEAL,
 	REVEAL,
 	PLAYING,
 	SETTLING,
@@ -81,6 +82,9 @@ struct CConfig
 	// Ticks allowed per phase. The server tick rate is 50 Hz. Dealing is long
 	// enough to show a shuffle and a card by card deal before the first bid.
 	int m_DealTicks = 75;
+	// Ticks the three bottom cards are shown face up before they enter the
+	// landlord's hand. Three seconds at 50 Hz gives players time to read them.
+	int m_BottomRevealTicks = 3 * 50;
 	int m_BidTicks = 15 * 50;
 	int m_RobTicks = 10 * 50;
 	int m_RevealTicks = 10 * 50;
@@ -243,10 +247,18 @@ public:
 	// Landlord of the current or last hand, or -1.
 	int LandlordSeat() const { return m_LandlordSeat; }
 	// Session tick at which the landlord was determined and the bottom cards
-	// were added to its hand, or -1 before that moment. The presentation layer
-	// animates the three bottom cards from the table into the landlord seat
-	// from this tick on; nothing about the cards is public before it.
+	// became public, or -1 before that moment. The presentation layer shows the
+	// three bottom cards face up from this tick on; the cardboard values are
+	// never public before it.
 	int LandlordAssignedTick() const { return m_LandlordAssignedTick; }
+	// True once the three bottom cards have entered the landlord's hand. While
+	// false and the landlord is known, the session is in BOTTOM_REVEAL and shows
+	// them face up on the table before delivering them.
+	bool BottomCardsDelivered() const { return m_BottomCardsDelivered; }
+	// Session tick at which the bottom cards entered the landlord's hand, or -1
+	// before delivery. The presentation layer animates their flight into the
+	// landlord's hand from this tick on.
+	int BottomDeliveredTick() const { return m_BottomDeliveredTick; }
 
 	const CPlay &LastPlay() const { return m_LastPlay; }
 	int LastPlaySeat() const { return m_LastPlaySeat; }
@@ -356,6 +368,8 @@ private:
 
 	int m_LandlordSeat = -1;
 	int m_LandlordAssignedTick = -1;
+	bool m_BottomCardsDelivered = false;
+	int m_BottomDeliveredTick = -1;
 	bool m_Revealed = false;
 
 	CPlay m_LastPlay;
@@ -388,6 +402,7 @@ private:
 	bool BeginRobbing(char *pError, int ErrorSize);
 	void AdvanceRobbing();
 	void BeginLandlordReveal();
+	void DeliverBottomCards();
 	void StartPlaying();
 	bool Settle(char *pError, int ErrorSize);
 	void EndHandToLobby();

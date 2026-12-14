@@ -38,6 +38,7 @@ CConfig FastConfig()
 {
 	CConfig Config;
 	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
 	Config.m_BidTicks = 4;
 	Config.m_RobTicks = 4;
 	Config.m_RevealTicks = 4;
@@ -80,6 +81,12 @@ void StartPlaying(CTableSession &Session, bool Reveal = false)
 	{
 		ASSERT_LT(++Guard, 20) << "stuck robbing";
 		ASSERT_TRUE(Session.DeclineRob(Session.ActingSeat(), aError, sizeof(aError))) << aError;
+	}
+	Guard = 0;
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+	{
+		ASSERT_LT(++Guard, 200) << "stuck in " << SessionStateName(Session.State());
+		Session.Tick();
 	}
 	if(Session.State() == ESessionState::REVEAL)
 	{
@@ -141,6 +148,7 @@ struct CTestInput
 		m_Input.m_LastPlayTick = Session.LastPlayTick();
 		m_Input.m_pBottomCards = &Session.BottomCards();
 		m_Input.m_LandlordAssignedTick = Session.LandlordAssignedTick();
+		m_Input.m_BottomDeliveredTick = Session.BottomDeliveredTick();
 	}
 };
 
@@ -2083,18 +2091,93 @@ TEST(DouDizhuPresentation, BottomCardsStayFaceDownUntilTheLandlordIsKnown)
 	}
 }
 
-// Once the landlord exists the same three objects carry their faces and travel
-// from the table centre into the landlord's hand. They keep their ids during the
-// flight so the client interpolates instead of teleporting them.
+// Once the landlord exists the same three objects stay face up in the centre for
+// the BOTTOM_REVEAL hold, then travel from the table centre into the landlord's
+// hand after delivery. They keep their ids during the flight so the client
+// interpolates instead of teleporting them.
 TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 {
 	CTableSession Session;
-	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+	{
+		ASSERT_TRUE(Session.SetSeatClient(Seat, 100 + Seat));
+		Session.SetConnected(Seat, true);
+	}
+	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+	{
+		char aError[128] = "";
+		ASSERT_TRUE(Session.Ready(Seat, aError, sizeof(aError))) << aError;
+	}
+	int Guard = 0;
+	while(Session.State() == ESessionState::LOBBY || Session.State() == ESessionState::DEALING)
+	{
+		ASSERT_LT(++Guard, 100) << "stuck in " << SessionStateName(Session.State());
+		Session.Tick();
+	}
+	ASSERT_EQ(Session.State(), ESessionState::BIDDING);
+	char aError[128] = "";
+	ASSERT_TRUE(Session.Bid(Session.ActingSeat(), 3, aError, sizeof(aError))) << aError;
+	Guard = 0;
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		ASSERT_LT(++Guard, 20) << "stuck robbing";
+		ASSERT_TRUE(Session.DeclineRob(Session.ActingSeat(), aError, sizeof(aError))) << aError;
+	}
+
+	// Phase one: the landlord is known, the bottom cards are public faces on the
+	// table, and they do not move while the session holds in BOTTOM_REVEAL.
+	ASSERT_EQ(Session.State(), ESessionState::BOTTOM_REVEAL) << "state " << SessionStateName(Session.State());
 	const int Landlord = Session.LandlordSeat();
 	ASSERT_GE(Landlord, 0);
 	const int Assigned = Session.LandlordAssignedTick();
 	ASSERT_GE(Assigned, 0);
+	EXPECT_FALSE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.Seat(Landlord).m_Hand.size(), (size_t)17);
 	ASSERT_EQ(static_cast<int>(Session.BottomCards().size()), CVisualId::BOTTOM_CARDS);
+
+	for(int Viewer = -1; Viewer < 3; Viewer++)
+	{
+		const int RelativeLandlord = Viewer < 0 ? Landlord : RelativeSeat(Landlord, Viewer, 3);
+		for(const int ProbeTick : {Assigned, Assigned + 1})
+		{
+			CTestInput Probe;
+			Probe.SyncWithSession(Session);
+			Probe.m_Input.m_SessionTick = ProbeTick;
+			const CProjection Projection = BuildProjection(Session, Viewer, Probe.m_Input);
+			int Count = 0;
+			for(const CVisualTee &Tee : Projection.m_Tees)
+			{
+				if(Tee.m_Role != EVisualRole::BOTTOM_CARD)
+					continue;
+				Count++;
+				char aSkin[MAX_SKIN_LENGTH] = "";
+				FormatSkinName(Session.BottomCards()[Tee.m_CardIndex], aSkin, sizeof(aSkin));
+				EXPECT_STREQ(Tee.m_aSkin, aSkin);
+				EXPECT_EQ(Tee.m_Seat, Landlord);
+				EXPECT_EQ(Tee.m_RelativeSeat, RelativeLandlord);
+				float CentreX = 0.0f, CentreY = 0.0f;
+				CLayout::TableCardOffset(Tee.m_CardIndex, CVisualId::BOTTOM_CARDS, &CentreX, &CentreY);
+				EXPECT_FLOAT_EQ(Tee.m_X, CentreX) << "the hold moves the card before delivery";
+				EXPECT_FLOAT_EQ(Tee.m_Y, CentreY);
+			}
+			EXPECT_EQ(Count, CVisualId::BOTTOM_CARDS) << "viewer " << Viewer << " tick " << ProbeTick;
+		}
+	}
+
+	// Phase two: delivery hands the three cards to the landlord and starts the
+	// flight window anchored on BottomDeliveredTick.
+	Guard = 0;
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+	{
+		ASSERT_LT(++Guard, 200) << "stuck in " << SessionStateName(Session.State());
+		Session.Tick();
+	}
+	ASSERT_EQ(Session.State(), ESessionState::REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_TRUE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.Seat(Landlord).m_Hand.size(), (size_t)20);
+	const int Delivered = Session.BottomDeliveredTick();
+	ASSERT_GT(Delivered, Assigned);
 
 	for(int Viewer = 0; Viewer < 3; Viewer++)
 	{
@@ -2125,7 +2208,7 @@ TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 		};
 
 		std::vector<CVisualTee> Start, Mid, End, After;
-		BottomAt(Assigned, &Start);
+		BottomAt(Delivered, &Start);
 		ASSERT_EQ(static_cast<int>(Start.size()), CVisualId::BOTTOM_CARDS) << "viewer " << Viewer;
 		for(const CVisualTee &Tee : Start)
 		{
@@ -2141,9 +2224,9 @@ TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 			EXPECT_NEAR(Tee.m_Y, CentreY, 1.0f);
 		}
 
-		BottomAt(Assigned + 8, &Mid);
+		BottomAt(Delivered + 8, &Mid);
 		ASSERT_EQ(static_cast<int>(Mid.size()), CVisualId::BOTTOM_CARDS);
-		BottomAt(Assigned + 15, &End);
+		BottomAt(Delivered + 15, &End);
 		ASSERT_EQ(static_cast<int>(End.size()), CVisualId::BOTTOM_CARDS);
 		for(const CVisualTee &Tee : End)
 		{
@@ -2164,14 +2247,14 @@ TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 			EXPECT_LT(MidDistance, StartDistance + 0.01f);
 			EXPECT_LE(EndDistance, MidDistance + 0.01f);
 		}
-		BottomAt(Assigned + 16, &After);
+		BottomAt(Delivered + 16, &After);
 		EXPECT_EQ(After.size(), 0u) << "the reveal objects outlive the animation";
 	}
 
 	// A spectator sees the same public reveal without any card face of a hand.
 	CTestInput Probe;
 	Probe.SyncWithSession(Session);
-	Probe.m_Input.m_SessionTick = Assigned + 8;
+	Probe.m_Input.m_SessionTick = Delivered + 8;
 	const CProjection Public = BuildProjection(Session, -1, Probe.m_Input);
 	EXPECT_EQ(CountRole(Public, EVisualRole::BOTTOM_CARD), CVisualId::BOTTOM_CARDS);
 	EXPECT_EQ(CountRole(Public, EVisualRole::CARD_FACE), 0);
@@ -2993,6 +3076,7 @@ TEST(DouDizhuPresentation, ServerDrivenIdentityNamesAllSeats)
 // FormatSkinName instead of re-listing the 52 names keeps the two in step.
 TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 {
+	EXPECT_EQ(RESOURCE_SKIN_COUNT, 103);
 	std::set<std::string> Seen;
 	for(int Index = 0; Index < RESOURCE_SKIN_COUNT; Index++)
 	{
@@ -3026,6 +3110,15 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 	EXPECT_EQ(Seen.count("ddz1_button_leave"), 1u);
 	EXPECT_EQ(Seen.count("ddz1_button_ai"), 1u);
 	EXPECT_EQ(Seen.count("ddz1_button_human"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_load"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_join"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_spectate"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_leave"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_ai"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_human"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_verify"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_confirm"), 1u);
+	EXPECT_EQ(Seen.count("ddz1_button_zh_hint"), 1u);
 
 	// The named indices are the grouping the projection and the tests rely on:
 	// the card faces, the back, the transparent label skin, the empty frame and
@@ -3034,6 +3127,7 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 	EXPECT_EQ(ResourceSkinIndex("ddz1_transparent"), RESOURCE_TRANSPARENT_INDEX);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_button"), RESOURCE_EMPTY_BUTTON_INDEX);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_button_ready"), RESOURCE_FIRST_LABELLED_BUTTON);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_ready"), RESOURCE_FIRST_ZH_LABELLED_BUTTON);
 	EXPECT_EQ(RESOURCE_TRANSPARENT_INDEX, RESOURCE_BACK_INDEX + 1);
 	EXPECT_EQ(RESOURCE_EMPTY_BUTTON_INDEX, RESOURCE_TRANSPARENT_INDEX + 1);
 
@@ -3052,12 +3146,21 @@ TEST(DouDizhuPresentation, ResourceButtonsCarryTheirLabels)
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON), "ready");
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS - 1), "hint");
 	// The room flow tail, in manifest order: LOAD, SPECTATE, LEAVE, VERIFY, CONFIRM, HINT.
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_SKIN_COUNT - 6);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_SKIN_COUNT - 5);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_SKIN_COUNT - 4);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_SKIN_COUNT - 3);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_SKIN_COUNT - 2);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_hint"), RESOURCE_SKIN_COUNT - 1);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 6);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 5);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 4);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 3);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 2);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_hint"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 1);
+	// The Chinese block mirrors the English label list in the same order.
+	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_ZH_LABELLED_BUTTON), "ready");
+	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_SKIN_COUNT - 1), "hint");
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_load"), RESOURCE_SKIN_COUNT - 6);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_spectate"), RESOURCE_SKIN_COUNT - 5);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_leave"), RESOURCE_SKIN_COUNT - 4);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_verify"), RESOURCE_SKIN_COUNT - 3);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_confirm"), RESOURCE_SKIN_COUNT - 2);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_hint"), RESOURCE_SKIN_COUNT - 1);
 	// Card faces, the back, the transparent skin and the empty frame carry no label.
 	EXPECT_STREQ(ResourceButtonLabel(0), "");
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_BACK_INDEX), "");
@@ -3509,11 +3612,10 @@ TEST(DouDizhuPresentation, ResolveSkinDownloadUrls)
 	}
 }
 
-// The two walkable rooms are the only views that keep DDNet's own movement. A
-// click there is still a cursor action, so the fire counter and the weapon keys
-// are dropped from the packet before the character sees it; direction, jump,
-// the cursor and the player flags have to survive, because they are exactly what
-// makes the room a place the player can walk in and type in.
+// The two walkable rooms are the only views that keep DDNet's own movement,
+// hook and weapon play. Direction, jump, hook, cursor, flags, fire and weapon
+// keys all survive; project tees carry no-collision flags and CRoomFireFilter
+// keeps a UI click from firing.
 TEST(DouDizhuInput, NeutralizeRoomKeepsMovementAndCursor)
 {
 	CNetObj_PlayerInput Input = {};
@@ -3535,11 +3637,28 @@ TEST(DouDizhuInput, NeutralizeRoomKeepsMovementAndCursor)
 	EXPECT_EQ(Input.m_TargetX, 123) << "the cursor is the pointer, not an action";
 	EXPECT_EQ(Input.m_TargetY, -45);
 	EXPECT_EQ(Input.m_PlayerFlags, PLAYERFLAG_IN_MENU | PLAYERFLAG_CHATTING) << "menu and chat focus must reach the server";
-	EXPECT_EQ(Input.m_Fire, 0) << "a click must not reach the character as a weapon action";
-	EXPECT_EQ(Input.m_Hook, 0);
-	EXPECT_EQ(Input.m_WantedWeapon, 0);
-	EXPECT_EQ(Input.m_NextWeapon, 0);
-	EXPECT_EQ(Input.m_PrevWeapon, 0);
+	EXPECT_EQ(Input.m_Fire, 3) << "fire belongs to the room's weapons";
+	EXPECT_EQ(Input.m_Hook, 1) << "hook belongs to the walkable room";
+	EXPECT_EQ(Input.m_WantedWeapon, 2);
+	EXPECT_EQ(Input.m_NextWeapon, 1);
+	EXPECT_EQ(Input.m_PrevWeapon, 1);
+}
+
+// Projected tees are UI objects: their DDNetCharacter flags disable collision
+// and weapon/hook hits so client prediction ignores them, while keeping SOLO and
+// MOVEMENTS_DISABLED off so cards and buttons keep their normal appearance.
+TEST(DouDizhuPresentation, ProjectedCharacterFlagsDisableCollisionWithoutChangingAppearance)
+{
+	const int Flags = ProjectedCharacterFlags();
+	EXPECT_NE(Flags & CHARACTERFLAG_COLLISION_DISABLED, 0);
+	EXPECT_NE(Flags & CHARACTERFLAG_HOOK_HIT_DISABLED, 0);
+	EXPECT_NE(Flags & CHARACTERFLAG_HAMMER_HIT_DISABLED, 0);
+	EXPECT_NE(Flags & CHARACTERFLAG_GRENADE_HIT_DISABLED, 0);
+	EXPECT_NE(Flags & CHARACTERFLAG_SHOTGUN_HIT_DISABLED, 0);
+	EXPECT_NE(Flags & CHARACTERFLAG_LASER_HIT_DISABLED, 0);
+	EXPECT_EQ(Flags & CHARACTERFLAG_SOLO, 0);
+	EXPECT_EQ(Flags & CHARACTERFLAG_MOVEMENTS_DISABLED, 0);
+	EXPECT_EQ(Flags & CHARACTERFLAG_SUPER, 0);
 }
 
 // The table and the spectator view are fixed compositions: the local tee is the
@@ -3572,6 +3691,94 @@ TEST(DouDizhuInput, NeutralizeFixedViewClearsMovementKeepsFlagsAndCursor)
 	EXPECT_EQ(Input.m_TargetX, -200) << "the table is aimed with the cursor";
 	EXPECT_EQ(Input.m_TargetY, 90);
 	EXPECT_EQ(Input.m_PlayerFlags, PLAYERFLAG_SCOREBOARD) << "clearing the flags would break chat and the scoreboard";
+}
+
+// The room fire filter shields UI button clicks from the hammer and gun while
+// keeping real clicks as ordinary fire counter transitions. Ghost shots from a
+// zeroed counter or from a release edge must never appear.
+TEST(DouDizhuInput, RoomFireFilterSuppressesUiClicksWithoutGhostShots)
+{
+	const auto Make = [](int Fire) {
+		CNetObj_PlayerInput Input = {};
+		Input.m_Fire = Fire;
+		return Input;
+	};
+
+	// A normal world click: press, hold, release yields exactly one press.
+	{
+		CRoomFireFilter Filter;
+		CNetObj_PlayerInput Prev = Make(0);
+		Filter.Update(Prev, Make(1), false);
+		EXPECT_EQ(Filter.Value(), 1);
+		EXPECT_EQ(CountInput(Prev.m_Fire, Filter.Value()).m_Presses, 1);
+		Filter.Update(Make(1), Make(1), false);
+		EXPECT_EQ(Filter.Value(), 1);
+		Filter.Update(Make(1), Make(2), false);
+		EXPECT_EQ(Filter.Value(), 2);
+		EXPECT_EQ(CountInput(1, Filter.Value()).m_Presses, 0);
+	}
+
+	// A UI click on a button: press and release produce no press at all.
+	{
+		CRoomFireFilter Filter;
+		CNetObj_PlayerInput Prev = Make(0);
+		Filter.Update(Prev, Make(1), true);
+		EXPECT_EQ(Filter.Value(), 0);
+		EXPECT_EQ(CountInput(Prev.m_Fire, Filter.Value()).m_Presses, 0);
+		Filter.Update(Make(1), Make(2), true);
+		EXPECT_EQ(Filter.Value(), 0);
+		EXPECT_EQ(CountInput(0, Filter.Value()).m_Presses, 0);
+	}
+
+	// A single packet click (press and release inside one tick) counts once when
+	// it is a world click and zero times when the UI consumed it.
+	{
+		CRoomFireFilter Filter;
+		Filter.Update(Make(0), Make(2), false);
+		EXPECT_EQ(Filter.Value(), 2);
+		EXPECT_EQ(CountInput(0, Filter.Value()).m_Presses, 1);
+	}
+	{
+		CRoomFireFilter Filter;
+		Filter.Update(Make(0), Make(2), true);
+		EXPECT_EQ(Filter.Value(), 0);
+		EXPECT_EQ(CountInput(0, Filter.Value()).m_Presses, 0);
+	}
+
+	// INPUT_STATE_MASK wrap-around: a held odd state and a wrapping press.
+	{
+		CRoomFireFilter Filter;
+		Filter.Update(Make(62), Make(63), false);
+		EXPECT_EQ(Filter.Value(), 1);
+		EXPECT_EQ(CountInput(0, Filter.Value()).m_Presses, 1);
+		Filter.Update(Make(63), Make(0), false);
+		EXPECT_EQ(Filter.Value(), 2);
+		EXPECT_EQ(CountInput(1, Filter.Value()).m_Presses, 0);
+		Filter.Update(Make(0), Make(1), false);
+		EXPECT_EQ(Filter.Value(), 3);
+		EXPECT_EQ(CountInput(2, Filter.Value()).m_Presses, 1);
+	}
+
+	// A UI press arriving while the output holds an odd state closes that state
+	// so the release cannot become a fresh press edge.
+	{
+		CRoomFireFilter Filter;
+		Filter.Update(Make(0), Make(1), false);
+		EXPECT_EQ(Filter.Value(), 1);
+		Filter.Update(Make(1), Make(2), true);
+		EXPECT_EQ(Filter.Value(), 2);
+		EXPECT_EQ(CountInput(1, Filter.Value()).m_Presses, 0);
+		EXPECT_EQ(CountInput(0, Filter.Value()).m_Presses, 1);
+	}
+
+	// Reset returns to the neutral counter.
+	{
+		CRoomFireFilter Filter;
+		Filter.Update(Make(0), Make(1), false);
+		ASSERT_NE(Filter.Value(), 0);
+		Filter.Reset();
+		EXPECT_EQ(Filter.Value(), 0);
+	}
 }
 
 // The three room hints are captions of the room button, so they share its row
@@ -3829,9 +4036,9 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 {
 	// The limits are derived from the slot layout, so a change of the layout moves
 	// them. These values pin the current arithmetic.
-	EXPECT_EQ(MaxResourceViewSlot(), 87);
-	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 88);
-	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 88);
+	EXPECT_EQ(MaxResourceViewSlot(), 110);
+	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 111);
+	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 111);
 	EXPECT_EQ(MaxLobbyViewSlot(), 60);
 	EXPECT_EQ(LOBBY_REQUIRED_SLOTS, 61);
 	EXPECT_EQ(MAX_LOBBY_ROOM_PEERS, MAX_CLIENTS - 1 - 61);
@@ -3858,7 +4065,7 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 	}
 
 	// The resource room at its budget: the viewer plus the maximum number of peers
-	// are real clients, and the full 80 entry manifest still fits.
+	// are real clients, and the full 103 entry manifest still fits.
 	{
 		constexpr int Viewer = 5;
 		bool aOccupied[MAX_CLIENTS] = {};
@@ -4087,4 +4294,337 @@ TEST(DouDizhuPresentation, AvatarsShowThePersistentTotalClampedToTheDisplayRange
 		<< "a negative total is legal and stays visible";
 	EXPECT_EQ(FindRoleTee(Lobby, EVisualRole::LOBBY_AVATAR, 2)->m_Score, POINTS_DISPLAY_MAX)
 		<< "a value the scoreboard cannot hold is clamped for the display only";
+}
+
+// A continuous table aim point mapped through the seat triangle: vertices stay
+// fixed, the centroid is fixed, the affine map is invertible and composes, and
+// both seated avatars and spectator gazes follow the same interpolation.
+TEST(DouDizhuPresentation, TriangleAimMappingInterpolatesSeatedAndSpectatorGaze)
+{
+	const int aViewers[] = {-1, 0, 1, 2};
+	const auto Close = [](float Left, float Right) { return std::fabs(Left - Right) <= 1.0e-3f; };
+
+	// Seat vertices map to themselves in every frame pair.
+	for(const int SourceViewer : aViewers)
+	{
+		for(const int DestViewer : aViewers)
+		{
+			for(const int Seat : {0, 1, 2})
+			{
+				const int Relative = RelativeSeat(Seat, SourceViewer, 3);
+				float SeatX = 0.0f, SeatY = 0.0f;
+				CLayout::SeatOffset(Relative, &SeatX, &SeatY);
+				float OutX = 0.0f, OutY = 0.0f;
+				MapTablePoint(SeatX, SeatY, SourceViewer, DestViewer, 3, &OutX, &OutY);
+				float ExpectedX = 0.0f, ExpectedY = 0.0f;
+				CLayout::SeatOffset(RelativeSeat(Seat, DestViewer, 3), &ExpectedX, &ExpectedY);
+				EXPECT_NEAR(OutX, ExpectedX, 1.0e-3f) << SourceViewer << "->" << DestViewer << " seat " << Seat;
+				EXPECT_NEAR(OutY, ExpectedY, 1.0e-3f) << SourceViewer << "->" << DestViewer << " seat " << Seat;
+			}
+		}
+	}
+
+	// The centroid of the seat triangle is fixed by every mapping.
+	float C0x = 0.0f, C0y = 0.0f, C1x = 0.0f, C1y = 0.0f, C2x = 0.0f, C2y = 0.0f;
+	CLayout::SeatOffset(0, &C0x, &C0y);
+	CLayout::SeatOffset(1, &C1x, &C1y);
+	CLayout::SeatOffset(2, &C2x, &C2y);
+	const float CentroidX = (C0x + C1x + C2x) / 3.0f;
+	const float CentroidY = (C0y + C1y + C2y) / 3.0f;
+	for(const int SourceViewer : aViewers)
+	{
+		for(const int DestViewer : aViewers)
+		{
+			float OutX = 0.0f, OutY = 0.0f;
+			MapTablePoint(CentroidX, CentroidY, SourceViewer, DestViewer, 3, &OutX, &OutY);
+			EXPECT_NEAR(OutX, CentroidX, 1.0e-3f);
+			EXPECT_NEAR(OutY, CentroidY, 1.0e-3f);
+		}
+	}
+
+	// Invertibility and composition on edge midpoints and off-table points.
+	const float aPoints[][2] = {
+		{0.0f, CLayout::OTHER_Y},
+		{0.0f, -450.0f},
+		{420.0f, -100.0f},
+		{-420.0f, 120.0f},
+		{0.0f, 320.0f},
+	};
+	for(const int SourceViewer : aViewers)
+	{
+		for(const int MidViewer : aViewers)
+		{
+			for(const auto &Point : aPoints)
+			{
+				float MappedX = 0.0f, MappedY = 0.0f, BackX = 0.0f, BackY = 0.0f;
+				MapTablePoint(Point[0], Point[1], SourceViewer, MidViewer, 3, &MappedX, &MappedY);
+				MapTablePoint(MappedX, MappedY, MidViewer, SourceViewer, 3, &BackX, &BackY);
+				EXPECT_TRUE(Close(BackX, Point[0]) && Close(BackY, Point[1]))
+					<< "invertibility failed " << SourceViewer << "->" << MidViewer << " (" << Point[0] << "," << Point[1] << ")";
+				for(const int DestViewer : aViewers)
+				{
+					float ComposedX = 0.0f, ComposedY = 0.0f, DirectX = 0.0f, DirectY = 0.0f;
+					MapTablePoint(MappedX, MappedY, MidViewer, DestViewer, 3, &ComposedX, &ComposedY);
+					MapTablePoint(Point[0], Point[1], SourceViewer, DestViewer, 3, &DirectX, &DirectY);
+					EXPECT_TRUE(Close(ComposedX, DirectX) && Close(ComposedY, DirectY))
+						<< "composition failed " << SourceViewer << "->" << MidViewer << "->" << DestViewer;
+				}
+			}
+		}
+	}
+
+	// SeatLookDirection: aiming at a seat reproduces LookDirection; the zero
+	// vector falls back to (0, 1); continuous points normalize the mapped
+	// difference from the seat's projected position.
+	for(const int Viewer : aViewers)
+	{
+		for(const int Seat : {0, 1, 2})
+		{
+			for(const int LookSeat : {0, 1, 2})
+			{
+				if(LookSeat == Seat)
+					continue;
+				const int RelSeat = RelativeSeat(Seat, Viewer, 3);
+				const int RelLook = RelativeSeat(LookSeat, Viewer, 3);
+				float SeatX = 0.0f, SeatY = 0.0f, LookX = 0.0f, LookY = 0.0f;
+				CLayout::SeatOffset(RelSeat, &SeatX, &SeatY);
+				// The look target is expressed in the aiming seat's own relative frame.
+				CLayout::SeatOffset(RelativeSeat(LookSeat, Seat, 3), &LookX, &LookY);
+				float DirX = 0.0f, DirY = 0.0f, ExpectedX = 0.0f, ExpectedY = 0.0f;
+				SeatLookDirection(Seat, LookX, LookY, Viewer, 3, &DirX, &DirY);
+				LookDirection(RelSeat, RelLook, &ExpectedX, &ExpectedY);
+				EXPECT_NEAR(DirX, ExpectedX, 1.0e-4f) << "viewer " << Viewer << " seat " << Seat << " look " << LookSeat;
+				EXPECT_NEAR(DirY, ExpectedY, 1.0e-4f) << "viewer " << Viewer << " seat " << Seat << " look " << LookSeat;
+			}
+			float ZeroX = 5.0f, ZeroY = 5.0f;
+			SeatLookDirection(Seat, 0.0f, 0.0f, Viewer, 3, &ZeroX, &ZeroY);
+			EXPECT_FLOAT_EQ(ZeroX, 0.0f);
+			EXPECT_FLOAT_EQ(ZeroY, 1.0f);
+			const int Rel = RelativeSeat(Seat, Viewer, 3);
+			float FromX = 0.0f, FromY = 0.0f;
+			CLayout::SeatOffset(Rel, &FromX, &FromY);
+			for(const auto &Point : aPoints)
+			{
+				float MappedX = 0.0f, MappedY = 0.0f;
+				MapTablePoint(Point[0], Point[1], Seat, Viewer, 3, &MappedX, &MappedY);
+				const float DX = MappedX - FromX, DY = MappedY - FromY;
+				const float Len = std::sqrt(DX * DX + DY * DY);
+				if(Len < 0.01f)
+					continue;
+				float DirX = 0.0f, DirY = 0.0f;
+				SeatLookDirection(Seat, Point[0], Point[1], Viewer, 3, &DirX, &DirY);
+				EXPECT_NEAR(DirX, DX / Len, 1.0e-4f) << "viewer " << Viewer << " seat " << Seat;
+				EXPECT_NEAR(DirY, DY / Len, 1.0e-4f) << "viewer " << Viewer << " seat " << Seat;
+			}
+		}
+	}
+
+	// SpectatorLookPointDirection: aiming at a seat reproduces
+	// SpectatorLookDirection; continuous points normalize the mapped difference
+	// from the watcher's own arc slot.
+	for(int Slot = 0; Slot < CVisualId::SPECTATOR_SLOTS; Slot++)
+	{
+		float FromX = 0.0f, FromY = 0.0f;
+		CLayout::SpectatorOffset(Slot, &FromX, &FromY);
+		for(const int Viewer : aViewers)
+		{
+			for(const int LookSeat : {0, 1, 2})
+			{
+				float ToX = 0.0f, ToY = 0.0f;
+				CLayout::SeatOffset(LookSeat, &ToX, &ToY);
+				float DirX = 0.0f, DirY = 0.0f, ExpectedX = 0.0f, ExpectedY = 0.0f;
+				SpectatorLookPointDirection(Slot, ToX, ToY, Viewer, 3, &DirX, &DirY);
+				SpectatorLookDirection(Slot, LookSeat, Viewer, 3, &ExpectedX, &ExpectedY);
+				EXPECT_NEAR(DirX, ExpectedX, 1.0e-4f) << "slot " << Slot << " viewer " << Viewer << " seat " << LookSeat;
+				EXPECT_NEAR(DirY, ExpectedY, 1.0e-4f) << "slot " << Slot << " viewer " << Viewer << " seat " << LookSeat;
+			}
+			for(const auto &Point : aPoints)
+			{
+				float MappedX = 0.0f, MappedY = 0.0f;
+				MapTablePoint(Point[0], Point[1], -1, Viewer, 3, &MappedX, &MappedY);
+				const float DX = MappedX - FromX, DY = MappedY - FromY;
+				const float Len = std::sqrt(DX * DX + DY * DY);
+				if(Len < 0.01f)
+					continue;
+				float DirX = 0.0f, DirY = 0.0f;
+				SpectatorLookPointDirection(Slot, Point[0], Point[1], Viewer, 3, &DirX, &DirY);
+				EXPECT_NEAR(DirX, DX / Len, 1.0e-4f) << "slot " << Slot << " viewer " << Viewer;
+				EXPECT_NEAR(DirY, DY / Len, 1.0e-4f) << "slot " << Slot << " viewer " << Viewer;
+			}
+		}
+	}
+
+	// BuildProjection integration: a continuous off-seat look target on seat 1
+	// and a continuous spectator look point both reach the emitted tees.
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	for(const int Viewer : aViewers)
+	{
+		CSeatLookTarget aTargets[MAX_SEATS];
+		aTargets[1].m_Valid = true;
+		aTargets[1].m_X = 0.0f;
+		aTargets[1].m_Y = CLayout::OTHER_Y;
+		CTestInput Test = MakeSpectatorInput(1);
+		Test.SyncWithSession(Session);
+		Test.m_Input.m_pLookTarget = aTargets;
+		Test.m_Input.m_aSpectators[0].m_HasLookPoint = true;
+		Test.m_Input.m_aSpectators[0].m_LookX = 0.0f;
+		Test.m_Input.m_aSpectators[0].m_LookY = -420.0f;
+		const CProjection Projection = BuildProjection(Session, Viewer, Test.m_Input);
+
+		const CVisualTee *pAvatar = FindRoleTee(Projection, EVisualRole::AVATAR, 1);
+		ASSERT_NE(pAvatar, nullptr) << "viewer " << Viewer;
+		float ExpectedX = 0.0f, ExpectedY = 0.0f;
+		SeatLookDirection(1, 0.0f, CLayout::OTHER_Y, Viewer, 3, &ExpectedX, &ExpectedY);
+		EXPECT_NEAR(pAvatar->m_TargetX, ExpectedX, 1.0e-4f) << "viewer " << Viewer;
+		EXPECT_NEAR(pAvatar->m_TargetY, ExpectedY, 1.0e-4f) << "viewer " << Viewer;
+
+		const CVisualTee *pWatcher = FindRoleTee(Projection, EVisualRole::SPECTATOR_AVATAR, -1);
+		ASSERT_NE(pWatcher, nullptr) << "viewer " << Viewer;
+		SpectatorLookPointDirection(0, 0.0f, -420.0f, Viewer, 3, &ExpectedX, &ExpectedY);
+		EXPECT_NEAR(pWatcher->m_TargetX, ExpectedX, 1.0e-4f) << "viewer " << Viewer;
+		EXPECT_NEAR(pWatcher->m_TargetY, ExpectedY, 1.0e-4f) << "viewer " << Viewer;
+	}
+}
+
+// Action button skins follow the viewer's language: English buttons use
+// ddz1_button_<label>, Chinese buttons use ddz1_button_zh_<label>, every one is
+// in the manifest and fits MAX_SKIN_LENGTH, and every button carries no name.
+TEST(DouDizhuPresentation, ButtonSkinsFollowTheLanguage)
+{
+	static const char *const s_aLabels[] = {
+		"ready", "bid1", "bid2", "bid3", "nobid", "rob", "norob", "show", "noshow", "double", "play", "pass",
+		"ai", "human", "skins", "join", "exit", "load", "spectate", "leave", "verify", "confirm", "hint",
+	};
+	for(const char *pLabel : s_aLabels)
+	{
+		for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+		{
+			char aSkin[MAX_SKIN_LENGTH] = "";
+			FormatButtonSkinName(Language, pLabel, aSkin, sizeof(aSkin));
+			EXPECT_LT(str_length(aSkin), MAX_SKIN_LENGTH) << aSkin;
+			EXPECT_GE(ResourceSkinIndex(aSkin), 0) << aSkin;
+		}
+	}
+	// Upper case labels are lowered like the controller does.
+	{
+		char aSkin[MAX_SKIN_LENGTH] = "";
+		FormatButtonSkinName(ELanguage::EN, "NoBid", aSkin, sizeof(aSkin));
+		EXPECT_STREQ(aSkin, "ddz1_button_nobid");
+		FormatButtonSkinName(ELanguage::ZH, "NoBid", aSkin, sizeof(aSkin));
+		EXPECT_STREQ(aSkin, "ddz1_button_zh_nobid");
+	}
+
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+		const auto ExpectNoButtonNames = [](const CProjection &Projection, const char *pStage) {
+		for(const CVisualTee &Tee : Projection.m_Tees)
+		{
+			if(Tee.m_Role == EVisualRole::BUTTON)
+				EXPECT_STREQ(Tee.m_aName, "") << pStage << ": button carries a name";
+		}
+	};
+
+	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
+	{
+		const std::string Prefix = Language == ELanguage::ZH ? "ddz1_button_zh_" : "ddz1_button_";
+
+		// Table view: phase buttons + table LEAVE + AI/human toggles.
+		{
+			CTestInput Test;
+			Test.SyncWithSession(Session);
+			Test.m_Input.m_TableLeaveEnabled = true;
+			Test.m_Input.m_aButtons[0] = true;
+			Test.m_Input.m_apButtonNames[0] = "Play";
+			Test.m_Input.m_aButtons[1] = true;
+			Test.m_Input.m_apButtonNames[1] = "Pass";
+			Test.m_Input.m_SeatTogglesEnabled = true;
+			Test.m_Input.m_aSeatToggleVisible[1] = true;
+			Test.m_Input.m_aSeatToggleVisible[2] = true;
+			Test.m_Input.m_aSeatBotChoices[1] = true;
+			Test.m_Input.m_aSeatBotChoices[2] = false;
+			Test.m_Input.m_Language = Language;
+			const CProjection Projection = BuildProjection(Session, 0, Test.m_Input);
+			ExpectNoButtonNames(Projection, "table");
+			std::set<std::string> Skins;
+			for(const CVisualTee &Tee : Projection.m_Tees)
+			{
+				if(Tee.m_Role == EVisualRole::BUTTON)
+					Skins.insert(Tee.m_aSkin);
+			}
+			EXPECT_EQ(Skins.count(Prefix + "play"), 1u) << "language " << static_cast<int>(Language);
+			EXPECT_EQ(Skins.count(Prefix + "pass"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "leave"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "ai"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "human"), 1u);
+			EXPECT_EQ(Skins.size(), 5u);
+		}
+
+		// Spectator view: LEAVE.
+		{
+			CTestInput Test = MakeSpectatorInput(0);
+			Test.m_Input.m_Language = Language;
+			const CProjection Projection = BuildProjection(Session, -1, Test.m_Input);
+			ExpectNoButtonNames(Projection, "spectator");
+			int Buttons = 0;
+			for(const CVisualTee &Tee : Projection.m_Tees)
+			{
+				if(Tee.m_Role != EVisualRole::BUTTON)
+					continue;
+				EXPECT_STREQ(Tee.m_aSkin, (Prefix + "leave").c_str());
+				Buttons++;
+			}
+			EXPECT_EQ(Buttons, 1);
+		}
+
+		// Lobby view: JOIN, SPECTATE and the three AI/human toggles.
+		{
+			CTestInput Test;
+			Test.SyncWithSession(Session);
+			Test.m_Input.m_aButtons[1] = true;
+			Test.m_Input.m_apButtonNames[1] = "Join";
+			Test.m_Input.m_aButtons[2] = true;
+			Test.m_Input.m_apButtonNames[2] = "Spectate";
+			Test.m_Input.m_SeatTogglesEnabled = true;
+			for(int Seat = 0; Seat < 3; Seat++)
+				Test.m_Input.m_aSeatToggleVisible[Seat] = true;
+			Test.m_Input.m_aSeatBotChoices[0] = true;
+			Test.m_Input.m_aSeatBotChoices[1] = false;
+			Test.m_Input.m_aSeatBotChoices[2] = true;
+			Test.m_Input.m_Language = Language;
+			const CProjection Projection = BuildLobbyProjection(Test.m_Input);
+			ExpectNoButtonNames(Projection, "lobby");
+			std::set<std::string> Skins;
+			for(const CVisualTee &Tee : Projection.m_Tees)
+			{
+				if(Tee.m_Role == EVisualRole::BUTTON)
+					Skins.insert(Tee.m_aSkin);
+			}
+			EXPECT_EQ(Skins.count(Prefix + "join"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "spectate"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "ai"), 1u);
+			EXPECT_EQ(Skins.count(Prefix + "human"), 1u);
+			EXPECT_EQ(Skins.size(), 4u);
+		}
+
+		// Resource room: LOAD and VERIFY.
+		for(const char *pLabel : {"Load", "Verify"})
+		{
+			CProjectionInput Input = ResourceInput(5);
+			Input.m_apButtonNames[1] = pLabel;
+			Input.m_Language = Language;
+			const CProjection Projection = BuildResourceProjection(Input);
+			ExpectNoButtonNames(Projection, "resource");
+			int Buttons = 0;
+			for(const CVisualTee &Tee : Projection.m_Tees)
+			{
+				if(Tee.m_Role != EVisualRole::BUTTON)
+					continue;
+				const std::string Expected = Prefix + (pLabel[0] == 'L' ? "load" : "verify");
+				EXPECT_STREQ(Tee.m_aSkin, Expected.c_str());
+				Buttons++;
+			}
+			EXPECT_EQ(Buttons, 1);
+		}
+	}
 }

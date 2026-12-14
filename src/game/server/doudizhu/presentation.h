@@ -75,6 +75,10 @@ constexpr int MAX_OPPONENT_BACKS = MAX_HAND_CARDS;
 // on the real table derives from this one instead.
 constexpr int TABLE_SEATS = 3;
 
+// Ticks the three bottom cards take to fly from the table centre into the
+// landlord's hand once the 3 second display hold ends and they are delivered.
+constexpr int BOTTOM_CARD_FLIGHT_TICKS = 16;
+
 // Logical slots of the projected objects. These are public information: they
 // are not network ids, because a snapshot may only carry ids below the limit of
 // the receiving client, which is 128 for a current client but 16 or 64 for an
@@ -373,6 +377,17 @@ struct CVisualIdentity
 	int m_ColorFeet = 0;
 };
 
+// Continuous aim point in the aiming seat's own viewer-relative table frame.
+// It can sit on any seat of the triangle, between two seats, or outside the
+// table: the triangle barycentric interpolation maps the same continuous point
+// into every viewer's projected frame.
+struct CSeatLookTarget
+{
+	bool m_Valid = false;
+	float m_X = 0.0f;
+	float m_Y = 0.0f;
+};
+
 struct CVisualTee
 {
 	// Network id this object is snapped as, already mapped for the viewer.
@@ -450,6 +465,13 @@ struct CSpectatorVisual
 	// every viewer projects the same decision; the direction a viewer draws is
 	// then rebuilt from its own geometry (see SpectatorLookDirection).
 	int m_LookSeat = -1;
+	// Continuous aim point of the watcher in table space (canonical viewer = -1),
+	// including points between seats or outside the table. When set, every viewer
+	// maps it through the same triangle affine transform instead of snapping to
+	// a seat.
+	bool m_HasLookPoint = false;
+	float m_LookX = 0.0f;
+	float m_LookY = 0.0f;
 	int m_Direction = 0;
 	int m_Jumped = 0;
 	int m_Weapon = -1;
@@ -512,10 +534,16 @@ struct CProjectionInput
 	// Session tick the landlord was determined at, or -1. Times the reveal
 	// animation of the bottom cards.
 	int m_LandlordAssignedTick = -1;
+	// Session tick the bottom cards entered the landlord's hand, or -1 before
+	// delivery. Times the flight into the landlord's hand.
+	int m_BottomDeliveredTick = -1;
 	// True for a seated viewer, which gets the table's own LEAVE button.
 	bool m_TableLeaveEnabled = false;
 	// Per authoritative seat aim target: a seat index, or -1 for own cards.
 	const int *m_pLookTargetSeat = nullptr;
+	// Per authoritative seat continuous aim point (triangle-linear interpolation).
+	// Takes precedence over m_pLookTargetSeat when valid for that seat.
+	const CSeatLookTarget *m_pLookTarget = nullptr;
 	// Selected card indices of the viewer, indexed in hand order.
 	const bool *m_pSelected = nullptr;
 	int m_SelectedCount = 0;
@@ -786,17 +814,17 @@ struct CLayout
 	// sit outside the ellipse of the wood, which is the "further away than the
 	// table" the arc is drawn for.
 	static constexpr float SPECTATOR_MIN_RADIUS = 360.0f;
-	// Resource room grid. 17 columns keep a 77 entry list on five rows, and the
+	// Resource room grid. 18 columns keep a 103 entry list on six rows, and the
 	// block sits above the tee, which the client keeps on the screen centre.
-	// The row step is 42 and the first row -320, so the lowest row sits at
-	// y = -152: its body spans [-184, -120], clear of the tee at [-32, 32], and
+	// The row step is 42 and the first row -340, so the lowest row sits at
+	// y = -130: its body spans [-162, -98], clear of the tee at [-32, 32], and
 	// the button row at BUTTON_Y is far below the grid, so nothing covers a
 	// click.
-	static constexpr int RESOURCE_COLUMNS = 17;
-	static constexpr float RESOURCE_STEP_X = 52.0f;
+	static constexpr int RESOURCE_COLUMNS = 18;
+	static constexpr float RESOURCE_STEP_X = 50.0f;
 	static constexpr float RESOURCE_STEP_Y = 42.0f;
 	static constexpr float RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5f;
-	static constexpr float RESOURCE_FIRST_Y = -320.0f;
+	static constexpr float RESOURCE_FIRST_Y = -340.0f;
 	// The three hint lines are captions of the room button: their transparent
 	// bodies share the button's row, so the name plates, which the client draws
 	// about 30 units above the body, sit directly above LOAD instead of floating
@@ -842,10 +870,33 @@ int HitTestVerificationCandidate(const CProjectionInput &Input, float TargetX, f
 // Direction vector that makes a projected tee look at the given relative seat.
 void LookDirection(int FromRelativeSeat, int ToRelativeSeat, float *pTargetX, float *pTargetY);
 
+// Maps one continuous table point from SourceViewerSeat's relative frame to
+// DestViewerSeat's relative frame using the seat triangle barycentric transform.
+// Points inside the triangle, on edges, and outside the table all map
+// continuously and compatibly across viewers.
+void MapTablePoint(float SourceX, float SourceY, int SourceViewerSeat, int DestViewerSeat, int SeatCount,
+	float *pOutX, float *pOutY);
+
+// Direction vector from seat Seat's projected avatar to the continuous table
+// point (SourceX, SourceY) expressed in Seat's own relative frame.
+void SeatLookDirection(int Seat, float SourceX, float SourceY, int ViewerSeat, int SeatCount,
+	float *pTargetX, float *pTargetY);
+
+// Direction vector from spectator arc position Slot to the continuous canonical
+// table point (SourceX, SourceY) mapped into ViewerSeat's relative frame.
+void SpectatorLookPointDirection(int Slot, float SourceX, float SourceY, int ViewerSeat, int SeatCount,
+	float *pTargetX, float *pTargetY);
+
 // Appends the watcher row of the table views: up to five real watchers on the
 // outer arc plus the overflow indicator. Both a seated viewer and the spectator
 // view call it, so the two views list the same watchers at the same positions.
 void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, int ViewerSeat, int SeatCount);
+
+// CHARACTERFLAG_* bits for projected tees: collision and weapon/hook hits are
+// disabled so the DDNet client's prediction never collides with UI objects,
+// while CHARACTERFLAG_SOLO and CHARACTERFLAG_MOVEMENTS_DISABLED stay off so
+// cards and buttons keep their normal opaque appearance.
+int ProjectedCharacterFlags();
 
 // Authoritative seat a watcher's cursor singles out, or -1 when it does not name
 // one (aimed between two seats, or at the table as a whole). The decision is taken

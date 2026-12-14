@@ -2,6 +2,7 @@
 #define GAME_SERVER_DOUDIZHU_RESOURCES_H
 
 #include <engine/shared/protocol.h>
+#include "localization.h"
 
 namespace doudizhu
 {
@@ -12,9 +13,10 @@ namespace doudizhu
 // per action the table can offer.
 //
 // 54 card faces (52 suited cards plus both jokers), the card back, the
-// transparent label skin, the empty button frame and 23 labelled buttons. 80
-// entries, every name unique and within MAX_SKIN_LENGTH.
-constexpr int RESOURCE_SKIN_COUNT = 80;
+// transparent label skin, the empty button frame and 23 labelled buttons in
+// English plus their 23 Chinese counterparts. 103 entries, every name unique and
+// within MAX_SKIN_LENGTH.
+constexpr int RESOURCE_SKIN_COUNT = 103;
 
 // Number of card faces at the head of the list: 52 suited cards, then the two
 // jokers. The resource room draws them as a block so the deck reads as a deck.
@@ -32,14 +34,17 @@ constexpr int RESOURCE_BACK_INDEX = RESOURCE_CARD_FACES;
 constexpr int RESOURCE_TRANSPARENT_INDEX = RESOURCE_BACK_INDEX + 1;
 constexpr int RESOURCE_EMPTY_BUTTON_INDEX = RESOURCE_TRANSPARENT_INDEX + 1;
 constexpr int RESOURCE_FIRST_LABELLED_BUTTON = RESOURCE_EMPTY_BUTTON_INDEX + 1;
+constexpr int RESOURCE_FIRST_ZH_LABELLED_BUTTON = RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS;
+static_assert(RESOURCE_FIRST_ZH_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS == RESOURCE_SKIN_COUNT,
+	"one English and one Chinese labelled button per action");
 
 // Server ticks between two resource entries becoming visible. The whole list is
 // shown item by item instead of appearing at once, so a client that is still
 // loading the skin files has time to finish before the last entry is drawn.
-// 8 ticks per entry spreads 80 entries over about 13 seconds: long enough that
-// the reveal reads as loading rather than as a single frame, which is what the
-// room is for.
-constexpr int RESOURCE_REVEAL_STEP_TICKS = 8;
+// 6 ticks per entry spreads 103 entries over about 12.6 seconds: long enough
+// that the reveal reads as loading rather than as a single frame, which is what
+// the room is for.
+constexpr int RESOURCE_REVEAL_STEP_TICKS = 6;
 // Ticks an entry needs to fly from the deck to its grid cell. The entry is
 // already visible while it travels, so the count that is visible and the count
 // that has settled differ by this window. It is twice the reveal step so the
@@ -55,6 +60,9 @@ int ResourceSkinIndex(const char *pName);
 // Short label of a labelled button entry, for logging and tests, or "" when
 // the entry is not a labelled button.
 const char *ResourceButtonLabel(int Index);
+// Skin name of an action button in the viewer's language: the English skin
+// `ddz1_button_<label>` or its Chinese counterpart `ddz1_button_zh_<label>`.
+void FormatButtonSkinName(ELanguage Language, const char *pLabel, char *pOut, int OutSize);
 
 // The two skin download bases a client is told to use, resolved from the
 // configuration once so every message that mentions them agrees. A base is only

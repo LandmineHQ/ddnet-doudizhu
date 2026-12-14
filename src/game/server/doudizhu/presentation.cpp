@@ -39,7 +39,7 @@ constexpr int DEAL_SHUFFLE_CARDS = 5;
 // Ticks the three bottom cards take to travel from the table centre into the
 // landlord's hand once the landlord is known. The cards are public from that
 // moment, so the faces are read only after it.
-constexpr float BOTTOM_CARD_REVEAL_TICKS = 16.0f;
+constexpr float BOTTOM_CARD_REVEAL_TICKS = static_cast<float>(BOTTOM_CARD_FLIGHT_TICKS);
 
 // Where a flying bottom card lands: on the owner's card row, so the card joins
 // the backs instead of stopping on the avatar body. A seated viewer reads its
@@ -175,12 +175,7 @@ void AppendButton(CProjection &Projection, const CProjectionInput &Input, int Bu
 	// no name, and the skin is the only way to keep it readable.
 	SetName(Tee, pLabel);
 	char aSkin[MAX_SKIN_LENGTH];
-	str_format(aSkin, sizeof(aSkin), "ddz1_button_%s", pLabel != nullptr ? pLabel : "?");
-	for(char *pChar = aSkin; *pChar != '\0'; pChar++)
-	{
-		if(*pChar >= 'A' && *pChar <= 'Z')
-			*pChar = static_cast<char>(*pChar - 'A' + 'a');
-	}
+	FormatButtonSkinName(Input.m_Language, pLabel, aSkin, sizeof(aSkin));
 	SetSkin(Tee, aSkin);
 	Tee.m_Score = Button + 1;
 	Projection.m_Tees.push_back(Tee);
@@ -587,6 +582,101 @@ void LookDirection(int FromRelativeSeat, int ToRelativeSeat, float *pTargetX, fl
 	*pTargetY = Dir.y;
 }
 
+void MapTablePoint(float SourceX, float SourceY, int SourceViewerSeat, int DestViewerSeat, int SeatCount,
+	float *pOutX, float *pOutY)
+{
+	if(SeatCount != TABLE_SEATS)
+	{
+		*pOutX = SourceX;
+		*pOutY = SourceY;
+		return;
+	}
+	float P0x = 0.0f, P0y = 0.0f, P1x = 0.0f, P1y = 0.0f, P2x = 0.0f, P2y = 0.0f;
+	CLayout::SeatOffset(0, &P0x, &P0y);
+	CLayout::SeatOffset(1, &P1x, &P1y);
+	CLayout::SeatOffset(2, &P2x, &P2y);
+	const float V1x = P1x - P0x, V1y = P1y - P0y;
+	const float V2x = P2x - P0x, V2y = P2y - P0y;
+	const float Det = V1x * V2y - V2x * V1y;
+	if(std::fabs(Det) < 1e-6f)
+	{
+		*pOutX = SourceX;
+		*pOutY = SourceY;
+		return;
+	}
+	const float Dx = SourceX - P0x, Dy = SourceY - P0y;
+	const float W1 = (Dx * V2y - V2x * Dy) / Det;
+	const float W2 = (V1x * Dy - Dx * V1y) / Det;
+	const float W0 = 1.0f - W1 - W2;
+
+	float aSeatWeight[TABLE_SEATS];
+	if(SourceViewerSeat < 0)
+	{
+		aSeatWeight[0] = W0;
+		aSeatWeight[1] = W1;
+		aSeatWeight[2] = W2;
+	}
+	else
+	{
+		aSeatWeight[(SourceViewerSeat + 0) % TABLE_SEATS] = W0;
+		aSeatWeight[(SourceViewerSeat + 1) % TABLE_SEATS] = W1;
+		aSeatWeight[(SourceViewerSeat + 2) % TABLE_SEATS] = W2;
+	}
+
+	float OutX = 0.0f, OutY = 0.0f;
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+	{
+		const int Relative = RelativeSeat(Seat, DestViewerSeat, TABLE_SEATS);
+		float SX = 0.0f, SY = 0.0f;
+		CLayout::SeatOffset(Relative, &SX, &SY);
+		OutX += aSeatWeight[Seat] * SX;
+		OutY += aSeatWeight[Seat] * SY;
+	}
+	*pOutX = OutX;
+	*pOutY = OutY;
+}
+
+void SeatLookDirection(int Seat, float SourceX, float SourceY, int ViewerSeat, int SeatCount,
+	float *pTargetX, float *pTargetY)
+{
+	float MappedX = 0.0f, MappedY = 0.0f;
+	MapTablePoint(SourceX, SourceY, Seat, ViewerSeat, SeatCount, &MappedX, &MappedY);
+	const int Relative = RelativeSeat(Seat, ViewerSeat, SeatCount);
+	float FromX = 0.0f, FromY = 0.0f;
+	CLayout::SeatOffset(Relative, &FromX, &FromY);
+	vec2 Dir(MappedX - FromX, MappedY - FromY);
+	const float DirLength = length(Dir);
+	if(DirLength < 0.001f)
+	{
+		*pTargetX = 0.0f;
+		*pTargetY = 1.0f;
+		return;
+	}
+	Dir = Dir * (1.0f / DirLength);
+	*pTargetX = Dir.x;
+	*pTargetY = Dir.y;
+}
+
+void SpectatorLookPointDirection(int Slot, float SourceX, float SourceY, int ViewerSeat, int SeatCount,
+	float *pTargetX, float *pTargetY)
+{
+	float MappedX = 0.0f, MappedY = 0.0f;
+	MapTablePoint(SourceX, SourceY, -1, ViewerSeat, SeatCount, &MappedX, &MappedY);
+	float FromX = 0.0f, FromY = 0.0f;
+	CLayout::SpectatorOffset(Slot, &FromX, &FromY);
+	vec2 Dir(MappedX - FromX, MappedY - FromY);
+	const float DirLength = length(Dir);
+	if(DirLength < 0.001f)
+	{
+		*pTargetX = 0.0f;
+		*pTargetY = 1.0f;
+		return;
+	}
+	Dir = Dir * (1.0f / DirLength);
+	*pTargetX = Dir.x;
+	*pTargetY = Dir.y;
+}
+
 int ResolveSpectatorLookSeat(float TargetX, float TargetY, int SeatCount)
 {
 	// The watcher aims from its own tee, which sits on the table anchor, and not
@@ -723,22 +813,31 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			SetSkin(Tee, "default");
 		Tee.m_Score = Input.m_pSeatPoints != nullptr ? ClampPointsForDisplay(Input.m_pSeatPoints[Seat]) : Session.Seat(Seat).m_Score;
 
-		// Eyes: the authoritative look target is a seat, projected through the
-		// same rotation, so "A looks at B" stays "A looks at B" for every viewer.
-		int LookSeat = -1;
-		if(Input.m_pLookTargetSeat != nullptr)
-			LookSeat = Input.m_pLookTargetSeat[Seat];
+		// Eyes: a continuous aim point is mapped through the seat triangle so the
+		// gaze interpolates smoothly between seats and can also look outside the
+		// table. A discrete target seat remains as the fallback.
 		float TargetX = 0.0f, TargetY = 1.0f;
-		if(LookSeat >= 0)
+		if(Input.m_pLookTarget != nullptr && Seat >= 0 && Seat < MAX_SEATS && Input.m_pLookTarget[Seat].m_Valid)
 		{
-			const int LookRelative = RelativeSeat(LookSeat, ViewerSeat, SeatCount);
-			LookDirection(Relative, LookRelative, &TargetX, &TargetY);
+			SeatLookDirection(Seat, Input.m_pLookTarget[Seat].m_X, Input.m_pLookTarget[Seat].m_Y, ViewerSeat, SeatCount,
+				&TargetX, &TargetY);
 		}
 		else
 		{
-			// Looking at own cards: downwards.
-			TargetX = 0.0f;
-			TargetY = 1.0f;
+			int LookSeat = -1;
+			if(Input.m_pLookTargetSeat != nullptr)
+				LookSeat = Input.m_pLookTargetSeat[Seat];
+			if(LookSeat >= 0)
+			{
+				const int LookRelative = RelativeSeat(LookSeat, ViewerSeat, SeatCount);
+				LookDirection(Relative, LookRelative, &TargetX, &TargetY);
+			}
+			else
+			{
+				// Looking at own cards: downwards.
+				TargetX = 0.0f;
+				TargetY = 1.0f;
+			}
 		}
 		Tee.m_TargetX = TargetX;
 		Tee.m_TargetY = TargetY;
@@ -952,22 +1051,18 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 		}
 	}
 
-	// Once the landlord is known the same three objects carry faces and fly from
-	// the table centre into the landlord's hand. They keep their ids across the
-	// snapshots of the window, so the client interpolates the flight instead of
-	// teleporting the cards; after the window they disappear, because the cards
-	// are already part of the hand that the seat loop above projects.
-	if(!Dealing && LandlordSeat >= 0 && Input.m_pBottomCards != nullptr &&
-		Input.m_LandlordAssignedTick >= 0)
+	// Once the landlord is known the same three objects carry faces and stay
+	// at the table centre for the 3 second hold of BOTTOM_REVEAL, then fly into
+	// the landlord's hand once the session delivers them. They keep their ids
+	// across the snapshots of the window, so the client interpolates the flight
+	// instead of teleporting the cards; after the flight they disappear, because
+	// the cards are already part of the hand that the seat loop above projects.
+	if(!Dealing && LandlordSeat >= 0 && Input.m_pBottomCards != nullptr)
 	{
-		const float Elapsed = static_cast<float>(Input.m_SessionTick - Input.m_LandlordAssignedTick);
-		if(Elapsed >= 0.0f && Elapsed < BOTTOM_CARD_REVEAL_TICKS)
+		const int RelativeLandlord = RelativeSeat(LandlordSeat, ViewerSeat, SeatCount);
+		const int Count = std::min(static_cast<int>(Input.m_pBottomCards->size()), CVisualId::BOTTOM_CARDS);
+		if(!Session.BottomCardsDelivered())
 		{
-			const float Progress = Clamp01(Elapsed / BOTTOM_CARD_REVEAL_TICKS);
-			const int RelativeLandlord = RelativeSeat(LandlordSeat, ViewerSeat, SeatCount);
-			float LandlordX = 0.0f, LandlordY = 0.0f;
-			BottomCardTarget(RelativeLandlord, ViewerSeat >= 0, &LandlordX, &LandlordY);
-			const int Count = std::min(static_cast<int>(Input.m_pBottomCards->size()), CVisualId::BOTTOM_CARDS);
 			for(int Index = 0; Index < Count; Index++)
 			{
 				if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
@@ -986,13 +1081,51 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 				Tee.m_Seat = LandlordSeat;
 				Tee.m_RelativeSeat = RelativeLandlord;
 				Tee.m_CardIndex = Index;
-				Tee.m_X = StartX + (LandlordX - StartX) * Progress;
-				Tee.m_Y = StartY + (LandlordY - StartY) * Progress;
+				Tee.m_X = StartX;
+				Tee.m_Y = StartY;
 				// Public from the moment the landlord exists, and identified by
 				// the skin only, exactly like a played card.
 				FormatSkinName((*Input.m_pBottomCards)[Index], Tee.m_aSkin, sizeof(Tee.m_aSkin));
 				Tee.m_Score = Index + 1;
 				Projection.m_Tees.push_back(Tee);
+			}
+		}
+		else
+		{
+			const int FlyStartTick = Input.m_BottomDeliveredTick >= 0 ? Input.m_BottomDeliveredTick : Input.m_LandlordAssignedTick;
+			if(FlyStartTick >= 0)
+			{
+				const float Elapsed = static_cast<float>(Input.m_SessionTick - FlyStartTick);
+				if(Elapsed >= 0.0f && Elapsed < BOTTOM_CARD_REVEAL_TICKS)
+				{
+					const float Progress = Clamp01(Elapsed / BOTTOM_CARD_REVEAL_TICKS);
+					float LandlordX = 0.0f, LandlordY = 0.0f;
+					BottomCardTarget(RelativeLandlord, ViewerSeat >= 0, &LandlordX, &LandlordY);
+					for(int Index = 0; Index < Count; Index++)
+					{
+						if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+							break;
+						const int Slot = CVisualId::BottomCard(Index);
+						const int Id = Input.m_aVisualId[Slot];
+						if(Id < 0)
+							continue;
+						float StartX = 0.0f, StartY = 0.0f;
+						CLayout::TableCardOffset(Index, CVisualId::BOTTOM_CARDS, &StartX, &StartY);
+
+						CVisualTee Tee;
+						Tee.m_Id = Id;
+						Tee.m_Slot = Slot;
+						Tee.m_Role = EVisualRole::BOTTOM_CARD;
+						Tee.m_Seat = LandlordSeat;
+						Tee.m_RelativeSeat = RelativeLandlord;
+						Tee.m_CardIndex = Index;
+						Tee.m_X = StartX + (LandlordX - StartX) * Progress;
+						Tee.m_Y = StartY + (LandlordY - StartY) * Progress;
+						FormatSkinName((*Input.m_pBottomCards)[Index], Tee.m_aSkin, sizeof(Tee.m_aSkin));
+						Tee.m_Score = Index + 1;
+						Projection.m_Tees.push_back(Tee);
+					}
+				}
 			}
 		}
 	}
@@ -1089,7 +1222,11 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			Tee.m_X = OffsetX;
 			Tee.m_Y = OffsetY;
 			ClearName(Tee);
-			SetSkin(Tee, Input.m_aSeatBotChoices[Seat] ? "ddz1_button_ai" : "ddz1_button_human");
+			{
+				char aSkin[MAX_SKIN_LENGTH];
+				FormatButtonSkinName(Input.m_Language, Input.m_aSeatBotChoices[Seat] ? "ai" : "human", aSkin, sizeof(aSkin));
+				SetSkin(Tee, aSkin);
+			}
 			Tee.m_Score = 0;
 			if(Tee.m_Id >= 0)
 				Projection.m_Tees.push_back(Tee);
@@ -1158,9 +1295,14 @@ void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, in
 		Tee.m_X = OffsetX;
 		Tee.m_Y = OffsetY;
 		// The eyes are rebuilt for this viewer instead of copying the watcher's own
-		// cursor vector: the seat it watches is the same from every client, but the
-		// screen direction to that seat is not.
-		SpectatorLookDirection(Index, Spectator.m_LookSeat, ViewerSeat, SeatCount, &Tee.m_TargetX, &Tee.m_TargetY);
+		// cursor vector: the continuous table point is mapped through the same
+		// triangle affine transform (falling back to the discrete look seat for
+		// legacy callers).
+		if(Spectator.m_HasLookPoint)
+			SpectatorLookPointDirection(Index, Spectator.m_LookX, Spectator.m_LookY, ViewerSeat, SeatCount,
+				&Tee.m_TargetX, &Tee.m_TargetY);
+		else
+			SpectatorLookDirection(Index, Spectator.m_LookSeat, ViewerSeat, SeatCount, &Tee.m_TargetX, &Tee.m_TargetY);
 		Tee.m_Direction = Spectator.m_Direction;
 		Tee.m_Jumped = Spectator.m_Jumped;
 		Tee.m_Weapon = Spectator.m_Weapon;
@@ -1388,7 +1530,11 @@ CProjection BuildLobbyProjection(const CProjectionInput &Input)
 			Tee.m_X = OffsetX;
 			Tee.m_Y = OffsetY;
 			ClearName(Tee);
-			SetSkin(Tee, Input.m_aSeatBotChoices[Seat] ? "ddz1_button_ai" : "ddz1_button_human");
+			{
+				char aSkin[MAX_SKIN_LENGTH];
+				FormatButtonSkinName(Input.m_Language, Input.m_aSeatBotChoices[Seat] ? "ai" : "human", aSkin, sizeof(aSkin));
+				SetSkin(Tee, aSkin);
+			}
 			if(Tee.m_Id >= 0)
 				Projection.m_Tees.push_back(Tee);
 		}
@@ -1657,6 +1803,19 @@ CVisualIdentity ServerDrivenIdentity(int Seat)
 	str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
 	Identity.m_Country = -1;
 	return Identity;
+}
+
+int ProjectedCharacterFlags()
+{
+	// Projected tees are visual UI objects, not physical players. Disabling
+	// collision and weapon/hook hit flags keeps the DDNet client's prediction
+	// from colliding with buttons, resource skins or lobby avatars while the
+	// local tee walks and hooks around the room. CHARACTERFLAG_SOLO and
+	// CHARACTERFLAG_MOVEMENTS_DISABLED stay off because they would render
+	// cards and buttons translucent or frozen.
+	return CHARACTERFLAG_COLLISION_DISABLED | CHARACTERFLAG_HOOK_HIT_DISABLED |
+		CHARACTERFLAG_HAMMER_HIT_DISABLED | CHARACTERFLAG_GRENADE_HIT_DISABLED |
+		CHARACTERFLAG_SHOTGUN_HIT_DISABLED | CHARACTERFLAG_LASER_HIT_DISABLED;
 }
 
 } // namespace doudizhu

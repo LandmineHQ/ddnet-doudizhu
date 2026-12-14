@@ -455,6 +455,15 @@ TEST(DouDizhuVerification, ProjectionCarriesTheCodeTheCandidatesAndOneButton)
 	EXPECT_FLOAT_EQ(ConfirmX, CLayout::VERIFICATION_CONFIRM_X);
 	EXPECT_FLOAT_EQ(ConfirmY, CLayout::VERIFICATION_CONFIRM_Y);
 
+	// The Chinese viewer sees the same CONFIRM button with the Chinese skin.
+	const CProjection Chinese = BuildVerificationProjection(VerificationInput(&Challenge, ELanguage::ZH));
+	const CVisualTee *pChineseConfirm = FindSlot(Chinese, CVisualId::VerificationConfirm());
+	ASSERT_NE(pChineseConfirm, nullptr);
+	EXPECT_STREQ(pChineseConfirm->m_aName, "");
+	EXPECT_STREQ(pChineseConfirm->m_aSkin, "ddz1_button_zh_confirm");
+	EXPECT_FLOAT_EQ(pChineseConfirm->m_X, ConfirmX);
+	EXPECT_FLOAT_EQ(pChineseConfirm->m_Y, ConfirmY);
+
 	// An empty room, or a room that is not visible, projects nothing at all.
 	const CProjection Hidden = BuildVerificationProjection(VerificationInput(nullptr));
 	EXPECT_EQ(static_cast<int>(Hidden.m_Tees.size()), 0);

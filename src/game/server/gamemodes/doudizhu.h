@@ -200,6 +200,8 @@ private:
 	doudizhu::ERegion m_ProjectionRegion = doudizhu::ERegion::LOBBY;
 	// Per seat aim target seat, or -1 when looking at own cards.
 	int m_aLookTargetSeat[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
+	// Per seat continuous aim point in that seat's viewer-relative table frame.
+	doudizhu::CSeatLookTarget m_aLookTarget[doudizhu::MAX_SEATS] = {};
 	// Selected hand cards per seat.
 	bool m_aSelected[doudizhu::MAX_SEATS][doudizhu::MAX_HAND_CARDS] = {};
 	int m_aSelectedCount[doudizhu::MAX_SEATS] = {};
@@ -266,6 +268,9 @@ private:
 	int m_aFreezeEnd[doudizhu::MAX_SEATS] = {};
 	// Client ids whose fire button is currently held.
 	bool m_aFireHeld[MAX_CLIENTS] = {};
+	// Remembers the fire counter seen by the room input path so a UI button
+	// click never turns into a hammer or gun shot on press or release.
+	CRoomFireFilter m_aRoomFireFilter[MAX_CLIENTS];
 	bool m_aDragVisited[MAX_CLIENTS][doudizhu::MAX_HAND_CARDS] = {};
 	bool m_aDragging[MAX_CLIENTS] = {};
 	doudizhu::ESessionState m_LastDragState = doudizhu::ESessionState::LOBBY;
@@ -423,6 +428,7 @@ private:
 	// true when the flow changed, in which case the character was moved too.
 	bool RefreshFlow(int ClientId);
 	void PlaceCharacter(int ClientId);
+	void UpdateCharacterInteraction(CCharacter *pChr, EClientFlow Flow) const;
 	void UpdateSeatIdentities();
 	void RefreshSeatIdentity(int Seat);
 	void ReleaseSeatToLobby(int ClientId, int Seat);

@@ -74,6 +74,19 @@ def load_font(size: int) -> ImageFont.FreeTypeFont:
 	raise SystemExit("no usable bold font found")
 
 
+def load_cjk_font(size: int) -> ImageFont.FreeTypeFont:
+	for candidate in (
+		"C:/Windows/Fonts/msyhbd.ttc",
+		"C:/Windows/Fonts/Dengb.ttf",
+		"C:/Windows/Fonts/simhei.ttf",
+		"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+	):
+		if Path(candidate).exists():
+			return ImageFont.truetype(candidate, size)
+	raise SystemExit("no usable bold CJK font found")
+
+
 def blank_atlas() -> Image.Image:
 	# Fully transparent everywhere: the card only occupies the body rectangle.
 	return Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
@@ -196,13 +209,41 @@ BUTTON_LABELS = (
 	"hint",
 )
 
-# The server's manifest is the source of truth: 54 card faces, the back, the fully
-# transparent label skin, the empty frame, then one labelled button per label
-# above. Kept here so a mismatch fails loudly instead of silently shipping a card
-# the client cannot load.
-RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + len(BUTTON_LABELS)
+# Chinese labels for the same 23 actions, rendered into `ddz1_button_zh_<label>`.
+# The key order matches BUTTON_LABELS exactly.
+BUTTON_LABELS_ZH = {
+	"ready": "准备",
+	"bid1": "1分",
+	"bid2": "2分",
+	"bid3": "3分",
+	"nobid": "不叫",
+	"rob": "抢地主",
+	"norob": "不抢",
+	"show": "明牌",
+	"noshow": "不明牌",
+	"double": "加倍",
+	"play": "出牌",
+	"pass": "不出",
+	"ai": "人机",
+	"human": "真人",
+	"skins": "皮肤",
+	"join": "加入",
+	"exit": "退出",
+	"load": "加载",
+	"spectate": "旁观",
+	"leave": "离开",
+	"verify": "验证",
+	"confirm": "确认",
+	"hint": "提示",
+}
+assert tuple(BUTTON_LABELS_ZH.keys()) == BUTTON_LABELS, "Chinese button labels must match BUTTON_LABELS"
 
-assert RESOURCE_SKIN_COUNT == 80, "resources.h RESOURCE_SKIN_COUNT must match this list"
+# The server's manifest is the source of truth: 54 card faces, the back, the fully
+# transparent label skin, the empty frame, one labelled button per label above in
+# English and one Chinese counterpart per label.
+RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + 2 * len(BUTTON_LABELS)
+
+assert RESOURCE_SKIN_COUNT == 103, "resources.h RESOURCE_SKIN_COUNT must match this list"
 
 
 def draw_button(label: str = "") -> Image.Image:
@@ -217,6 +258,25 @@ def draw_button(label: str = "") -> Image.Image:
 		# the surrounding sprite cells are sampled as the tee body outline.
 		font = load_font(46 if len(label) <= 5 else 38)
 		draw.text((BODY_W // 2, BODY_H // 2), label.upper(), font=font, fill=(246, 214, 96, 255), anchor="mm")
+	return img
+
+
+def draw_button_zh(text: str) -> Image.Image:
+	img = blank_atlas()
+	draw = ImageDraw.Draw(img)
+
+	box = (10, 26, BODY_W - 11, BODY_H - 27)
+	rounded_card(draw, box, (32, 34, 40, 240), (246, 214, 96, 255), width=5, radius=18)
+	if text:
+		size = 58 if len(text) <= 2 else 44
+		max_width = 150
+		while size > 20:
+			font = load_cjk_font(size)
+			left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+			if right - left <= max_width and bottom - top <= 110:
+				break
+			size -= 2
+		draw.text((BODY_W // 2, BODY_H // 2), text, font=font, fill=(246, 214, 96, 255), anchor="mm")
 	return img
 
 
@@ -254,6 +314,8 @@ def main() -> int:
 	written.append(write_skin(target, "ddz1_button", draw_button()))
 	for label in BUTTON_LABELS:
 		written.append(write_skin(target, f"ddz1_button_{label}", draw_button(label)))
+	for label in BUTTON_LABELS:
+		written.append(write_skin(target, f"ddz1_button_zh_{label}", draw_button_zh(BUTTON_LABELS_ZH[label])))
 
 	requested = [part.strip() for part in args.cards.split(",") if part.strip()]
 	if args.all or not requested:

@@ -92,6 +92,13 @@ enum class EBotLevel : uint8_t
 };
 
 const char *BotLevelName(EBotLevel Level);
+// Decides whether an empty seat in LOBBY should be filled by a bot.
+// Choice: 1 = explicitly toggled to AI, 0 = explicitly toggled to human,
+// -1 = unset (follows AutoFillBots / sv_ddz_bots).
+inline bool SeatWantsLobbyBot(int Choice, bool AutoFillBots)
+{
+	return Choice == 1 || (Choice < 0 && AutoFillBots);
+}
 // Returns Default for values outside 0 and 1, so a mistyped config cannot
 // silently select a different level than the operator asked for.
 EBotLevel BotLevelFromInt(int Value, EBotLevel Default = EBotLevel::ADVANCED);

@@ -1,5 +1,6 @@
 #include "test.h"
 
+#include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/session.h>
@@ -25,6 +26,7 @@ CConfig FastConfig()
 	CConfig Config;
 	// Short timers keep the timeout tests fast without changing the rules.
 	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
 	Config.m_BidTicks = 2;
 	Config.m_RobTicks = 2;
 	Config.m_RevealTicks = 2;
@@ -83,9 +85,9 @@ int CountTotalCards(const CTableSession &Session)
 	int Total = 0;
 	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
 		Total += static_cast<int>(Session.Seat(Seat).m_Hand.size());
-	// Once a landlord exists the bottom cards are part of that hand, so counting
-	// them again would inflate the total by three.
-	if(Session.LandlordSeat() < 0)
+	// Once the bottom cards are delivered they are part of the landlord hand,
+	// so counting them again would inflate the total by three.
+	if(!Session.BottomCardsDelivered())
 		Total += static_cast<int>(Session.BottomCards().size());
 	return Total;
 }
@@ -102,9 +104,9 @@ std::set<std::string> HandKeys(const CTableSession &Session)
 			Keys.insert(aBuf);
 		}
 	}
-	// Bottom cards are only separate from the hands before the landlord takes
-	// them; afterwards they would be counted twice.
-	if(Session.LandlordSeat() < 0)
+	// Bottom cards are only separate from the hands before they are delivered;
+	// afterwards they would be counted twice.
+	if(!Session.BottomCardsDelivered())
 	{
 		for(const CCard &Card : Session.BottomCards())
 		{
@@ -141,12 +143,25 @@ void DeclineAllRobs(CTableSession &Session)
 	}
 }
 
+// Advances through the bottom card display window so the session reaches the
+// reveal or play phase after the landlord was assigned.
+void AdvancePastBottomReveal(CTableSession &Session)
+{
+	int Guard = 0;
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+	{
+		ASSERT_LT(++Guard, 200) << "stuck in " << SessionStateName(Session.State());
+		Session.Tick();
+	}
+}
+
 // Bids the maximum so the landlord is determined immediately, then declines the
 // reveal so play starts with the given landlord.
 void BidThreeAndSkipReveal(CTableSession &Session)
 {
 	BidRound(Session, 3);
 	DeclineAllRobs(Session);
+	AdvancePastBottomReveal(Session);
 	if(Session.State() == ESessionState::REVEAL)
 		ASSERT_NE(AdvanceTo(Session, ESessionState::PLAYING), -1) << "state " << SessionStateName(Session.State());
 	ASSERT_EQ(Session.State(), ESessionState::PLAYING) << "state " << SessionStateName(Session.State());
@@ -327,8 +342,20 @@ TEST(DouDizhuSession, BidThreeDeterminesTheLandlord)
 	// The bidding stops at three even though two seats never bid.
 	DeclineAllRobs(Session);
 
+	// The landlord is known immediately, but the bottom cards still sit face up
+	// on the table for the display window before entering the hand.
+	ASSERT_EQ(Session.State(), ESessionState::BOTTOM_REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_EQ(Session.LandlordSeat(), Bidder);
+	EXPECT_TRUE(Session.BottomCardsPublic());
+	EXPECT_FALSE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.Seat(Bidder).m_Hand.size(), (size_t)17);
+	EXPECT_EQ(CountTotalCards(Session), DECK_SIZE);
+
+	AdvancePastBottomReveal(Session);
+
 	ASSERT_EQ(Session.State(), ESessionState::REVEAL) << "state " << SessionStateName(Session.State());
 	EXPECT_EQ(Session.LandlordSeat(), Bidder);
+	EXPECT_TRUE(Session.BottomCardsDelivered());
 	// The landlord holds the 17 dealt cards plus the three bottom cards.
 	EXPECT_EQ(Session.Seat(Bidder).m_Hand.size(), (size_t)20);
 	EXPECT_EQ(CountTotalCards(Session), DECK_SIZE);
@@ -361,6 +388,10 @@ TEST(DouDizhuSession, RobbingTransfersTheLandlordAndDoubles)
 	ASSERT_NE(SecondRobber, FirstRobber);
 	EXPECT_FALSE(Session.Rob(FirstRobber)) << "each seat robs at most once";
 	ASSERT_TRUE(Session.DeclineRob(SecondRobber));
+	ASSERT_EQ(Session.State(), ESessionState::BOTTOM_REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_EQ(Session.LandlordSeat(), FirstRobber);
+	EXPECT_FALSE(Session.BottomCardsDelivered());
+	AdvancePastBottomReveal(Session);
 	EXPECT_EQ(Session.State(), ESessionState::REVEAL);
 	EXPECT_EQ(Session.LandlordSeat(), FirstRobber);
 
@@ -380,6 +411,7 @@ TEST(DouDizhuSession, RevealDoublesAndSurvivesIntoPlay)
 	StartBidding(Session);
 	BidRound(Session, 2);
 	DeclineAllRobs(Session);
+	AdvancePastBottomReveal(Session);
 
 	ASSERT_EQ(Session.State(), ESessionState::REVEAL) << "state " << SessionStateName(Session.State());
 	const int Landlord = Session.LandlordSeat();
@@ -402,12 +434,96 @@ TEST(DouDizhuSession, RevealTimeoutDoesNotReveal)
 	StartBidding(Session);
 	BidRound(Session, 1);
 	DeclineAllRobs(Session);
+	AdvancePastBottomReveal(Session);
 	ASSERT_EQ(Session.State(), ESessionState::REVEAL) << "state " << SessionStateName(Session.State());
 
 	const int MultiplierBefore = Session.CurrentMultiplier();
 	ASSERT_NE(AdvanceTo(Session, ESessionState::PLAYING), -1);
 	EXPECT_EQ(Session.CurrentMultiplier(), MultiplierBefore) << "a timeout must not double the stake";
 	EXPECT_FALSE(Session.Seat(Session.LandlordSeat()).m_Revealed);
+}
+
+TEST(DouDizhuSession, BottomCardsDisplayBeforeEnteringLandlordHand)
+{
+	EXPECT_EQ(CConfig().m_BottomRevealTicks, 150);
+
+	CConfig Invalid = FastConfig();
+	Invalid.m_BottomRevealTicks = -1;
+	CTableSession Rejected;
+	EXPECT_FALSE(Rejected.Init(Invalid, s_aSeed));
+
+	// A zero display window keeps the old immediate delivery path.
+	CConfig Immediate = FastConfig();
+	Immediate.m_BottomRevealTicks = 0;
+	CTableSession Direct;
+	ASSERT_TRUE(Direct.Init(Immediate, s_aSeed));
+	StartBidding(Direct);
+	BidRound(Direct, 3);
+	DeclineAllRobs(Direct);
+	ASSERT_EQ(Direct.State(), ESessionState::REVEAL) << "state " << SessionStateName(Direct.State());
+	EXPECT_TRUE(Direct.BottomCardsDelivered());
+	EXPECT_GE(Direct.BottomDeliveredTick(), 0);
+	EXPECT_EQ(Direct.Seat(Direct.LandlordSeat()).m_Hand.size(), (size_t)20);
+
+	CConfig Config = FastConfig();
+	Config.m_BottomRevealTicks = 5;
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(Config, s_aSeed));
+	StartBidding(Session);
+	BidRound(Session, 3);
+	DeclineAllRobs(Session);
+
+	ASSERT_EQ(Session.State(), ESessionState::BOTTOM_REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_STREQ(SessionStateName(Session.State()), "bottom-reveal");
+	const int Landlord = Session.LandlordSeat();
+	ASSERT_GE(Landlord, 0);
+	EXPECT_TRUE(Session.BottomCardsPublic());
+	EXPECT_FALSE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.BottomDeliveredTick(), -1);
+	EXPECT_EQ(Session.ActingSeat(), -1);
+	EXPECT_EQ(Session.Seat(Landlord).m_Hand.size(), (size_t)17);
+	EXPECT_EQ(CountTotalCards(Session), DECK_SIZE);
+	EXPECT_EQ(HandKeys(Session).size(), (size_t)DECK_SIZE);
+
+	// Nobody may reveal or play while the bottom cards are still on display.
+	EXPECT_FALSE(Session.Reveal(Landlord));
+	const CCardList FirstCard{Session.Seat(Landlord).m_Hand.front()};
+	EXPECT_FALSE(Session.Play(Landlord, FirstCard));
+
+	// Four of the five ticks still keep the cards on the table.
+	TickFor(Session, Config.m_BottomRevealTicks - 1);
+	EXPECT_EQ(Session.State(), ESessionState::BOTTOM_REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_FALSE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.Seat(Landlord).m_Hand.size(), (size_t)17);
+
+	const int DeliveredAtTick = Session.TickCount() + 1;
+	Session.Tick();
+	ASSERT_EQ(Session.State(), ESessionState::REVEAL) << "state " << SessionStateName(Session.State());
+	EXPECT_TRUE(Session.BottomCardsDelivered());
+	EXPECT_EQ(Session.BottomDeliveredTick(), DeliveredAtTick);
+	EXPECT_EQ(Session.BottomDeliveredTick(), Session.LandlordAssignedTick() + Config.m_BottomRevealTicks);
+	EXPECT_EQ(Session.ActingSeat(), Landlord);
+	EXPECT_EQ(Session.Seat(Landlord).m_Hand.size(), (size_t)20);
+	EXPECT_EQ(CountTotalCards(Session), DECK_SIZE);
+	EXPECT_EQ(HandKeys(Session).size(), (size_t)DECK_SIZE);
+	for(const CCard &Card : Session.BottomCards())
+	{
+		EXPECT_TRUE(std::find(Session.Seat(Landlord).m_Hand.begin(), Session.Seat(Landlord).m_Hand.end(), Card) !=
+			Session.Seat(Landlord).m_Hand.end());
+	}
+}
+
+// The lobby AI/human switch is persistent across hands: a seat toggled human
+// stays human, a seat toggled AI stays AI even if sv_ddz_bots is off, and only
+// an unset choice follows the config.
+TEST(DouDizhuSession, LobbyBotChoicePersistsAcrossHands)
+{
+	EXPECT_FALSE(SeatWantsLobbyBot(-1, false));
+	EXPECT_TRUE(SeatWantsLobbyBot(-1, true));
+	EXPECT_FALSE(SeatWantsLobbyBot(0, false));
+	EXPECT_FALSE(SeatWantsLobbyBot(0, true));
+	EXPECT_TRUE(SeatWantsLobbyBot(1, false));
+	EXPECT_TRUE(SeatWantsLobbyBot(1, true));
 }
 
 TEST(DouDizhuSession, PlayRejectsInvalidCardsWithoutChangingState)
@@ -557,6 +673,7 @@ TEST(DouDizhuSession, FullHandSettlesOnceAndIsSpringWhenFarmersNeverPlay)
 	ASSERT_TRUE(Session.Init(Config, s_aSeed));
 	StartBidding(Session);
 	BidRound(Session, 3);
+	AdvancePastBottomReveal(Session);
 	ASSERT_EQ(Session.State(), ESessionState::PLAYING) << "state " << SessionStateName(Session.State());
 
 	const int Landlord = Session.LandlordSeat();

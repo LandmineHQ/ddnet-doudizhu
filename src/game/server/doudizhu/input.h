@@ -94,23 +94,20 @@ public:
 	}
 };
 
-// Input of the two walkable rooms: the resource room and the lobby. Movement
-// and jump stay in the packet, because DDNet's own physics is what makes the
-// rooms behave like a place a player stands in. Everything that would act on
-// the table or on the interface is removed instead: a click is a cursor action
-// there, and a hook or a weapon switch would either fight the fixed table view
-// or pull the player out of the room.
+// Input of the two walkable rooms: the resource room and the lobby. Movement,
+// jump, colliding, hook, hammer and gun stay in the packet, because the rooms
+// are places a player walks and plays in. The projected tees carry
+// CHARACTERFLAG_COLLISION_DISABLED and the hit-disabled flags, so the local tee
+// can walk, jump and hook around them without colliding with UI objects.
 //
-// The cursor (m_TargetX, m_TargetY) and the player flags are kept: the buttons
-// are hit tested in viewer relative space, and the flags still carry chat, menu
-// and scoreboard focus.
+// The cursor (m_TargetX, m_TargetY), the player flags and the fire/weapon fields
+// are kept: the buttons are hit tested in viewer relative space, the flags still
+// carry chat, menu and scoreboard focus, and the character fires its weapon.
+// CRoomFireFilter is what keeps a UI button click from also swinging the hammer
+// or firing the gun.
 inline void NeutralizeRoomInput(CNetObj_PlayerInput *pInput)
 {
-	pInput->m_Fire = 0;
-	pInput->m_Hook = 0;
-	pInput->m_WantedWeapon = 0;
-	pInput->m_NextWeapon = 0;
-	pInput->m_PrevWeapon = 0;
+	(void)pInput;
 }
 
 // Input of the table and of the spectator view. Both are fixed compositions:
@@ -122,7 +119,50 @@ inline void NeutralizeFixedViewInput(CNetObj_PlayerInput *pInput)
 {
 	pInput->m_Direction = 0;
 	pInput->m_Jump = 0;
-	NeutralizeRoomInput(pInput);
+	pInput->m_Fire = 0;
+	pInput->m_Hook = 0;
+	pInput->m_WantedWeapon = 0;
+	pInput->m_NextWeapon = 0;
+	pInput->m_PrevWeapon = 0;
 }
+
+// Remembers the fire counter seen by the room input path so a UI button click
+// never turns into a hammer or gun shot on press or release.
+//
+// The stock character only fires on a rising press edge (CountInput on m_Fire),
+// so dropping a click by zeroing m_Fire for one frame would make the releasing
+// packet look like a fresh press edge. This filter builds an independent counter
+// that only advances on real world clicks and closes any held odd state when a
+// click was consumed by the UI.
+class CRoomFireFilter
+{
+	int m_OutFire = 0;
+
+public:
+	void Reset() { m_OutFire = 0; }
+	int Value() const { return m_OutFire; }
+
+	void Update(const CNetObj_PlayerInput &Previous, const CNetObj_PlayerInput &Current, bool ConsumedByUi)
+	{
+		const int Presses = CountInput(Previous.m_Fire, Current.m_Fire).m_Presses;
+		if(ConsumedByUi)
+		{
+			// The click belonged to a UI button: never fire and never leave an odd
+			// held state that the release packet could turn into an edge.
+			if((m_OutFire & 1) != 0)
+				m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+			return;
+		}
+		if(Presses > 0)
+		{
+			if((m_OutFire & 1) != 0)
+				m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+			m_OutFire = (m_OutFire + ((Current.m_Fire & 1) != 0 ? 1 : 2)) & INPUT_STATE_MASK;
+			return;
+		}
+		if((Current.m_Fire & 1) == 0 && (m_OutFire & 1) != 0)
+			m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+	}
+};
 
 #endif // GAME_SERVER_DOUDIZHU_INPUT_H

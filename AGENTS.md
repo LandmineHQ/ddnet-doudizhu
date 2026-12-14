@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta11`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta12`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -18,7 +18,7 @@ src/game/server/doudizhu/                    模组内部：规则、牌局、�
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
-data/skins/                                  80 张 ddz1_*.png，唯一规范来源
+data/skins/                                  103 张 ddz1_*.png，唯一规范来源
 data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
 data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
@@ -37,7 +37,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 
 - 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
 - `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
-- `doudizhu_assets` 把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
+- `doudizhu_assets` 把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
 - CI 里 `docs` 作业不依赖 `build-windows-x64`/`build-linux-x64`，与它们同时起跑：站点只需仓库里的静态皮肤与 Node，`deploy-pages` 等 `docs` 完成即可部署。`image` 只依赖 `build-linux-x64`，镜像由 Linux 包组装，不等 Windows 构建。两个平台构建是并列作业而非矩阵作业：矩阵作业要等全部变体结束才被视为完成，会让镜像白白等 Windows。
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
@@ -100,7 +100,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 五、资源与皮肤镜像
 
-- `data/skins/` 的 80 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
+- `data/skins/` 的 103 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
 - `data/sounds/doudizhu/` 的 31 个 `.opus` 由 `tools/doudizhu/generate_audio.py` 渲染，是唯一规范来源；声音 id 与名字以 `src/game/server/doudizhu/sound.h` 为准，`make_map.py` 的 `SOUND_MANIFEST` 必须与它逐项一致，`test_audio.py` 会校验顺序、名字、循环标记与地图内嵌结果。渲染需要仓库自带的 `ddnet-libs/opus` Windows DLL，构建与 CI 不需要重新渲染。
 - 背景音乐是地图里的 `LAYERTYPE_SOUNDS` 循环源，由客户端 `snd_ambient_volume` 控制；事件音效走 `Sv_MapSoundGlobal`，由 `sv_ddz_sound` 开关和客户端 `snd_game_volume` 控制。
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。

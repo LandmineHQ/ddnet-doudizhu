@@ -85,6 +85,7 @@ const char *SessionStateName(ESessionState State)
 	case ESessionState::DEALING: return "dealing";
 	case ESessionState::BIDDING: return "bidding";
 	case ESessionState::ROBBING: return "robbing";
+	case ESessionState::BOTTOM_REVEAL: return "bottom-reveal";
 	case ESessionState::REVEAL: return "reveal";
 	case ESessionState::PLAYING: return "playing";
 	case ESessionState::SETTLING: return "settling";
@@ -149,6 +150,8 @@ bool CTableSession::Init(const CConfig &Config, const uint64_t aSeed[2])
 		Config.m_RevealTicks <= 0 || Config.m_SettleTicks <= 0 || Config.m_DealTicks <= 0)
 		return false;
 	if(Config.m_RobMax < 0 || Config.m_RobMax > MAX_SEATS)
+		return false;
+	if(Config.m_BottomRevealTicks < 0)
 		return false;
 	if(Config.m_RevealMultiplier < 1 || Config.m_MaxMultiplier < 1)
 		return false;
@@ -391,6 +394,8 @@ void CTableSession::ResetHandState()
 	m_RobTurns = 0;
 	m_LandlordSeat = -1;
 	m_LandlordAssignedTick = -1;
+	m_BottomCardsDelivered = false;
+	m_BottomDeliveredTick = -1;
 	m_Revealed = false;
 	m_LastPlay = CPlay();
 	m_LastPlaySeat = -1;
@@ -605,10 +610,30 @@ void CTableSession::BeginLandlordReveal()
 	// The tick is what the projection times its reveal animation against.
 	m_LandlordAssignedTick = m_Tick;
 
+	// Show the three bottom cards face up for a fixed hold before handing them
+	// to the landlord. During the hold the landlord still has 17 cards and no
+	// seat acts, so the viewer has the whole window to read them.
+	if(m_Config.m_BottomRevealTicks > 0)
+	{
+		m_CurrentSeat = -1;
+		EnterState(ESessionState::BOTTOM_REVEAL, m_Config.m_BottomRevealTicks);
+		return;
+	}
+
+	DeliverBottomCards();
+}
+
+void CTableSession::DeliverBottomCards()
+{
+	if(m_LandlordSeat < 0 || m_LandlordSeat >= m_Config.m_SeatCount)
+		return;
+
 	CCardList &Hand = m_aSeats[m_LandlordSeat].m_Hand;
 	Hand.insert(Hand.end(), m_BottomCards.begin(), m_BottomCards.end());
 	SortCards(Hand);
 
+	m_BottomCardsDelivered = true;
+	m_BottomDeliveredTick = m_Tick;
 	m_CurrentSeat = m_LandlordSeat;
 	if(m_Config.m_RevealEnabled)
 		EnterState(ESessionState::REVEAL, m_Config.m_RevealTicks);
@@ -1083,6 +1108,9 @@ void CTableSession::Tick()
 	{
 	case ESessionState::DEALING:
 		BeginBidding(nullptr, 0);
+		break;
+	case ESessionState::BOTTOM_REVEAL:
+		DeliverBottomCards();
 		break;
 	case ESessionState::BIDDING:
 	case ESessionState::ROBBING:

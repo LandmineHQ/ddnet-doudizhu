@@ -75,13 +75,6 @@ void ClearMovementInput(CNetObj_PlayerInput *pInput)
 	NeutralizeFixedViewInput(pInput);
 }
 
-// Drops the action fields of a room packet and keeps movement, jump, cursor and
-// player flags. The room views are the only ones allowed to walk.
-void ClearRoomMovementInput(CNetObj_PlayerInput *pInput)
-{
-	NeutralizeRoomInput(pInput);
-}
-
 // True for the two flows whose character is a real, walking tee. Both rooms have
 // a floor in the map and a projection anchored to the region rather than to the
 // tee, so the tee can move without moving the room.
@@ -120,6 +113,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 	case doudizhu::ESessionState::DEALING: return "发牌";
 	case doudizhu::ESessionState::BIDDING: return "叫分";
 	case doudizhu::ESessionState::ROBBING: return "抢地主";
+	case doudizhu::ESessionState::BOTTOM_REVEAL: return "亮底牌";
 	case doudizhu::ESessionState::REVEAL: return "明牌";
 	case doudizhu::ESessionState::PLAYING: return "出牌";
 	case doudizhu::ESessionState::SETTLING: return "结算";
@@ -133,7 +127,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta11 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta12 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -145,7 +139,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta11 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta12 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -231,6 +225,7 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_aLookTargetSeat[Seat] = -1;
+		m_aLookTarget[Seat] = {};
 		m_aSeatIsBot[Seat] = false;
 		m_aSeatOwnerClient[Seat] = -1;
 		m_aSeatPoints[Seat] = 0;
@@ -280,6 +275,7 @@ void CGameControllerDouDizhu::OnReset()
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_aLookTargetSeat[Seat] = -1;
+		m_aLookTarget[Seat] = {};
 		// ResetToLobby keeps bot seats ready, because a bot has nobody to press
 		// Ready for it. Hand the seat back to the session as a human seat here,
 		// so a stale bot does not stay seated and ready across a map reload;
@@ -340,6 +336,7 @@ void CGameControllerDouDizhu::OnReset()
 	{
 		m_aLastInput[Client] = {};
 		m_aFireHeld[Client] = false;
+		m_aRoomFireFilter[Client].Reset();
 		m_aInputClickGate[Client].Reset();
 		m_aInputHoldGate[Client].Reset();
 		EndDrag(Client);
@@ -696,8 +693,6 @@ doudizhu::CBotObservation CGameControllerDouDizhu::BuildBotObservation(int Seat)
 // driver wins over bots so both mechanisms never drive the same seat.
 void CGameControllerDouDizhu::FillBots()
 {
-	if(!Config()->m_SvDdzBots)
-		return;
 	if(Config()->m_SvDdzTestAuto)
 		return;
 	if(m_Session.State() != ESessionState::LOBBY)
@@ -709,15 +704,17 @@ void CGameControllerDouDizhu::FillBots()
 		m_aSeatIsBot[Seat] = IsBot;
 		if(m_Session.Seat(Seat).m_ClientId >= 0 || IsBot)
 			continue;
-		// A seat the player explicitly turned human in this lobby stays empty, so
-		// the switch above it has a visible effect instead of being undone by the
-		// very next fill.
-		if(m_aBotChoice[Seat] == 0)
+		// A seat the player explicitly toggled to human stays empty, while one
+		// toggled to AI stays AI even if sv_ddz_bots is off. Only an unset choice
+		// follows sv_ddz_bots. The choice persists across hands until toggled
+		// again or the map resets.
+		if(!doudizhu::SeatWantsLobbyBot(m_aBotChoice[Seat], Config()->m_SvDdzBots != 0))
 			continue;
 		m_Session.SetBot(Seat, true);
 		m_aSeatIsBot[Seat] = true;
 		m_aBotLevel[Seat] = ResolveBotLevel(Seat);
 		m_aLookTargetSeat[Seat] = -1;
+		m_aLookTarget[Seat] = {};
 		ClearSelection(Seat);
 		RefreshSeatIdentity(Seat);
 		log_info("doudizhu", "bot seated; seat=%d level=%s", Seat, doudizhu::BotLevelName(m_aBotLevel[Seat]));
@@ -869,6 +866,7 @@ void CGameControllerDouDizhu::SweepLookTargetForTest()
 		return;
 	m_TestLookPhase = (m_TestLookPhase + 1) % Steps;
 	m_aLookTargetSeat[1] = s_aPattern[m_TestLookPhase];
+	m_aLookTarget[1] = {};
 	log_info("doudizhu-test", "look target of seat 1 -> %d tick=%d", m_aLookTargetSeat[1], Server()->Tick());
 }
 
@@ -1001,8 +999,8 @@ void CGameControllerDouDizhu::DriveSpectatorActionForTest(int ClientId)
 
 	const int Step = m_aTestSpectatorActionStep[ClientId];
 	CNetObj_PlayerInput Input = {};
-	Input.m_TargetX = 80;
-	Input.m_TargetY = -60;
+	Input.m_TargetX = static_cast<int>(CLayout::OTHER_RIGHT_X);
+	Input.m_TargetY = static_cast<int>(CLayout::OTHER_Y);
 	// The direction alternates so the projected tee faces left and right in the
 	// captured frames. It is a level, not an edge: the projection copies it.
 	Input.m_Direction = (Step % 2 == 0) ? 1 : -1;
@@ -1492,7 +1490,7 @@ void CGameControllerDouDizhu::Tick()
 			if(m_ResourceRoom.Tick(Client, Server()->Tick()))
 			{
 			SayLang(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.",
-				"斗地主：资源已就绪，点 VERIFY 回答验证码。");
+				"斗地主：资源已就绪，点「验证」回答验证码。");
 			PlayMapSound(Client, doudizhu::ESound::ROOM_READY);
 				log_info("doudizhu", "resource load done; client_id=%d", Client);
 				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
@@ -1531,7 +1529,7 @@ void CGameControllerDouDizhu::Tick()
 			ReleaseSeatToLobby(ClientId, Seat);
 			MoveClientToLobby(ClientId);
 			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
-				"斗地主：本局结束。点 JOIN 开始下一局，或点 SPECTATE 旁观。");
+				"斗地主：本局结束。点「加入」开始下一局，或点「旁观」观看。");
 		}
 		// A watcher holds no seat, so the loop above never sees it. Leaving the
 		// settlement ends the hand for the whole table, so a watcher goes to the
@@ -1547,7 +1545,7 @@ void CGameControllerDouDizhu::Tick()
 				continue;
 			MoveClientToLobby(ClientId);
 			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
-				"斗地主：本局结束。点 JOIN 开始下一局，或点 SPECTATE 旁观。");
+				"斗地主：本局结束。点「加入」开始下一局，或点「旁观」观看。");
 			log_info("doudizhu", "spectator returned; client_id=%d tick=%d", ClientId, Server()->Tick());
 		}
 		m_BotThink.Reset();
@@ -1623,6 +1621,8 @@ void CGameControllerDouDizhu::Tick()
 		if(GameServer()->m_apPlayers[Client] == nullptr)
 			continue;
 		RefreshFlow(Client);
+		if(CCharacter *pChr = GameServer()->m_apPlayers[Client]->GetCharacter())
+			UpdateCharacterInteraction(pChr, m_aFlow[Client]);
 	}
 	UpdateSeatIdentities();
 	// A hand that settled in this tick is queued before the flows are reconciled:
@@ -1790,7 +1790,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	if(Config()->m_SvDdzResourceRoom && !m_ResourceRoom.IsReady(ClientId))
 	{
 		SayLang(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.",
-			"斗地主：请先点 LOAD，等资源列表加载完成再入座。");
+			"斗地主：请先点「加载」，等资源列表加载完成再入座。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, resources not ready; client_id=%d", ClientId);
 		return false;
@@ -1806,7 +1806,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	if(m_Session.State() != ESessionState::LOBBY)
 	{
 		SayLang(ClientId, "doudizhu: a hand is in progress. Click SPECTATE to watch, or wait for the next lobby.",
-			"斗地主：本局正在进行。点 SPECTATE 旁观，或等待下一局。");
+			"斗地主：本局正在进行。点「旁观」观看，或等待下一局。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, hand running; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
@@ -1817,7 +1817,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	if(Seat < 0)
 	{
 		SayLang(ClientId, "doudizhu: no free seat. Click SPECTATE to watch.",
-			"斗地主：没有空座位。点 SPECTATE 旁观。");
+			"斗地主：没有空座位。点「旁观」观看。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join failed, no free seat; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
@@ -1829,9 +1829,9 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 		log_info("doudizhu", "bot retired; seat=%d client_id=%d", Seat, ClientId);
 	}
 	m_aSeatIsBot[Seat] = false;
-	// A client now owns the seat, so a stale "keep this seat empty" choice of the
-	// previous lobby must not apply to it.
-	m_aBotChoice[Seat] = -1;
+	// Keep m_aBotChoice[Seat]: a human joining this seat must not erase the
+	// lobby AI/human toggle, which persists across hands until toggled again or
+	// the map resets.
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
 
@@ -1846,6 +1846,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	Teams().SetForceCharacterTeam(ClientId, TEAM_SUPER);
 
 	m_aLookTargetSeat[Seat] = -1;
+	m_aLookTarget[Seat] = {};
 	ClearSelection(Seat);
 	RefreshSeatIdentity(Seat);
 	EndDrag(ClientId);
@@ -1878,6 +1879,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
+	m_aRoomFireFilter[ClientId].Reset();
 	// Nothing was reported for this connection yet, so its first state is logged.
 	m_aLastLoggedAfk[ClientId] = -1;
 	m_aLastCardSelectSoundTick[ClientId] = 0;
@@ -1990,7 +1992,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	SetFlow(ClientId, EClientFlow::RESOURCE);
 	PlaceCharacter(ClientId);
 	SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
-		"斗地主：点 LOAD 加载全部桌面资源，再点 VERIFY 回答验证码。");
+		"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
 	SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
 		"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
 	SayBeansIntro(ClientId);
@@ -2071,6 +2073,7 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
+	m_aRoomFireFilter[ClientId].Reset();
 	// Nothing was reported for this connection yet, so its first state is logged.
 	m_aLastLoggedAfk[ClientId] = -1;
 	m_aInputClickGate[ClientId].Reset();
@@ -2089,14 +2092,27 @@ void CGameControllerDouDizhu::OnCharacterSpawn(CCharacter *pChr)
 	const int ClientId = pPlayer != nullptr ? pPlayer->GetCid() : -1;
 	pChr->SetPosition(ClientOrigin(ClientId));
 	pChr->SetVelocity(vec2(0.0f, 0.0f));
-	pChr->SetCollisionDisabled(true);
-	pChr->SetHookHitDisabled(true);
-	pChr->SetHammerHitDisabled(true);
+	UpdateCharacterInteraction(pChr, ClientId >= 0 && ClientId < MAX_CLIENTS ? m_aFlow[ClientId] : EClientFlow::LOBBY);
+	pChr->SetWeapon(WEAPON_HAMMER);
+}
+
+void CGameControllerDouDizhu::UpdateCharacterInteraction(CCharacter *pChr, EClientFlow Flow) const
+{
+	if(pChr == nullptr)
+		return;
+	const bool Walkable = FlowAllowsMovement(Flow);
+	// The two walkable rooms let players collide and use hook, hammer and gun; the
+	// table, spectator and verification views stay fixed and harmless.
+	pChr->SetCollisionDisabled(!Walkable);
+	pChr->SetHammerHitDisabled(!Walkable);
+	// CProjectile::Tick gates WEAPON_GUN character hits on GrenadeHitDisabled().
+	pChr->SetGrenadeHitDisabled(!Walkable);
+	pChr->SetHookHitDisabled(!Walkable);
 	pChr->SetShotgunHitDisabled(true);
-	pChr->SetGrenadeHitDisabled(true);
 	pChr->SetLaserHitDisabled(true);
 	pChr->SetInvincible(true);
-	pChr->SetWeapon(WEAPON_HAMMER);
+	pChr->GiveWeapon(WEAPON_HAMMER, false);
+	pChr->GiveWeapon(WEAPON_GUN, false);
 }
 
 bool CGameControllerDouDizhu::CanSpawn(int Team, vec2 *pOutPos, int ClientId)
@@ -2276,9 +2292,13 @@ void CGameControllerDouDizhu::ModifyCharacterSnapshot(int SnappingClient, CChara
 {
 	(void)SnappingClient;
 	// The hammer is the only visible weapon the client draws, and it covers the
-	// card face the tee is standing on. Hiding it in the snapshot leaves the
-	// simulation state untouched.
-	if(pStock != nullptr)
+	// card face the tee is standing on. Hide it in the fixed views; the two
+	// walkable rooms keep the visible weapon of the local tee and its peers.
+	int CharClientId = -1;
+	if(pCharacter != nullptr && pCharacter->GetPlayer() != nullptr)
+		CharClientId = pCharacter->GetPlayer()->GetCid();
+	const bool WalkableRoom = CharClientId >= 0 && CharClientId < MAX_CLIENTS && FlowAllowsMovement(m_aFlow[CharClientId]);
+	if(pStock != nullptr && !WalkableRoom)
 		pStock->m_Weapon = -1;
 
 	if(pDDNet == nullptr)
@@ -2624,10 +2644,12 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 	// never reach a snapshot. The assigned tick times the reveal flight.
 	m_ProjectionInput.m_pBottomCards = &m_Session.BottomCards();
 	m_ProjectionInput.m_LandlordAssignedTick = m_Session.LandlordAssignedTick();
+	m_ProjectionInput.m_BottomDeliveredTick = m_Session.BottomDeliveredTick();
 	// Only a seat can leave the table it sits at; a spectator's LEAVE belongs to
 	// the spectator view and is filled by UpdateSpectatorProjectionInput.
 	m_ProjectionInput.m_TableLeaveEnabled = ViewerSeat >= 0;
 	m_ProjectionInput.m_pLookTargetSeat = m_aLookTargetSeat;
+	m_ProjectionInput.m_pLookTarget = m_aLookTarget;
 	m_ProjectionInput.m_pSelected = ViewerSeat >= 0 && ViewerSeat < MAX_SEATS ? m_aSelected[ViewerSeat] : nullptr;
 	m_ProjectionInput.m_SelectedCount = ViewerSeat >= 0 && ViewerSeat < MAX_SEATS ? m_aSelectedCount[ViewerSeat] : 0;
 	m_ProjectionInput.m_VisibleHandCards = VISIBLE_HAND_CARDS;
@@ -2830,8 +2852,10 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	m_ProjectionInput.m_SelectedCount = 0;
 	m_ProjectionInput.m_ViewerActs = false;
 	m_ProjectionInput.m_SeatTogglesEnabled = false;
+	m_ProjectionInput.m_pLookTarget = nullptr;
 	m_ProjectionInput.m_pBottomCards = nullptr;
 	m_ProjectionInput.m_LandlordAssignedTick = -1;
+	m_ProjectionInput.m_BottomDeliveredTick = -1;
 	m_ProjectionInput.m_TableLeaveEnabled = false;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
@@ -2991,6 +3015,15 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals(int ViewerClientId)
 		{
 			Visual.m_TargetX = Target.x / TargetLength;
 			Visual.m_TargetY = Target.y / TargetLength;
+			// Continuous table-relative aim point (camera transform, can sit
+			// between seats or outside the table) used for triangle interpolation.
+			vec2 LookPoint = pPlayer->m_CameraInfo.ConvertTargetToWorld(vec2(0.0f, 0.0f), Target);
+			const float LookLength = length(LookPoint);
+			if(LookLength > 4096.0f)
+				LookPoint = LookPoint * (4096.0f / LookLength);
+			Visual.m_HasLookPoint = true;
+			Visual.m_LookX = LookPoint.x;
+			Visual.m_LookY = LookPoint.y;
 		}
 		// Which seat the watcher is watching is decided once, from its own cursor.
 		// Every viewer then rebuilds the direction from its own geometry, so the
@@ -3061,6 +3094,7 @@ void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 	// viewer. The projection is what refuses to read them earlier.
 	m_ProjectionInput.m_pBottomCards = &m_Session.BottomCards();
 	m_ProjectionInput.m_LandlordAssignedTick = m_Session.LandlordAssignedTick();
+	m_ProjectionInput.m_BottomDeliveredTick = m_Session.BottomDeliveredTick();
 	m_ProjectionInput.m_TableLeaveEnabled = false;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
@@ -3069,6 +3103,10 @@ void CGameControllerDouDizhu::UpdateSpectatorProjectionInput(int ClientId)
 	}
 	for(int Seat = 0; Seat < SeatCount; Seat++)
 		m_ProjectionInput.m_aAvatarId[Seat] = m_aVisualId[CVisualId::Avatar(Seat)];
+	// A spectator also projects the seated players at the table, so it reads
+	// their continuous aim points and seats the same way a seated viewer does.
+	m_ProjectionInput.m_pLookTarget = m_aLookTarget;
+	m_ProjectionInput.m_pLookTargetSeat = m_aLookTargetSeat;
 
 	for(int Button = 0; Button < NUM_BUTTON_SLOTS; Button++)
 	{
@@ -3586,6 +3624,7 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 		m_aFireHeld[ClientId] = false;
 		m_aInputClickGate[ClientId].Observe(*pInput);
 		m_aInputHoldGate[ClientId].Observe(*pInput);
+		m_aRoomFireFilter[ClientId].Reset();
 		// A jump that starts while the interface has focus is not a table action,
 		// but it is still a visible move of the watcher behind the interface.
 		if((m_aLastInput[ClientId].m_Jump & 1) == 0 && (pInput->m_Jump & 1) != 0)
@@ -3629,18 +3668,26 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 	// from here, because the player object does not expose its last raw input.
 	m_aLastInput[ClientId] = *pInput;
 
+	bool ConsumedByUi = false;
 	if(FirePressed)
 	{
 		const vec2 ViewerTarget = ViewerRelativeTarget(ClientId);
-		TryPressRoomButton(ClientId, ViewerTarget);
+		ConsumedByUi = TryPressRoomButton(ClientId, ViewerTarget);
 	}
 
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
-	if(Walking)
-		ClearRoomMovementInput(pInput);
+	if(Walking && FlowAllowsMovement(m_aFlow[ClientId]))
+	{
+		m_aRoomFireFilter[ClientId].Update(Previous, *pInput, ConsumedByUi);
+		NeutralizeRoomInput(pInput);
+		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
+	}
 	else
+	{
+		m_aRoomFireFilter[ClientId].Reset();
 		ClearMovementInput(pInput);
+	}
 	return true;
 }
 
@@ -4498,8 +4545,19 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 	// cursor in the new view.
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
+	m_aRoomFireFilter[ClientId].Reset();
 	m_aInputClickGate[ClientId].RequireRelease();
 	m_aInputHoldGate[ClientId].RequireRelease();
+	if(CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId])
+	{
+		if(CCharacter *pChr = pPlayer->GetCharacter())
+		{
+			UpdateCharacterInteraction(pChr, Flow);
+			pChr->ResetHook();
+			GameServer()->m_World.ReleaseHooked(ClientId);
+			pChr->ResetInput();
+		}
+	}
 	log_info("doudizhu", "flow change; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(Flow),
 		doudizhu::RegionName(m_aRegion[ClientId]));
 }
@@ -4537,7 +4595,11 @@ void CGameControllerDouDizhu::PlaceCharacter(int ClientId)
 	}
 	const vec2 Origin = ClientOrigin(ClientId);
 	if(length(pCharacter->Core()->m_Pos - Origin) > 1.0f)
+	{
+		pCharacter->ResetHook();
+		GameServer()->m_World.ReleaseHooked(ClientId);
 		pCharacter->SetPosition(Origin);
+	}
 	pCharacter->SetVelocity(vec2(0.0f, 0.0f));
 }
 
@@ -4635,8 +4697,10 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 	m_Session.ClearSeat(Seat);
 	m_Session.SetBot(Seat, false);
 	m_aSeatIsBot[Seat] = false;
-	m_aBotChoice[Seat] = -1;
+	// Keep m_aBotChoice[Seat]: hand ends and human departures must not reset the
+	// persistent lobby AI/human toggle back to default.
 	m_aLookTargetSeat[Seat] = -1;
+	m_aLookTarget[Seat] = {};
 	ClearSelection(Seat);
 	RefreshSeatIdentity(Seat);
 	// The countdown belongs to the seat, not to the client that is leaving it.
@@ -4658,8 +4722,8 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 // Completes the controller side release for any seat whose session side handoff
 // ended when the hand returned to LOBBY (after SETTLING or after the redeal cap).
 // EndHandToLobby and ResetToLobby already dropped m_Handoff and the temporary
-// m_Bot flag; running ReleaseSeatToLobby(-1, Seat) syncs m_aSeatIsBot,
-// m_aBotChoice and the display identity before FillBots runs.
+// m_Bot flag; running ReleaseSeatToLobby(-1, Seat) syncs m_aSeatIsBot
+// and the display identity (preserving m_aBotChoice) before FillBots runs.
 void CGameControllerDouDizhu::SyncReleasedHandoffSeats()
 {
 	if(m_Session.State() != ESessionState::LOBBY)
@@ -4695,7 +4759,8 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 	CancelAutoReady(Seat);
 	m_Session.HandOffSeat(Seat);
 	m_aSeatIsBot[Seat] = true;
-	m_aBotChoice[Seat] = -1;
+	// Keep m_aBotChoice[Seat]: the handoff is temporary and must not overwrite
+	// the persistent lobby AI/human toggle.
 	// The seat was played by a human until now, so it never had a level. It gets
 	// one here, from the same config a bot seat would read, and keeps it for the
 	// rest of the hand. Reaching this point means a hand is running, because a
@@ -4710,6 +4775,7 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 		m_aSeatIdentity[Seat].m_aName, m_aSeatIdentity[Seat].m_aSkin);
 	log_info("doudizhu", "bot handoff; seat=%d client_id=%d level=%s", Seat, ClientId, doudizhu::BotLevelName(m_aBotLevel[Seat]));
 	m_aLookTargetSeat[Seat] = -1;
+	m_aLookTarget[Seat] = {};
 	ClearSelection(Seat);
 	// The seat is a new turn owner, so a think window of the previous owner and a
 	// rejected action retry both belong to a seat that no longer exists.
@@ -4768,6 +4834,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
+	m_aRoomFireFilter[ClientId].Reset();
 	m_aLastLoggedAfk[ClientId] = -1;
 	m_aInputClickGate[ClientId].Reset();
 	m_aInputHoldGate[ClientId].Reset();
@@ -4836,7 +4903,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	if(Config()->m_SvDdzResourceRoom)
 	{
 		SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
-			"斗地主：点 LOAD 加载全部桌面资源，再点 VERIFY 回答验证码。");
+			"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
 		SayLang(ClientId, "doudizhu: the language follows your reported country. Type /lang zh or /lang en to switch, /lang auto to follow the country again.",
 			"斗地主：界面语言按你上报的国家/地区自动选择。输入 /lang zh 或 /lang en 可切换，/lang auto 恢复按地区自动选择。");
 	}
@@ -4970,7 +5037,7 @@ void CGameControllerDouDizhu::ConfirmLobbyEntry(int ClientId)
 	m_VerificationRoom.Clear(ClientId);
 	MoveClientToLobby(ClientId);
 	SayLang(ClientId, "doudizhu: lobby entered. Click JOIN for a seat, or SPECTATE to watch.",
-		"斗地主：已进入大厅。点 JOIN 入座，或点 SPECTATE 旁观。");
+		"斗地主：已进入大厅。点「加入」入座，或点「旁观」观看。");
 	log_info("doudizhu", "lobby entry confirmed; client_id=%d", ClientId);
 }
 
@@ -5017,7 +5084,7 @@ void CGameControllerDouDizhu::StartVerification(int ClientId)
 	SetFlow(ClientId, EClientFlow::VERIFICATION);
 	PlaceCharacter(ClientId);
 	SayLang(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.",
-		"斗地主：按顺序点击桌面上方的四张验证码卡牌，再点 CONFIRM。");
+		"斗地主：按顺序点击桌面上方的四张验证码卡牌，再点「确认」。");
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "verification enter; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(m_aFlow[ClientId]),
 		doudizhu::RegionName(m_aRegion[ClientId]));
@@ -5068,7 +5135,7 @@ void CGameControllerDouDizhu::EnterSpectator(int ClientId)
 	SetFlow(ClientId, EClientFlow::SPECTATOR);
 	PlaceCharacter(ClientId);
 	SayLang(ClientId, "doudizhu: spectating. Click LEAVE to return to the lobby.",
-		"斗地主：旁观中。点 LEAVE 返回大厅。");
+		"斗地主：旁观中。点「离开」返回大厅。");
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "spectator enter; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 }
@@ -5201,6 +5268,7 @@ void CGameControllerDouDizhu::ToggleSeatBot(int ViewerSeat, int TargetSeat)
 	if(EnableBot)
 		m_aBotLevel[TargetSeat] = ResolveBotLevel(TargetSeat);
 	m_aLookTargetSeat[TargetSeat] = -1;
+	m_aLookTarget[TargetSeat] = {};
 	ClearSelection(TargetSeat);
 	// The switched seat is a new turn owner, so any pending think window of the
 	// previous owner is void.
@@ -5433,16 +5501,20 @@ void CGameControllerDouDizhu::UpdateLookTarget(int Seat, const vec2 &ViewerRelat
 {
 	if(Seat < 0 || Seat >= MAX_SEATS)
 		return;
-	// Looking down means looking at the own hand, which is the neutral pose.
-	// Horizontal aiming selects the opponent on that side. The choice is made
-	// in viewer relative space, so it is identical on every client.
-	if(std::fabs(ViewerRelativeTarget.x) <= std::fabs(ViewerRelativeTarget.y) * 0.5f)
+	// The aim vector is a continuous point in the viewer-relative table frame.
+	// Mapping it through the seat triangle preserves its interpolation between
+	// seats and allows looking outside the table; the zero vector resets to the
+	// neutral downward pose.
+	if(length(ViewerRelativeTarget) < 0.001f)
 	{
 		m_aLookTargetSeat[Seat] = -1;
+		m_aLookTarget[Seat] = {};
 		return;
 	}
-	const int Offset = ViewerRelativeTarget.x > 0.0f ? 1 : 2;
-	m_aLookTargetSeat[Seat] = (Seat + Offset) % m_Session.SeatCount();
+	m_aLookTargetSeat[Seat] = -1;
+	m_aLookTarget[Seat].m_Valid = true;
+	m_aLookTarget[Seat].m_X = ViewerRelativeTarget.x;
+	m_aLookTarget[Seat].m_Y = ViewerRelativeTarget.y;
 }
 
 bool CGameControllerDouDizhu::FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput)
@@ -5458,10 +5530,16 @@ bool CGameControllerDouDizhu::FilterPlayerInput(int ClientId, CNetObj_PlayerInpu
 	// The two branches differ in movement, jump and the player flags. The cursor
 	// (m_TargetX, m_TargetY) is never touched: it is the pointer of every view,
 	// not an action, and the hit tests read it from the controller's own copy.
-	if(FlowAllowsMovement(m_aFlow[ClientId]))
-		NeutralizeRoomInput(pInput);
-	else
+	if(HasUiFocus(pInput->m_PlayerFlags) || !FlowAllowsMovement(m_aFlow[ClientId]))
+	{
+		m_aRoomFireFilter[ClientId].Reset();
 		NeutralizeFixedViewInput(pInput);
+	}
+	else
+	{
+		NeutralizeRoomInput(pInput);
+		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
+	}
 
 	return mem_comp(&Before, pInput, sizeof(Before)) != 0;
 }
@@ -5759,10 +5837,12 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Server()->SnapNewItem(Tee.m_Id, Character);
 
 		CNetObj_DDNetCharacter DDNetCharacter = {};
-		// All flags stay zero. CHARACTERFLAG_SOLO would render the tee
-		// translucent and CHARACTERFLAG_MOVEMENTS_DISABLED would render it
-		// frozen; either would make the card face unreadable.
-		DDNetCharacter.m_Flags = 0;
+		// Collision and weapon/hook hit flags are disabled so the local tee can
+		// walk, jump and hook around projected UI objects without the client's
+		// prediction colliding with them. CHARACTERFLAG_SOLO and
+		// CHARACTERFLAG_MOVEMENTS_DISABLED stay off because they would render
+		// the cards and buttons translucent or frozen.
+		DDNetCharacter.m_Flags = doudizhu::ProjectedCharacterFlags();
 		// A freeze window is the countdown bar. Zero means no bar, and -1 would
 		// mean deep frozen.
 		DDNetCharacter.m_FreezeEnd = Tee.m_FreezeEnd;
@@ -5911,9 +5991,15 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 		if(Tee.m_Role == EVisualRole::AVATAR && Tee.m_RelativeSeat == 0)
 		{
 			float TargetX = 0.0f, TargetY = 1.0f;
-			const int LookSeat = m_aLookTargetSeat[Tee.m_Seat];
-			if(LookSeat >= 0)
-				LookDirection(0, RelativeSeat(LookSeat, ViewerSeat, m_Session.SeatCount()), &TargetX, &TargetY);
+			if(m_aLookTarget[Tee.m_Seat].m_Valid)
+				SeatLookDirection(Tee.m_Seat, m_aLookTarget[Tee.m_Seat].m_X, m_aLookTarget[Tee.m_Seat].m_Y, ViewerSeat,
+					m_Session.SeatCount(), &TargetX, &TargetY);
+			else
+			{
+				const int LookSeat = m_aLookTargetSeat[Tee.m_Seat];
+				if(LookSeat >= 0)
+					LookDirection(0, RelativeSeat(LookSeat, ViewerSeat, m_Session.SeatCount()), &TargetX, &TargetY);
+			}
 			str_format(aBuffer, sizeof(aBuffer),
 				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 				Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
@@ -5938,7 +6024,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f),
 			RoleShowsName(Tee.m_Role) ? Tee.m_aName : "",
 			Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default",
-			IsSpectatorPerson ? Tee.m_Weapon : -1, 0, Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
+			IsSpectatorPerson ? Tee.m_Weapon : -1, doudizhu::ProjectedCharacterFlags(), Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
 			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, Tee.m_AttackTick, VerificationRound, SelectionCount, SeatRevealed(Tee));
 		io_write(File, aBuffer, str_length(aBuffer));
 	}

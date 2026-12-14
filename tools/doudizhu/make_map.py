@@ -367,9 +367,9 @@ LOBBY_TABLE_Y = -150.0
 LOBBY_TABLE_RX, LOBBY_TABLE_RY = 200.0, 74.0
 LOBBY_SEATS = ((-150.0, -205.0), (150.0, -205.0), (0.0, -250.0))
 
-# Resource room: the grid is 17 columns of RESOURCE_STEP_X = 52 and five rows
-# of RESOURCE_STEP_Y = 42 starting at RESOURCE_FIRST_Y = -320, so it covers
-# x in [-416, 416] and y in [-352, -120] with 64 unit bodies.
+# Resource room: the grid is 18 columns of RESOURCE_STEP_X = 50 and six rows
+# of RESOURCE_STEP_Y = 42 starting at RESOURCE_FIRST_Y = -340, so it covers
+# x in [-425, 425] and y in [-372, -130] with 64 unit bodies.
 RESOURCE_PANEL = (-486.0, -396.0, 486.0, -20.0)
 RESOURCE_FLOOR_TOP = -430.0
 
