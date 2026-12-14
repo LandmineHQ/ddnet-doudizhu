@@ -3,6 +3,7 @@
 
 #include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/cards.h>
+#include <game/server/doudizhu/display.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
@@ -14,10 +15,12 @@
 #include <game/server/gamecontroller.h>
 
 #include <memory>
+#include <vector>
 
 class CGameContext;
 class CPlayer;
 class CCharacter;
+class CReadyHeartEntity;
 
 // What one connected client is looking at. The flow decides the region, the
 // projection and which input path the client gets; the session's seat is a
@@ -119,6 +122,10 @@ public:
 	bool RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId) override;
 	// Snapshot of the session for tests and for the acceptance scaffolding.
 	const doudizhu::CTableSession &Session() const { return m_Session; }
+	// Viewer-relative world position of one seat's ready heart. Returns false
+	// when the table is not in LOBBY, the seat is not ready, or the viewer's
+	// flow does not project ready hearts.
+	bool ReadyHeartPositionForViewer(int ClientId, int Seat, vec2 *pOut) const;
 
 private:
 	doudizhu::CTableSession m_Session;
@@ -544,6 +551,35 @@ private:
 	// Turns the session's own progress into cues: a dealt hand, a crowned
 	// landlord, new actions, whose turn it is and the result of the hand.
 	void UpdateSessionAudio();
+	// Table broadcasts. Event notices are queued so two actions in one tick do
+	// not overwrite each other, and one notice is delivered per tick.
+	void AnnounceReady(int Seat, bool Bot);
+	void QueueReadyNotice(int Seat, bool Bot);
+	void QueueTableNotice(const doudizhu::CActionRecord &Record);
+	void UpdateSessionNotices();
+	void FlushNotices();
+	void UpdateReadyHearts();
+	CReadyHeartEntity *m_apReadyHearts[doudizhu::TABLE_SEATS] = {nullptr, nullptr, nullptr};
+	enum class ENoticeKind : unsigned char
+	{
+		READY = 0,
+		ACTION,
+	};
+	struct CNoticeEvent
+	{
+		ENoticeKind m_Kind = ENoticeKind::READY;
+		int m_Seat = -1;
+		bool m_Bot = false;
+		char m_aName[32] = "";
+		doudizhu::CActionRecord m_Record;
+		int m_Multiplier = 1;
+	};
+	// Ring queue of pending table notices. Sized generously above any burst a
+	// single tick can produce; when full the oldest entry is dropped.
+	static constexpr int MAX_PENDING_NOTICES = 64;
+	std::vector<CNoticeEvent> m_vPendingNotices;
+	int m_NoticeHandIndex = -1;
+	int m_NoticeActionCount = 0;
 	vec2 ViewerRelativeTarget(int ClientId) const;
 	void SendStatus(int ClientId);
 	bool IsSeatedClient(int ClientId) const;

@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta13`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta14`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -124,6 +124,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
 - 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
+- 准备爱心：`LOBBY` 阶段已准备座位旁显示原生 `POWERUP_HEALTH`（`CReadyHeartEntity`，`PICKUPFLAG_NO_PREDICT`，无碰撞、无 tick、不占 `CVisualId`），AI 座位默认已准备直接显示；位置由 `ReadyHeartPositionForViewer` 按 `SnappingClient` 视角旋转（桌面/旁观用 `RelativeSeat`，大厅缩略图用 `LobbySeatOffset`），只在 `LOBBY` 投影，不传其他流程/不支持的客户端。
+- 准备与牌局广播：Ready/AI 准备与牌局动作广播走独立通知游标与每 tick 单条队列（上限 64），按接收者语言 `SendBroadcast` 给 `LOBBY`/`SEATED`/`SPECTATOR` 真实客户端；叫分/抢地主/明牌/加倍/炸弹/火箭附带当前公共倍数，`SessionDisplayMultiplier` 在 `BIDDING` 阶段补入 `HighestBid()`，农民加倍只写本方底注 ×2。`Settle()` 提前递增 `HandIndex` 而 `ActionHistory` 稍后才清空，通知游标需用 `ScanNoticeActions` 避免结算重放与下一手漏播，不要照搬音频游标的 HandIndex 重置逻辑。
 - 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单第 80 项 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。
 
 ## 七、积分

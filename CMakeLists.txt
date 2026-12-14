@@ -3147,6 +3147,8 @@ if(SERVER)
     doudizhu/bot.h
     doudizhu/cards.cpp
     doudizhu/cards.h
+    doudizhu/display.cpp
+    doudizhu/display.h
     doudizhu/input.h
     doudizhu/hint.cpp
     doudizhu/hint.h
@@ -3158,6 +3160,8 @@ if(SERVER)
     doudizhu/points.h
     doudizhu/ready.cpp
     doudizhu/ready.h
+    doudizhu/readyheart_entity.cpp
+    doudizhu/readyheart_entity.h
     doudizhu/regions.h
     doudizhu/resources.cpp
     doudizhu/resources.h
@@ -3534,6 +3538,7 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     datafile_test.cpp
     dbg_test.cpp
     doudizhu_bot_test.cpp
+    doudizhu_display_test.cpp
     doudizhu_hint_test.cpp
     doudizhu_localization_test.cpp
     doudizhu_points_test.cpp

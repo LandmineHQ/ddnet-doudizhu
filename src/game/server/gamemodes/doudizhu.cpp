@@ -4,6 +4,7 @@
 #include <game/server/doudizhu/hint.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/ready.h>
+#include <game/server/doudizhu/readyheart_entity.h>
 #include <game/server/doudizhu/resources.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/version.h>
@@ -127,7 +128,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta13 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta14 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -139,7 +140,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta13 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta14 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -386,6 +387,11 @@ void CGameControllerDouDizhu::OnReset()
 	m_AudioSettleCueSent = false;
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 		m_aLastCardSelectSoundTick[Client] = 0;
+	m_vPendingNotices.clear();
+	m_NoticeHandIndex = -1;
+	m_NoticeActionCount = 0;
+	for(int Seat = 0; Seat < doudizhu::TABLE_SEATS; Seat++)
+		m_apReadyHearts[Seat] = nullptr;
 }
 
 void CGameControllerDouDizhu::ClearSelection(int Seat)
@@ -534,6 +540,7 @@ void CGameControllerDouDizhu::AutoPlayForTest()
 				continue;
 			if(m_Session.Ready(Seat, aError, sizeof(aError)))
 			{
+				AnnounceReady(Seat, false);
 				Applied = true;
 				pAction = "ready";
 			}
@@ -718,6 +725,7 @@ void CGameControllerDouDizhu::FillBots()
 		m_aLookTarget[Seat] = {};
 		ClearSelection(Seat);
 		RefreshSeatIdentity(Seat);
+		AnnounceReady(Seat, true);
 		log_info("doudizhu", "bot seated; seat=%d level=%s", Seat, doudizhu::BotLevelName(m_aBotLevel[Seat]));
 	}
 }
@@ -1635,6 +1643,7 @@ void CGameControllerDouDizhu::Tick()
 			UpdateCharacterInteraction(pChr, m_aFlow[Client]);
 	}
 	UpdateSeatIdentities();
+	UpdateReadyHearts();
 	// A hand that settled in this tick is queued before the flows are reconciled:
 	// the settlement does not depend on a view, and a client that is moved back to
 	// the lobby in this tick must already have its own delta queued.
@@ -1650,6 +1659,8 @@ void CGameControllerDouDizhu::Tick()
 	// session of this one: a hand started by a bot, an action applied by a timeout
 	// and a seat taken by a human all produce the same cues as a click would.
 	UpdateSessionAudio();
+	UpdateSessionNotices();
+	FlushNotices();
 
 	// Chat stand-ins: a line waits until every receiver has had the identity of
 	// its stand-in snapped, which SnapChatHeads records.
@@ -4528,6 +4539,159 @@ void CGameControllerDouDizhu::UpdateSessionAudio()
 	m_AudioActingSeat = ActingSeat;
 }
 
+// Table broadcasts: ready notices and action notices are queued from the same
+// facts the session records, then delivered one notice per tick in each
+// receiver's language. A separate queue keeps a burst of events in one tick
+// from overwriting itself the way a direct SendBroadcast call would.
+void CGameControllerDouDizhu::AnnounceReady(int Seat, bool Bot)
+{
+	if(Seat < 0 || Seat >= m_Session.SeatCount() || Seat >= doudizhu::TABLE_SEATS)
+		return;
+	if(!m_Session.Seat(Seat).m_Ready)
+		return;
+	RefreshSeatIdentity(Seat);
+	QueueReadyNotice(Seat, Bot);
+	log_info("doudizhu", "ready announced; seat=%d name=%s bot=%d", Seat, m_aSeatIdentity[Seat].m_aName, Bot ? 1 : 0);
+}
+
+void CGameControllerDouDizhu::QueueReadyNotice(int Seat, bool Bot)
+{
+	if(Seat < 0 || Seat >= m_Session.SeatCount() || Seat >= doudizhu::TABLE_SEATS)
+		return;
+	CNoticeEvent Event;
+	Event.m_Kind = ENoticeKind::READY;
+	Event.m_Seat = Seat;
+	Event.m_Bot = Bot;
+	if(m_aSeatIdentity[Seat].m_Valid && m_aSeatIdentity[Seat].m_aName[0] != '\0')
+		str_copy(Event.m_aName, m_aSeatIdentity[Seat].m_aName, sizeof(Event.m_aName));
+	else if(m_Session.IsBot(Seat) || m_Session.IsHandoff(Seat))
+		str_copy(Event.m_aName, doudizhu::ServerDrivenIdentity(Seat).m_aName, sizeof(Event.m_aName));
+	else if(m_Session.ClientInSeat(Seat) >= 0)
+		str_copy(Event.m_aName, Server()->ClientName(m_Session.ClientInSeat(Seat)), sizeof(Event.m_aName));
+	else
+		str_copy(Event.m_aName, doudizhu::ServerDrivenIdentity(Seat).m_aName, sizeof(Event.m_aName));
+	Event.m_Multiplier = 1;
+	if(static_cast<int>(m_vPendingNotices.size()) >= MAX_PENDING_NOTICES)
+		m_vPendingNotices.erase(m_vPendingNotices.begin());
+	m_vPendingNotices.push_back(Event);
+}
+
+void CGameControllerDouDizhu::QueueTableNotice(const doudizhu::CActionRecord &Record)
+{
+	if(Record.m_Seat < 0 || Record.m_Seat >= m_Session.SeatCount() || Record.m_Seat >= doudizhu::TABLE_SEATS)
+		return;
+	CNoticeEvent Event;
+	Event.m_Kind = ENoticeKind::ACTION;
+	Event.m_Seat = Record.m_Seat;
+	Event.m_Record = Record;
+	Event.m_Multiplier = doudizhu::SessionDisplayMultiplier(m_Session);
+	if(m_aSeatIdentity[Record.m_Seat].m_Valid && m_aSeatIdentity[Record.m_Seat].m_aName[0] != '\0')
+		str_copy(Event.m_aName, m_aSeatIdentity[Record.m_Seat].m_aName, sizeof(Event.m_aName));
+	else if(m_Session.IsBot(Record.m_Seat) || m_Session.IsHandoff(Record.m_Seat))
+		str_copy(Event.m_aName, doudizhu::ServerDrivenIdentity(Record.m_Seat).m_aName, sizeof(Event.m_aName));
+	else if(m_Session.ClientInSeat(Record.m_Seat) >= 0)
+		str_copy(Event.m_aName, Server()->ClientName(m_Session.ClientInSeat(Record.m_Seat)), sizeof(Event.m_aName));
+	else
+		str_copy(Event.m_aName, doudizhu::ServerDrivenIdentity(Record.m_Seat).m_aName, sizeof(Event.m_aName));
+	if(static_cast<int>(m_vPendingNotices.size()) >= MAX_PENDING_NOTICES)
+		m_vPendingNotices.erase(m_vPendingNotices.begin());
+	m_vPendingNotices.push_back(Event);
+}
+
+void CGameControllerDouDizhu::UpdateSessionNotices()
+{
+	const std::vector<doudizhu::CActionRecord> &History = m_Session.ActionHistory();
+	doudizhu::CNoticeCursor Cursor;
+	Cursor.m_HandIndex = m_NoticeHandIndex;
+	Cursor.m_ActionCount = m_NoticeActionCount;
+	const doudizhu::CNoticeScan Scan = doudizhu::ScanNoticeActions(Cursor, m_Session.HandIndex(), m_Session.State(),
+		static_cast<int>(History.size()));
+	for(int Index = Scan.m_Begin; Index < Scan.m_End && Index < static_cast<int>(History.size()); Index++)
+	{
+		const doudizhu::CActionRecord &Record = History[Index];
+		if(Record.m_Type == doudizhu::EActionType::PASS || Record.m_Type == doudizhu::EActionType::DECLINE_ROB ||
+			Record.m_Type == doudizhu::EActionType::READY)
+			continue;
+		QueueTableNotice(Record);
+	}
+	m_NoticeHandIndex = Scan.m_NextHandIndex;
+	m_NoticeActionCount = Scan.m_NextActionCount;
+}
+
+void CGameControllerDouDizhu::FlushNotices()
+{
+	if(m_vPendingNotices.empty())
+		return;
+	const CNoticeEvent Event = m_vPendingNotices.front();
+	m_vPendingNotices.erase(m_vPendingNotices.begin());
+	char aBuf[256];
+	int Delivered = 0;
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		if(GameServer()->m_apPlayers[Client] == nullptr)
+			continue;
+		if(m_aFlow[Client] != EClientFlow::LOBBY && m_aFlow[Client] != EClientFlow::SEATED &&
+			m_aFlow[Client] != EClientFlow::SPECTATOR)
+			continue;
+		if(!Server()->ClientIngame(Client) || Server()->IsSixup(Client) || !Server()->ClientSupportsServerMaxClients(Client))
+			continue;
+		if(Event.m_Kind == ENoticeKind::READY)
+		{
+			doudizhu::FormatReadyNotice(Event.m_aName, Event.m_Seat, LanguageFor(Client), aBuf, sizeof(aBuf));
+			if(aBuf[0] == '\0')
+				continue;
+			GameServer()->SendBroadcast(aBuf, Client, true);
+		}
+		else
+		{
+			if(!doudizhu::NoticeUsesMultiplier(Event.m_Record) && Event.m_Record.m_Type != doudizhu::EActionType::PLAY)
+				continue;
+			doudizhu::FormatTableEventNotice(Event.m_Record, Event.m_aName, Event.m_Multiplier, LanguageFor(Client), aBuf, sizeof(aBuf));
+			if(aBuf[0] == '\0')
+				continue;
+			GameServer()->SendBroadcast(aBuf, Client, true);
+		}
+		Delivered++;
+	}
+	if(Delivered > 0)
+		log_info("doudizhu", "notice delivered; kind=%d seat=%d delivered=%d", static_cast<int>(Event.m_Kind), Event.m_Seat, Delivered);
+}
+
+bool CGameControllerDouDizhu::ReadyHeartPositionForViewer(int ClientId, int Seat, vec2 *pOut) const
+{
+	if(pOut == nullptr)
+		return false;
+	if(Seat < 0 || Seat >= m_Session.SeatCount() || Seat >= doudizhu::TABLE_SEATS)
+		return false;
+	if(m_Session.State() != ESessionState::LOBBY || !m_Session.Seat(Seat).m_Ready)
+		return false;
+	if(ClientId == SERVER_DEMO_CLIENT)
+	{
+		*pOut = doudizhu::ReadyHeartWorldPosition(doudizhu::ERegion::TABLE, -1, Seat, m_Session.SeatCount());
+		return true;
+	}
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS || GameServer()->m_apPlayers[ClientId] == nullptr)
+		return false;
+	if(Server()->IsSixup(ClientId) || !Server()->ClientSupportsServerMaxClients(ClientId))
+		return false;
+	const doudizhu::ERegion Region = RegionForClient(ClientId);
+	if(Region != doudizhu::ERegion::TABLE && Region != doudizhu::ERegion::LOBBY)
+		return false;
+	const int ViewerSeat = m_Session.SeatOfClient(ClientId);
+	*pOut = doudizhu::ReadyHeartWorldPosition(Region, ViewerSeat, Seat, m_Session.SeatCount());
+	return true;
+}
+
+void CGameControllerDouDizhu::UpdateReadyHearts()
+{
+	const int Active = std::min(m_Session.SeatCount(), doudizhu::TABLE_SEATS);
+	for(int Seat = 0; Seat < Active; Seat++)
+	{
+		if(m_apReadyHearts[Seat] == nullptr)
+			m_apReadyHearts[Seat] = new CReadyHeartEntity(&GameServer()->m_World, this, Seat);
+	}
+}
+
 // Flow and region helpers. A client's flow is the single source of truth for
 // where it is: it decides the region, the anchor of every projection and which
 // input path the client gets. The stored flow is only ever written by SetFlow,
@@ -5076,8 +5240,11 @@ void CGameControllerDouDizhu::TickAutoReady()
 			continue;
 		char aError[128] = "";
 		if(m_Session.Ready(Seat, aError, sizeof(aError)))
+		{
+			AnnounceReady(Seat, false);
 			log_info("doudizhu", "auto ready; seat=%d client_id=%d state=%s", Seat, ClientId,
 				SessionStateName(m_Session.State()));
+		}
 		else
 			log_error("doudizhu", "auto ready rejected; seat=%d client_id=%d error=%s", Seat, ClientId, aError);
 		CancelAutoReady(Seat);
@@ -5367,6 +5534,8 @@ void CGameControllerDouDizhu::ToggleSeatBot(int ViewerSeat, int TargetSeat)
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
 	RefreshSeatIdentity(TargetSeat);
+	if(EnableBot)
+		AnnounceReady(TargetSeat, true);
 	log_info("doudizhu", "bot toggle; seat=%d bot=%d level=%s client_id=%d state=%s", TargetSeat, EnableBot ? 1 : 0,
 		doudizhu::BotLevelName(m_aBotLevel[TargetSeat]), ViewerSeat >= 0 ? m_Session.ClientInSeat(ViewerSeat) : -1,
 		SessionStateName(m_Session.State()));
@@ -5398,6 +5567,7 @@ bool CGameControllerDouDizhu::TryPressButton(int Seat, const vec2 &ViewerRelativ
 		if(Applied)
 		{
 			CancelAutoReady(Seat);
+			AnnounceReady(Seat, false);
 			PlayMapSound(m_Session.ClientInSeat(Seat), doudizhu::ESound::SEAT_JOIN);
 		}
 	}
@@ -5568,7 +5738,10 @@ void CGameControllerDouDizhu::ApplyInputAction(int Seat, bool Confirm)
 	case ESessionState::LOBBY:
 		Applied = m_Session.Ready(Seat, aError, sizeof(aError));
 		if(Applied)
+		{
 			CancelAutoReady(Seat);
+			AnnounceReady(Seat, false);
+		}
 		break;
 	case ESessionState::BIDDING:
 		Applied = m_Session.Bid(Seat, std::min(3, m_Session.HighestBid() + 1), aError, sizeof(aError));

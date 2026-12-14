@@ -75,6 +75,8 @@ Snap(SnappingClient)
 
 气泡表情（`Sv_Emoticon`）按接收者经 `RouteEmoticon` 转发：`Snap` 根据本次实际构建出的 `CProjection` 通过 `CaptureEmoticonRoutes` 记录人物投影的 `(真实 client id, 投影 id)` 映射（`SPECTATOR_AVATAR` 覆盖旁观者与上桌玩家视角的旁观栏，`AVATAR`/`LOBBY_AVATAR` 覆盖上桌玩家在对方、旁观与大厅视角里的座位头像）。旁观者自己的气泡也发往其弧线上的 `SPECTATOR_AVATAR`，因为本人真实 tee 在牌桌中心被透明皮肤隐藏；不渲染该说话者的接收者直接丢弃气泡，避免占用他人投影槽位。眼表情由 `UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 同步到 `AVATAR` 与 `LOBBY_AVATAR`。
 
+准备阶段的爱心不走 tee 投影，而是 `CReadyHeartEntity`：它继承 `CPickup`，以 `POWERUP_HEALTH`、`PICKUPFLAG_NO_PREDICT` 写入原生 `CNetObj_Pickup`/`CNetObj_DDNetPickup` 快照，不产生 `CNetObj_Character`，因此不占 `CVisualId` 槽位。其 `Tick`/`TickPaused` 为空、`CanCollide` 为假且 `Reset` 仅标记销毁，所以不会触发拾取、物理或干扰角色移动；`PICKUPFLAG_NO_PREDICT` 避免客户端预测产生副作用。爱心只在 `LOBBY` 且对应座位 `m_Ready` 时存在（AI 座位由 `SetBot` 直接置为已准备），每个 `SnappingClient` 在 `Snap` 中通过控制器 `ReadyHeartPositionForViewer` 按其视角与区域计算世界坐标：桌面/旁观按 `RelativeSeat` 旋转到座位旁，未入桌大厅缩略图按 `LobbySeatOffset` 定位；不支持的客户端、0.7 客户端、非 `LOBBY`/`TABLE` 区域或未准备座位不投影。仅 `(48,-52)` 为展示偏移常量。
+
 ## 六、区域与锚点
 
 地图里有五个互不重叠的区域，各自有一个世界坐标锚点：
@@ -133,6 +135,8 @@ Snap(SnappingClient)
 六个循环源是同一个房间的两套编排：`bgm_calm` / `bgm_lobby` / `bgm_table` 是电子 Remix 编配，`bgm_calm_midi` / `bgm_lobby_midi` / `bgm_table_midi` 是同一房间的经典 General MIDI 编配（钢琴、拨奏弦乐、木琴、铜管、手风琴、立式贝斯与轻型原声鼓组）。两套音源同锚点重叠放置，靠音源自带的 `m_SoundEnv` 轮流发声：地图写两条 90 秒周期的声量包络（`MAPITEMTYPE_ENVELOPE` 加一个共用的 `MAPITEMTYPE_ENVPOINTS`），前 45 秒 Remix 为 1、MIDI 为 0，后 45 秒互换，两个交接处各用 2 秒 Hermite 平滑交叉淡化，任意时刻两者之和恒为 1。客户端 `CMapSounds::OnRender` 每帧把包络红通道写进 voice 音量，所以轮换不需要客户端改动、不需要服务端发包，也不需要每个房间多开一层音频层。`make_map.py` 的 `check_map` 用与客户端相同的求值规则（含对末点取模与 SMOOTH 曲线）逐点校验互补性，包络写错会让地图生成直接失败。
 
 **事件音效**走 `Sv_MapSoundGlobal`：服务端只发一个下标，客户端解析成 `CMapSounds::Play(CHN_GLOBAL, id)`，听的是 `snd_game_volume`。控制器侧只有 `PlayMapSound`/`PlayTableSound` 两个入口，前者过滤未入局、0.7 与不支持 128 槽位的客户端，后者只发给 `SEATED` 与 `SPECTATOR`。25 条事件覆盖按钮、选牌、入座离座、发牌、叫分、抢地主、加倍、各类牌型、轮到谁、倒计时与胜负。除了点击类直接挂在输入路径上，桌面级事件统一由 `UpdateSessionAudio()` 每 tick 比对 session 进度产生：新动作按 `ActionHistory` 回放、地主确定、进入 SETTLING 后按是否春天与最后是否为炸弹延迟若干 tick 再播胜负乐句，因此人点、AI 打、超时代打产生同一套声音，也天然不会重复。`sv_ddz_sound 0` 可整体关闭事件音效。
+
+**桌面广播**与事件音效平行但独立：准备成功与 AI 入座准备在 `AnnounceReady` 中入队，牌局动作由 `UpdateSessionNotices` 扫描新动作入队，再由 `FlushNotices` 每 tick 最多发送一条、按接收者语言用 `SendBroadcast` 发给 `LOBBY`/`SEATED`/`SPECTATOR` 且支持投影的真实客户端。通知队列上限 64，溢出丢弃最旧；事件发生时捕获座位名，避免中途换人串名。广播覆盖叫分（含不叫）、抢地主、明牌、加倍与各类牌型（`PASS`/`DECLINE_ROB` 不播报），`NoticeUsesMultiplier` 标出叫分、抢地主、明牌、加倍、炸弹与火箭并附带当前公共倍数（`SessionDisplayMultiplier` 在 `BIDDING` 阶段补入 `HighestBid()`，封顶同配置上限）；农民 `DOUBLE` 文案明确仅本方底注翻倍。通知游标 `m_NoticeHandIndex`/`m_NoticeActionCount` 与音频游标分开：`Settle()` 在结算开始就递增 `HandIndex`，而 `ActionHistory` 要到 `EndHandToLobby` 才清空，因此 `ScanNoticeActions` 对结算时的同手尾动作只扫描尚未播报的部分，对空历史或跨手异常跳变对齐到历史结尾，避免重放整手或漏播下一手。
 
 曲目与音效全部由 `tools/doudizhu/generate_audio.py` 从符号谱面渲染：拨弦用物理建模（拨点梳状塑形、分音非谐性、按次衰减），木鱼/竹板/编钟/堂鼓各有自己的模态比例与衰减，房间混响是早期反射加扩散尾巴。三段循环曲是 Remix 编制：拨弦与木竹打击乐保留民乐色彩，电子 lead、八度跳跃合成贝斯、反拍和弦 chop、按四分音符摆动的 sidechain pad 与流行鼓组负责律动，每段 A 段八小节、B 段提升八小节，而不是把一小节重复半分钟。循环点先把尾巴按模回卷到开头，再把接缝处的残余阶跃按 4 ms 斜坡摊平；此前那版把开头几毫秒混进结尾，反而在接缝处造出一个可听的跳变。渲染只在本机进行，产物提交进仓库，构建与 CI 都不需要音频编码器。
 
