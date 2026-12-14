@@ -73,7 +73,7 @@ docs/public/skins/community/ddz1_*.png    同一批 80 张，供 community 基�
 
 站点只承担逐张下载：客户端从不请求整包，`cl_skin_download_url` 与 `cl_skin_community_download_url` 都是拼接基址与文件名。因此整包不作静态文件发布，只作为 Release 附件（[发布页](https://github.com/LandmineHQ/ddnet-doudizhu/releases)）。`--pages-public-dir` 还负一项清理：若站点目录里还留着早期的 `downloads/doudizhu-assets.zip`，把它删掉；只删这一个文件，同目录的其它文件不动。
 
-`docs/public/skins/` 下的副本随仓库提交，不由 Pages 构建阶段生成。Pages 因此只需要 `npm ci` 与站点构建就能提供文档和材质；克隆仓库后不必先跑 C++ 构建，用任意静态服务器指向 `docs/public/` 即可得到与线上相同的目录结构。CI 的 `docs` 任务不依赖 `build`，两者同时起跑，并仍会调用 `package_assets.py` 重写一遍皮肤（打包是确定性的，重复生成不改变文件内容）；整包由 `build` 生成并作为 Release 附件发布。
+`docs/public/skins/` 下的副本随仓库提交，不由 Pages 构建阶段生成。Pages 因此只需要 `npm ci` 与站点构建就能提供文档和材质；克隆仓库后不必先跑 C++ 构建，用任意静态服务器指向 `docs/public/` 即可得到与线上相同的目录结构。CI 的 `docs` 任务不依赖两个平台构建，三者同时起跑，并仍会调用 `package_assets.py` 重写一遍皮肤（打包是确定性的，重复生成不改变文件内容）；整包由构建作业生成并作为 Release 附件发布。
 
 ## 五、官方皮肤镜像
 

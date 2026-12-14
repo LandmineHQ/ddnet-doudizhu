@@ -4,7 +4,7 @@
 
 当前版本：模组 `v0.0.1-beta7`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
-CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档；其中文档站作业不依赖编译，与 `build` 同时起跑，`deploy-pages` 只等它。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
+CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档。Windows 与 Linux 是两个并列的构建作业；文档站作业不依赖编译，与两者同时起跑，`deploy-pages` 只等它；容器镜像作业只依赖 Linux 构建，不等 Windows。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
 客户端库（Android、Emscripten、iOS）的构建工作流已移除；CI 只构建 `game-server`、`testrunner` 与材质包，产物为 Windows/Linux 服务端包和 `doudizhu-assets.zip`。
 

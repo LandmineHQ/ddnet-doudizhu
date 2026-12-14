@@ -5,11 +5,18 @@ name: ci
 # release needs; it never publishes:
 #
 #   * every push to the default branch, every pull request, and manual dispatch:
-#     build the server and the tests, package the server and the skin archive,
-#     build the documentation site, build and smoke test the container image,
-#     upload all of it as artifacts. No registry is logged into.
+#     build the server for Windows and Linux as two independent jobs, package it,
+#     run the tests, build the skin archive and the documentation site, build and
+#     smoke test the container image, upload all of it as artifacts. No registry
+#     is logged into.
 #   * a push to the default branch also deploys the documentation site to
 #     GitHub Pages, which is the host of the skins and of the archive.
+#
+# The image job depends on the Linux build only: the image is assembled from the
+# Linux package, so it must not wait for the Windows build to finish. The two
+# platform builds are separate jobs rather than one matrix job for the same
+# reason - GitHub considers a matrix job finished only after every variant has
+# completed, which would put the Windows build back in the image's critical path.
 #
 # Tag pushes are not handled here. `publish-binaries.yml` and
 # `publish-docker-image.yml` look up the successful run of this workflow for the
@@ -48,24 +55,126 @@ env:
   CMAKE_ARGS: -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTEST=ON
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  # The two platform builds are separate jobs, not one matrix job. GitHub
+  # considers a matrix job finished only after every variant has completed, so
+  # the image job below used to wait for the Windows build whose artifact it
+  # never reads. As separate jobs the container image starts as soon as the
+  # Linux package exists.
+  #
+  # Their step lists are deliberately duplicated: everything that differs
+  # between the platforms is decided by the three `env` values of the job or by
+  # the `runner.os` of the runner, so a change to one list has to be repeated in
+  # the other.
+  build-windows-x64:
+    name: Build windows-x64
+    runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-latest
-            artifact: doudizhu-windows-x64
-            package-glob: DDNet-*-win64.zip
-            package-name: doudizhu-windows-x64.zip
-          - name: linux-x64
-            os: ubuntu-latest
-            artifact: doudizhu-linux-x64
-            package-glob: DDNet-*-linux_x86_64.tar.xz
-            package-name: doudizhu-linux-x64.tar.xz
+    env:
+      ARTIFACT: doudizhu-windows-x64
+      PACKAGE_GLOB: DDNet-*-win64.zip
+      PACKAGE_NAME: doudizhu-windows-x64.zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2.9.2
+        with:
+          workspaces: |
+            src/mastersrv
+            src/masterping
+            ./
+
+      # The Windows runner has a native MSVC toolchain and a native MSVC Rust
+      # toolchain. The Visual Studio generator is used instead of Ninja so that
+      # `-A x64` selects the architecture and the compiler is found without a
+      # developer prompt; passing `-A` to Ninja is invalid.
+      - name: Configure (Windows, MSVC x64)
+        run: >
+          cmake -S . -B build -A x64
+          -DCMAKE_BUILD_TYPE=Release
+          "-DCMAKE_CXX_FLAGS=/D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000000"
+          ${{ env.CMAKE_ARGS }}
+
+      - name: Build server, tests and assets
+        run: >
+          cmake --build build --config Release --parallel 4
+          --target game-server testrunner doudizhu_assets
+
+      - name: Run Dou Dizhu unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXE=build/testrunner
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            EXE=build/Release/testrunner.exe
+            # The MSVC generator puts the executables in build/Release, while
+            # CMake copies the runtime DLLs to the build root during configure.
+            # The Windows loader only searches next to the executable, so the
+            # build root has to join PATH for the test runner to start at all.
+            export PATH="$(pwd)/build:${PATH}"
+          fi
+          if [ ! -x "${EXE}" ] && [ ! -f "${EXE}" ]; then
+            echo "::error::testrunner not found at ${EXE}"
+            exit 1
+          fi
+          "${EXE}" --gtest_filter='*DouDizhu*' --gtest_brief=1
+
+      - name: Run projection and packaging checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package tools.doudizhu.test_workflow_topology
+
+      - name: Verify the generated map and the asset archive
+        run: >
+          python tools/doudizhu/check_build_outputs.py
+          --map build/data/maps/doudizhu.map
+          --archive build/data/doudizhu-assets.zip
+          --source src/game/server/doudizhu/resources.cpp
+
+      - name: Package the server
+        run: cmake --build build --config Release --target package_default
+
+      - name: Collect the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          PKG=$(find build -maxdepth 1 -name '${{ env.PACKAGE_GLOB }}' -print -quit)
+          if [ -z "${PKG}" ]; then
+            echo "::error::the portable package ${{ env.PACKAGE_GLOB }} was not produced"
+            exit 1
+          fi
+          cp "${PKG}" "dist/${{ env.PACKAGE_NAME }}"
+          cp build/data/doudizhu-assets.zip dist/doudizhu-assets.zip
+          ls -l dist
+
+      # The package is built from the same source tree that holds the client
+      # resources, so this fails the job before anything is uploaded or used to
+      # build the container image if client data leaked into it.
+      - name: Check the server package is server-only
+        run: python tools/doudizhu/check_server_package.py dist/${{ env.PACKAGE_NAME }}
+
+      - name: Upload the server package
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/${{ env.PACKAGE_NAME }}
+          if-no-files-found: error
+          retention-days: 30
+
+  build-linux-x64:
+    name: Build linux-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ARTIFACT: doudizhu-linux-x64
+      PACKAGE_GLOB: DDNet-*-linux_x86_64.tar.xz
+      PACKAGE_NAME: doudizhu-linux-x64.tar.xz
 
     steps:
       - name: Checkout repository
@@ -74,7 +183,6 @@ jobs:
           submodules: recursive
 
       - name: Prepare Linux
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
@@ -98,20 +206,7 @@ jobs:
             src/masterping
             ./
 
-      # The Windows runner has a native MSVC toolchain and a native MSVC Rust
-      # toolchain. The Visual Studio generator is used instead of Ninja so that
-      # `-A x64` selects the architecture and the compiler is found without a
-      # developer prompt; passing `-A` to Ninja is invalid.
-      - name: Configure (Windows, MSVC x64)
-        if: runner.os == 'Windows'
-        run: >
-          cmake -S . -B build -A x64
-          -DCMAKE_BUILD_TYPE=Release
-          "-DCMAKE_CXX_FLAGS=/D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000000"
-          ${{ env.CMAKE_ARGS }}
-
       - name: Configure (Linux, x64)
-        if: runner.os == 'Linux'
         run: >
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
@@ -145,14 +240,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package
+          python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_package_assets tools.doudizhu.test_sync_official_skins tools.doudizhu.test_check_server_package tools.doudizhu.test_workflow_topology
 
       # The entrypoint runs as POSIX shell inside the container. Running its
       # tests on Linux keeps them on the platform that actually executes it,
       # instead of depending on a shell that a Windows runner only has by
       # accident.
       - name: Run the container entrypoint tests
-        if: matrix.name == 'linux-x64'
         run: python -m unittest tools.doudizhu.test_container_entrypoint
 
       - name: Verify the generated map and the asset archive
@@ -170,12 +264,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          PKG=$(find build -maxdepth 1 -name '${{ matrix.package-glob }}' -print -quit)
+          PKG=$(find build -maxdepth 1 -name '${{ env.PACKAGE_GLOB }}' -print -quit)
           if [ -z "${PKG}" ]; then
-            echo "::error::the portable package ${{ matrix.package-glob }} was not produced"
+            echo "::error::the portable package ${{ env.PACKAGE_GLOB }} was not produced"
             exit 1
           fi
-          cp "${PKG}" "dist/${{ matrix.package-name }}"
+          cp "${PKG}" "dist/${{ env.PACKAGE_NAME }}"
           cp build/data/doudizhu-assets.zip dist/doudizhu-assets.zip
           ls -l dist
 
@@ -183,22 +277,17 @@ jobs:
       # resources, so this fails the job before anything is uploaded or used to
       # build the container image if client data leaked into it.
       - name: Check the server package is server-only
-        run: python tools/doudizhu/check_server_package.py dist/${{ matrix.package-name }}
+        run: python tools/doudizhu/check_server_package.py dist/${{ env.PACKAGE_NAME }}
 
       - name: Upload the server package
         uses: actions/upload-artifact@v5
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.package-name }}
+          name: ${{ env.ARTIFACT }}
+          path: dist/${{ env.PACKAGE_NAME }}
           if-no-files-found: error
           retention-days: 30
 
-      # The archive is platform independent, so only the Linux job uploads it.
-      # Both matrix jobs used to upload an artifact called `doudizhu-assets`,
-      # which produced two same-named artifacts whose contents differed in size
-      # and made the merged download in the release job ambiguous.
       - name: Upload the skin and map archive
-        if: matrix.name == 'linux-x64'
         uses: actions/upload-artifact@v5
         with:
           name: doudizhu-assets
@@ -312,7 +401,9 @@ jobs:
         uses: actions/deploy-pages@v4
   image:
     name: Build the container image
-    needs: build
+    # The image is assembled from the Linux package alone, so it depends on that
+    # job only and does not wait for the Windows build.
+    needs: build-linux-x64
     # The image is built on the default branch only: a pull request gets the
     # binaries and the tests, while the image is the artifact a release copies
     # to GHCR, so it has to come from a commit that was pushed to main.

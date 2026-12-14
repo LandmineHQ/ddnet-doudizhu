@@ -37,7 +37,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 - 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
 - `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
 - `doudizhu_assets` 把地图与 80 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
-- CI 里 `docs` 作业不依赖 `build`，与它同时起跑：站点只需仓库里的静态皮肤与 Node，`deploy-pages` 等 `docs` 完成即可部署，`image` 仍等 `build`。
+- CI 里 `docs` 作业不依赖 `build-windows-x64`/`build-linux-x64`，与它们同时起跑：站点只需仓库里的静态皮肤与 Node，`deploy-pages` 等 `docs` 完成即可部署。`image` 只依赖 `build-linux-x64`，镜像由 Linux 包组装，不等 Windows 构建。两个平台构建是并列作业而非矩阵作业：矩阵作业要等全部变体结束才被视为完成，会让镜像白白等 Windows。
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
 - MinGW 交叉编译 Rust 时必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
