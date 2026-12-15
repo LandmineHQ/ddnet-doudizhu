@@ -18,11 +18,9 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from model import DDZCardNet, OmniscientCritic, load_douzero_teacher
+from paths import default_checkpoints_dir, default_teachers_dir
 from sim_env import SimPool, state_x
 
-ROOT = pathlib.Path(r"D:\test\ddnet_edge_aim")
-TEACHERS = ROOT / "bohrium" / "ai-train" / "teachers"
-CKPT_DIR = ROOT / "bohrium" / "ai-train" / "checkpoints"
 ROLE_NAMES = ["landlord", "landlord_down", "landlord_up"]
 
 
@@ -104,11 +102,14 @@ def train_rl(args):
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[rl] device={device}")
+    teachers_dir = pathlib.Path(args.teachers_dir) if args.teachers_dir else default_teachers_dir(args.workdir)
+    ckpt_dir = pathlib.Path(args.ckpt_dir) if args.ckpt_dir else default_checkpoints_dir(args.workdir)
+    init_ckpt = pathlib.Path(args.init_ckpt) if args.init_ckpt else (ckpt_dir / "student_distill.pt")
+    print(f"[rl] device={device} init_ckpt={init_ckpt} teachers={teachers_dir} ckpt_dir={ckpt_dir}")
 
     students = {r: DDZCardNet(r).to(device) for r in ROLE_NAMES}
     ref_students = {r: DDZCardNet(r).to(device) for r in ROLE_NAMES}
-    base_sd = torch.load(args.init_ckpt, map_location=device, weights_only=False)
+    base_sd = torch.load(str(init_ckpt), map_location=device, weights_only=False)
     for r in ROLE_NAMES:
         students[r].load_state_dict(base_sd[r])
         ref_students[r].load_state_dict(base_sd[r])
@@ -116,7 +117,7 @@ def train_rl(args):
             p.requires_grad_(False)
         ref_students[r].eval()
 
-    teachers_wp = {r: load_douzero_teacher(str(TEACHERS / "douzero_WP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
+    teachers_wp = {r: load_douzero_teacher(str(teachers_dir / "douzero_WP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
     for p in [p for t in teachers_wp.values() for p in t.parameters()]:
         p.requires_grad_(False)
 
@@ -450,8 +451,8 @@ def train_rl(args):
             print(f"[rl-eval] updates={updates} normal dev-{n}: {w_e}:{w_a} ({100 * gain:+.1f}pp) "
                   f"LL {ll_e}:{ll_a} FM {fm_e}:{fm_a} | reveal: {wr_e}:{wr_a} LL {llr_e}:{llr_a} FM {fmr_e}:{fmr_a}",
                   flush=True)
-            CKPT_DIR.mkdir(parents=True, exist_ok=True)
-            torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, CKPT_DIR / "student_rl_latest.pt")
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, ckpt_dir / "student_rl_latest.pt")
             no_regress = (
                 gain >= base_gain - 0.01
                 and ll_gain >= base_ll_gain - 1
@@ -460,11 +461,11 @@ def train_rl(args):
             score = gain + 0.5 * rv_gain
             if no_regress and score > best_score:
                 best_score = score
-                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, CKPT_DIR / "student_rl.pt")
+                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, ckpt_dir / "student_rl.pt")
                 print(f"[rl-eval] saved new best student_rl.pt (gain={gain:.3f} rv={rv_gain:.3f})", flush=True)
 
-    CKPT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = CKPT_DIR / "student_rl.pt"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    out_path = ckpt_dir / "student_rl.pt"
     if not out_path.is_file():
         torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, out_path)
     print(f"[rl] saved {out_path}")
@@ -482,7 +483,10 @@ def train_rl(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--init-ckpt", type=str, default=str(CKPT_DIR / "student_distill.pt"))
+    ap.add_argument("--workdir", type=str, default=None, help="Training workdir (or DDZ_AI_WORKDIR env)")
+    ap.add_argument("--teachers-dir", type=str, default=None, help="Directory holding douzero_WP/")
+    ap.add_argument("--ckpt-dir", type=str, default=None, help="Directory for checkpoints")
+    ap.add_argument("--init-ckpt", type=str, default=None, help="Initial distilled checkpoint")
     ap.add_argument("--envs", type=int, default=64)
     ap.add_argument("--min-finished", type=int, default=16)
     ap.add_argument("--batch-size", type=int, default=64)

@@ -17,7 +17,7 @@ cmake --build build --target game-server testrunner -j 8
 
 输出形态为 gtest 的通过计数。具体数量会随用例增减变化，因此不在文档里写死；判断标准是 `FAILED` 为 0。
 
-最近一次在 Windows/MinGW 开发机上实际运行的结果是 233 个 DouDizhu 用例全部通过、退出码 0，另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+最近一次在 Windows/MinGW 开发机上实际运行的结果是 239 个 DouDizhu 用例全部通过、退出码 0（涵盖三档 AI、DDZ-Net v2 七个子网 INT8 数值一致性、公开信息边界与残局精确覆盖等），另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
 
 本轮新增/修改的 AI 与基准用例针对这些边界：`doudizhu_expert_test.cpp` 中的独立参考 minimax（只调用 `rules.h::LegalResponses` 与真实 `CCardList`）与专家≤5张残局精确求解逐根动作对比、真实会话地主明牌后两个农民视角正常搜索（覆盖明牌手牌不再重复计入采样牌池）、公开底牌不落入农民且54张牌守恒的采样检查、固定完整合法世界的战术断言（一手出完、队友应放行、不压队友、对手1张避免低单）；`doudizhu_bot_test.cpp` 的 BASIC/ADVANCED 固定会话 golden 决策与节点数；`doudizhu_benchmark_test.cpp` 的跨手/跨部署覆盖率归一化与 `RecomputePairedSummary` 配对汇总。新增断言在 `doudizhu_expert_test.cpp` 中通过 `expert_test::SolveExact`/`SampleWorlds` 的测试专用接口读取完整小世界，不改变产品或把隐藏手牌放入 `CBotObservation`。
 
@@ -57,7 +57,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 这个检查读取构建产出的真实归档，验证服务端包只携带服务端运行所需的数据：
 
-- 必须有：服务端可执行文件、`license.txt`、`storage.cfg`、`data/maps/`、`data/maps7/`、`data/mapres/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`、`data/maps/doudizhu.map`；
+- 必须有：服务端可执行文件、`license.txt`、`storage.cfg`、`data/maps/`、`data/maps7/`、`data/mapres/`、`data/autoexec_server.cfg`、`data/doudizhu_ai.bin`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`、`data/maps/doudizhu.map`；
 - `data/mapres/` 必须是空目录：DDNet 的存储层只靠这个路径是否存在来识别数据目录，服务端不读取其中的图片；
 - 不得出现：客户端可执行文件、`data/skins/`、`data/fonts/`、`data/audio/`、`data/editor/`、`data/languages/`、`data/shader/`、`data/themes/`、`data/countryflags/`、`data/communityicons/`、`data/menuimages/`、`data/assets/`、`data/skins7/`，以及 `data/` 根下的图片。
 
@@ -142,7 +142,7 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **真实鼠标与手感**：所有输入路径都由合成输入或单元测试覆盖，没有真人逐像素点击的验收记录。
 - **容器镜像**：本机没有 Docker/Podman，没有 `docker pull` 过任何已发布的镜像，也没有在本机运行过容器。镜像本身在 GitHub runner 上构建并烟测：`ci.yml` 的 `Build the container image` job 用 CI 产出的 Linux 包构建镜像，再启动容器读取启动日志。run `49066963380` 的该 job 全部 11 步成功，日志含 `server: Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`server: version 20.3 on linux amd64`、`server: Found 20 maps for maplist`，容器状态为 `running exit=0`。运行基座是 `ubuntu:26.04`，与构建 runner 的 glibc 一致（二进制要求 `GLIBC_2.43`/`2.39`，Debian 12 的基座在动态加载阶段即失败）；Dockerfile 里的 `ldd` 步骤负责在构建期暴露缺库。
 - **128 客户端满载**：没有做过满载延迟与稳定性测试。
-- **AI 强度对比**：没有与 DouZero、AP-MCTS 或人类高手做过对比；自对弈基准对比本仓库的档位组合。历史 800 发牌/2400 手（旧结构/旧决策种子流）的 E/A 结果见 [ai.md](ai.md) 第九节；本轮 expert-v2 开发流（修复后 200 配对 deal，`--paired-only`）E 104 对 A 94、p=0.260435，未达到“明显更强”的预设门槛，因此未跑确认种子、单座 B/A 对照与 Release p95/p99/max 延迟；完整产物与失败实验在工作区 `bohrium/bot-benchmark/expert-v2/report.md`。基准可用 `doudizhu_bot_benchmark --paired-only --deals N --threads 4 --seed S --out ... --summary ...` 复现，预算为服务端缺省 `worlds=12/playouts=2/depth=24/candidates=10/nodes=12000`。
+- **AI 强度对比**：专家档神经模型（`DDZ-Net` v1/v2）已在本仓库独立确认种子 `20270101`/`20270102` 共 800 发牌（Release 构建、默认预算）上验证相对 `ADVANCED` 的显著胜率与欢乐豆优势（v2 `+15.62pp`、`p = 2.0e-12`、豆差 `+55.76`），以及单线程 Release 出牌延迟（均值 `0.995 ms`、p99 `4.901 ms`、max `9.512 ms`、0 回退），详表见 [ai.md](ai.md) 第九之三节；但仍**未做过**真实人类高手大规模对战、跨规则变体泛化或 128 客户端满载并发下的延迟测试。基准可用 `doudizhu_bot_benchmark --full-hand --deals N --threads 6 --seed S --out ... --summary ...` 复现。
 - **跨平台一致性**：Linux 构建只在 CI 里完整跑过，本地只在 Windows/MinGW 上完整跑过。
 - **真实的多人客户端观感**：旁观者在结算后是否真的回到大厅、旁观与同桌看到的明牌是否与心跳同步、两家牌组与地图座垫挪开后实际是否不再相接，都需要真人多客户端确认。服务端侧的单测与投影检查已实际运行，但它们只能证明投影输入与几何，不能代替肉眼验收；`ddz1_transparent` 的透明效果、资源提示位置等旧项同样仍无逐像素验收。
 - **旁观结算回大厅的集成路径**：控制器 `Tick()` 的 `SETTLEMENT -> LOBBY` 分支会把仍在旁观同一局的客户端送回大厅并写日志，但本轮没有针对该分支的控制器集成测试，只有代码路径与日志字段；因此上面那条仍待人工确认。

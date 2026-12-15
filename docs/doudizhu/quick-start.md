@@ -2,7 +2,7 @@
 
 本仓库是 DDNet 的服务端分支，只发布斗地主服务端，不会编译或发布客户端。服务端跑起来以后，用与本次构建协议兼容的 DDNet 0.6 客户端连接即可。
 
-当前版本：模组 `v0.0.1-beta13`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
+当前版本：模组 `v0.0.1-beta15`，基于 DDNet `20.3`。版本号定义在 `src/game/server/doudizhu/version.h`，同时出现在启动日志、进服 MOTD 与聊天提示、`/info` 以及 Release 说明里；`src/engine/shared/config_variables.h` 与 `src/game/server/gamemodes/doudizhu.cpp` 里的 MOTD/welcome 默认值含同一版本字面量（前者不能引用版本头，后者必须逐字节匹配默认值），发版时要一起改。进服提示会显示「模组版本 / DDNet 版本」，并给出牌面皮肤地址、皮肤与地图包发布页、文档地址；同一份提示按收件人的界面语言拆成中英两版，不再堆叠双语。
 
 CI 与发布分开：`ci.yml` 在 `main` 上编译、测试、打包并构建与烟测容器镜像，上传 Windows/Linux 服务端包、材质包与镜像归档。Windows 与 Linux 是两个并列的构建作业；文档站作业不依赖编译，与两者同时起跑，`deploy-pages` 只等它；容器镜像作业只依赖 Linux 构建，不等 Windows。`publish-binaries.yml` 与 `publish-docker-image.yml` 在推送 `v*` tag 时查找该 commit 已成功的 CI run，下载同一批产物并发布 Release 与 GHCR 镜像，发布阶段不重新编译。接受的 run 是该 commit 在 `main` 上的一次 push，或 `ci.yml` 在该 commit 上的手动派发——后者是必要的：用工作流 token 推送的提交（例如 `render-docs-art.yml` 更新的插图）不会触发新的 push 运行。两者都支持手动 `workflow_dispatch`（指定 `version`、可选的 `ci_run_id`），用于补发。
 
@@ -35,7 +35,7 @@ docker compose logs -f    # 跟踪服务端日志，第一次启动时用它确�
 docker compose down       # 停止并删除容器
 ```
 
-正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta13`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
+正式部署时把 `image` 固定到具体版本（例如 `v0.0.1-beta15`）而不是 `latest`：`latest` 指向最近一次发布，`docker compose pull` 之后会换成新版本。
 
 不用 Compose 时，等价的单条命令是：
 
@@ -107,7 +107,7 @@ DDNet-Server.exe -f data/autoexec_server.cfg        # Windows 11 x64
 
 `autoexec_server.cfg` 会加载服务端的默认配置，其中已经包含斗地主房间和纹理地址的默认值。地图在包内的 `data/maps/` 与 `data/maps7/` 下，服务端按工作目录解析这些相对路径。
 
-服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。109 张材质皮肤属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
+服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/doudizhu_ai.bin`（专家档量化神经网络权重，约 3.76 MB）、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。109 张材质皮肤属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
 
 Windows 包自带运行期 DLL（libcurl、libpng、sqlite3、zlib、libwinpthread 等），不需要额外安装。
 

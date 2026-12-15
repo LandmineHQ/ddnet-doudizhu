@@ -28,8 +28,14 @@ def default_library_path() -> pathlib.Path:
     candidates = [
         root / "build-release" / "libdoudizhu_sim.dll",
         root / "build-release" / "doudizhu_sim.dll",
+        root / "build-release" / "Release" / "doudizhu_sim.dll",
+        root / "build-release" / "libdoudizhu_sim.so",
+        root / "build-release" / "libdoudizhu_sim.dylib",
+        root / "build" / "Release" / "doudizhu_sim.dll",
         root / "build" / "libdoudizhu_sim.dll",
         root / "build" / "doudizhu_sim.dll",
+        root / "build" / "libdoudizhu_sim.so",
+        root / "build" / "libdoudizhu_sim.dylib",
     ]
     for path in candidates:
         if path.is_file():

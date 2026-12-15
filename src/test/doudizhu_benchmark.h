@@ -56,6 +56,10 @@ struct SHandOutcome
 	bool m_LandlordWon = false;
 	int m_aDelta[doudizhu::MAX_SEATS] = {};
 	int m_aDoubles[doudizhu::MAX_SEATS] = {};
+	int m_aBidValue[doudizhu::MAX_SEATS] = {-1, -1, -1};
+	int m_aRobs[doudizhu::MAX_SEATS] = {};
+	int m_aReveals[doudizhu::MAX_SEATS] = {};
+	int m_PotMultiplier = 1;
 	int m_aLevel[doudizhu::MAX_SEATS] = {};
 	SLevelMetrics m_aMetrics[3];
 	std::string m_Error;
@@ -84,6 +88,10 @@ struct SDeploymentSummary
 	// Doubles made by the rotating seat, whose level is the only one that
 	// changes between deployment E and deployment A.
 	int m_RotatingDoubles = 0;
+	int m_RotatingLandlordHands = 0;
+	int m_aRotatingBids[4] = {};
+	int m_RotatingRobs = 0;
+	int m_RotatingReveals = 0;
 	long long m_RotatingDeltaSum = 0;
 	double m_MeanDelta = 0.0;
 	double m_WinRate = 0.0;
@@ -137,6 +145,8 @@ struct SPairSummary
 	double m_McnemarP = 1.0;
 	SStratumSummary m_Landlord;
 	SStratumSummary m_Farmer;
+	SStratumSummary m_SameLandlord;
+	SStratumSummary m_DiffLandlord;
 };
 
 struct SLevelSummary
@@ -227,6 +237,10 @@ SCampaignSummary RunCampaign(int Deals, uint64_t Seed, int Threads, const CBotSe
 // Deals in a two-deployment paired run: 0 rotating EXPERT + two ADVANCED (E),
 // 1 all ADVANCED (A). Three deployment campaigns keep E/A/B compatibility.
 SCampaignSummary RunPairedCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings);
+// Full-hand paired run (E vs A) that keeps every completed deal even when
+// learned bidding/robbing changes which seat becomes landlord, reporting
+// overall, same-landlord, and diff-landlord slices.
+SCampaignSummary RunFullHandCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings);
 // Single-seat BASIC vs ADVANCED reference: 0 rotating BASIC + two ADVANCED,
 // 1 all ADVANCED; pair 0 is "A-B_single" (First=A, Second=B_single).
 SCampaignSummary RunSingleSeatBaCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings);

@@ -1,0 +1,5 @@
+# Offline training dependencies for tools/doudizhu_ai.
+# The game server itself is pure C++17 with zero third-party ML runtime dependencies.
+# For CUDA GPU training, install the matching PyTorch wheel from https://pytorch.org/.
+numpy>=1.24
+torch>=2.1

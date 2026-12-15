@@ -56,6 +56,16 @@ sv_ddz_skin_community_download_url "https://landminehq.github.io/ddnet-doudizhu/
 
 `docs/public/skins/` 同时存放官方 DDNet 皮肤库的静态镜像，覆盖 `normal` 与 `community` 两类记录：前者在 `skins/<name>.png` 与 `skins/uhd/<name>.png`，后者在 `skins/community/<name>.png` 与 `skins/community/uhd/<name>.png`。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步并提交。官方库的许可不统一，每条记录的 `creator` 与 `license` 标签原样保存在 `docs/public/mirrors/ddnet-skins/manifest.json` 与同目录的 `LICENSES.md`；本仓库不对任何皮肤再授权。
 
+### 三档服务端 AI 与离线训练框架
+
+服务端内置三档严格基于公开信息决策的 AI（`sv_ddz_bots 1` 开启，`sv_ddz_bot_level` 默认 `-1` 每手随机分配）：
+
+- **基础档「AI 新手」**（`0`）：单步启发式前瞻。
+- **高级档「AI 高手」**（`1`）：公开信息约束下的确定化多世界蒙特卡洛搜索。
+- **专家档「AI 老千」**（`2`）：纯 C++17 零外部 ML 运行时依赖推理引擎，加载随服务端分发的 INT8 量化模型 `data/doudizhu_ai.bin`（`DDZNN01` v2，约 3.76 MB，基于 DouZero 双教师蒸馏 + 反事实学习训练），包含 3 角色出牌网络（`DDZ-Net`）、4 个学习型叫分/抢地主/明牌/加倍决策头以及小残局精确求解覆盖；权重缺失或校验失败时自动回退内置纯 C++ 搜索。
+
+完整的离线训练、蒸馏、RL 后训练、反事实数据生成与 INT8 导出工具链收录在 [`tools/doudizhu_ai/`](tools/doudizhu_ai/README.md)（不参与默认服务端构建）。
+
 ### 斗地主服务端文档
 
 | 主题 | 页面 |
@@ -65,6 +75,7 @@ sv_ddz_skin_community_download_url "https://landminehq.github.io/ddnet-doudizhu/
 | 界面、视角与输入 | [docs/doudizhu/presentation.md](docs/doudizhu/presentation.md) |
 | 地图与材质打包 | [docs/doudizhu/assets.md](docs/doudizhu/assets.md) |
 | AI 档位与决策逻辑 | [docs/doudizhu/ai.md](docs/doudizhu/ai.md) |
+| AI 训练与蒸馏框架 | [tools/doudizhu_ai/README.md](tools/doudizhu_ai/README.md) |
 | 测试与已验证边界 | [docs/doudizhu/testing.md](docs/doudizhu/testing.md) |
 
 ---

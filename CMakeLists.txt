@@ -3362,6 +3362,22 @@ if(SERVER)
   list(APPEND TARGETS_OWN doudizhu_sim)
   list(APPEND TARGETS_LINK doudizhu_sim)
 
+  # Offline counterfactual data generator for Phase 2 bidding/robbing/reveal/doubling
+  # neural heads. EXCLUDE_FROM_ALL keeps server builds and release packages untouched.
+  add_executable(doudizhu_phase2_datagen EXCLUDE_FROM_ALL
+    tools/doudizhu_ai/phase2_datagen.cpp
+    # tidy-alphabetical-start
+    $<TARGET_OBJECTS:engine-shared>
+    $<TARGET_OBJECTS:game-server-without-main>
+    $<TARGET_OBJECTS:game-shared>
+    $<TARGET_OBJECTS:rust-bridge-shared>
+    # tidy-alphabetical-end
+    ${DEPS}
+  )
+  target_link_libraries(doudizhu_phase2_datagen ${LIBS_SERVER})
+  list(APPEND TARGETS_OWN doudizhu_phase2_datagen)
+  list(APPEND TARGETS_LINK doudizhu_phase2_datagen)
+
   ########################################################################
   # DOU DIZHU MAP AND ASSET PACKAGE
   ########################################################################

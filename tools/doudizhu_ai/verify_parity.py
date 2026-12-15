@@ -4,6 +4,7 @@ the Step-2 Teacher Sanity Gate: DouZero WP/ADP (200 paired deals vs C++ ADVANCED
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import sys
 from collections import Counter
@@ -12,10 +13,9 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from sim_env import SimPool, DZ_STATE_DIM
 from model import load_douzero_teacher
-
-TEACHER_ROOT = pathlib.Path(r"D:\test\ddnet_edge_aim\bohrium\ai-train\teachers")
+from paths import default_teachers_dir
+from sim_env import SimPool
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +309,17 @@ def evaluate_teacher_vs_advanced(model_dir: str, deals=200, seed=20261215, batch
 
 
 if __name__ == "__main__":
-    verify_features()
-    for kind in ["douzero_WP", "douzero_ADP"]:
-        evaluate_teacher_vs_advanced(str(TEACHER_ROOT / kind), deals=200, seed=20261215)
+    ap = argparse.ArgumentParser(description="Verify sim_bridge feature parity and DouZero teacher sanity gate.")
+    ap.add_argument("--workdir", type=str, default=None, help="Training workdir (or DDZ_AI_WORKDIR env)")
+    ap.add_argument("--teachers-dir", type=str, default=None, help="Directory holding douzero_WP/ and douzero_ADP/")
+    ap.add_argument("--states", type=int, default=500, help="Number of states for C++ vs Python feature parity")
+    ap.add_argument("--deals", type=int, default=200, help="Number of paired deals for teacher vs ADVANCED gate")
+    ap.add_argument("--seed", type=int, default=20261215)
+    ap.add_argument("--skip-teacher", action="store_true", help="Only run C++ vs Python feature parity check")
+    args = ap.parse_args()
+
+    verify_features(n_states=args.states)
+    if not args.skip_teacher:
+        teacher_root = pathlib.Path(args.teachers_dir) if args.teachers_dir else default_teachers_dir(args.workdir)
+        for kind in ["douzero_WP", "douzero_ADP"]:
+            evaluate_teacher_vs_advanced(str(teacher_root / kind), deals=args.deals, seed=args.seed)

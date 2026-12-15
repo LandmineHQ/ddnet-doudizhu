@@ -158,3 +158,43 @@ class OmniscientCritic(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 non-play decision heads (BIDDING / ROBBING / REVEAL / DOUBLE)
+# ---------------------------------------------------------------------------
+
+PHASE_NAMES = ["bid", "rob", "reveal", "double"]
+PHASE_SPECS = {
+    "bid": (120, 8),
+    "rob": (128, 4),
+    "reveal": (176, 4),
+    "double": (292, 4),
+}
+PHASE_HIDDEN_DIM = 192
+
+
+class PhaseDecisionNet(nn.Module):
+    """Compact residual MLP predicting per-action [ev_norm, wp_logit] for one phase."""
+
+    def __init__(self, in_dim: int, out_dim: int, hidden_dim: int = PHASE_HIDDEN_DIM, dropout: float = 0.0):
+        super().__init__()
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.hidden_dim = hidden_dim
+        self.dropout = float(dropout)
+        self.fc1 = nn.Linear(in_dim, hidden_dim)
+        self.b1_fc1 = nn.Linear(hidden_dim, hidden_dim)
+        self.b1_fc2 = nn.Linear(hidden_dim, hidden_dim)
+        self.fc_out = nn.Linear(hidden_dim, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h0 = F.relu(self.fc1(x))
+        if self.dropout > 0.0 and self.training:
+            h0_d = F.dropout(h0, p=self.dropout, training=True)
+            t = F.dropout(F.relu(self.b1_fc1(h0_d)), p=self.dropout, training=True)
+            h1 = F.relu(h0 + self.b1_fc2(t))
+            h1 = F.dropout(h1, p=self.dropout, training=True)
+            return self.fc_out(h1)
+        h1 = F.relu(h0 + self.b1_fc2(F.relu(self.b1_fc1(h0))))
+        return self.fc_out(h1)

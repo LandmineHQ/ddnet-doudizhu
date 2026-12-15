@@ -21,6 +21,7 @@ docs/.vitepress/dist/
 # demand. The published run path uses data/autoexec_server.cfg instead, and the
 # documentation pages quote the measurements, not the raw files.
 bohrium/
+ai_work/
 
 bundle/
 !/other/bundle/

@@ -1186,7 +1186,6 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 		Fp32ArgmaxMatch += (Argmax == ExpectedArgmax ? 1 : 0);
 		TotalEvaluated++;
 	}
-	json_value_free(pRoot);
 	EXPECT_LT(MaxDiffQuant, 1e-4) << "C++ INT8 differs from Python quant replica";
 	EXPECT_LT(MaxDiffFp32Wp, 0.04) << "INT8 WP drift exceeds tolerance";
 	EXPECT_LT(MaxDiffFp32Score, 0.04) << "INT8 combined score drift exceeds tolerance";
@@ -1194,6 +1193,71 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 	EXPECT_EQ(QuantArgmaxMatch, TotalEvaluated);
 	EXPECT_GE(Fp32ArgmaxMatch * 100, TotalEvaluated * 95)
 		<< "C++ argmax agreement with FP32: " << Fp32ArgmaxMatch << "/" << TotalEvaluated;
+
+	if(pModel->HasPhaseModels())
+	{
+		EXPECT_EQ(pModel->FormatVersion(), 2);
+		EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::BID), BID_FEATURE_DIM);
+		EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::BID), 8);
+		EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::ROB), ROB_FEATURE_DIM);
+		EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::ROB), 4);
+		EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::REVEAL), REVEAL_FEATURE_DIM);
+		EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::REVEAL), 4);
+		EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::DOUBLE), DOUBLE_FEATURE_DIM);
+		EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::DOUBLE), 4);
+
+		const json_value *pPhaseFixtures = json_object_get(pRoot, "phase_fixtures");
+		ASSERT_NE(pPhaseFixtures, nullptr) << "v2 model requires phase_fixtures in reference json";
+		ASSERT_EQ(pPhaseFixtures->type, json_array);
+		const int NumPhaseFixtures = json_array_length(pPhaseFixtures);
+		ASSERT_GE(NumPhaseFixtures, 4);
+		double PhaseMaxQuantDiff = 0.0;
+		double PhaseMaxFp32EvDiff = 0.0;
+		double PhaseMaxFp32WpDiff = 0.0;
+		for(int Index = 0; Index < NumPhaseFixtures; Index++)
+		{
+			const json_value *pFix = json_array_get(pPhaseFixtures, Index);
+			ASSERT_NE(pFix, nullptr);
+			const int HeadIdx = static_cast<int>(AsDouble(json_object_get(pFix, "head")));
+			ASSERT_GE(HeadIdx, 0);
+			ASSERT_LT(HeadIdx, static_cast<int>(EPhaseHead::COUNT));
+			const EPhaseHead Head = static_cast<EPhaseHead>(HeadIdx);
+			const json_value *pFeat = json_object_get(pFix, "features");
+			const json_value *pFp32 = json_object_get(pFix, "fp32");
+			const json_value *pQuantPy = json_object_get(pFix, "quant_py");
+			ASSERT_NE(pFeat, nullptr);
+			ASSERT_NE(pFp32, nullptr);
+			ASSERT_NE(pQuantPy, nullptr);
+			const int InDim = pModel->PhaseInDim(Head);
+			const int OutDim = pModel->PhaseOutDim(Head);
+			ASSERT_EQ(json_array_length(pFeat), InDim);
+			ASSERT_EQ(json_array_length(pFp32), OutDim);
+			ASSERT_EQ(json_array_length(pQuantPy), OutDim);
+			std::vector<float> Feat(static_cast<size_t>(InDim));
+			for(int f = 0; f < InDim; f++)
+				Feat[static_cast<size_t>(f)] = static_cast<float>(AsDouble(json_array_get(pFeat, f)));
+			std::vector<float> Out(static_cast<size_t>(OutDim), 0.0f);
+			ASSERT_TRUE(pModel->EvaluatePhaseRaw(Head, Feat.data(), Out.data()));
+			for(int o = 0; o < OutDim; o++)
+			{
+				const double QPy = AsDouble(json_array_get(pQuantPy, o));
+				const double Fp = AsDouble(json_array_get(pFp32, o));
+				PhaseMaxQuantDiff = std::max(PhaseMaxQuantDiff, std::fabs(static_cast<double>(Out[o]) - QPy));
+				if(o % 2 == 0)
+					PhaseMaxFp32EvDiff = std::max(PhaseMaxFp32EvDiff, std::fabs(static_cast<double>(Out[o]) - Fp));
+				else
+				{
+					const double SigOut = 1.0 / (1.0 + std::exp(-static_cast<double>(Out[o])));
+					const double SigFp = 1.0 / (1.0 + std::exp(-Fp));
+					PhaseMaxFp32WpDiff = std::max(PhaseMaxFp32WpDiff, std::fabs(SigOut - SigFp));
+				}
+			}
+		}
+		EXPECT_LT(PhaseMaxQuantDiff, 1e-4) << "C++ INT8 phase head differs from Python quant replica";
+		EXPECT_LT(PhaseMaxFp32EvDiff, 0.25) << "INT8 phase EV drift exceeds tolerance";
+		EXPECT_LT(PhaseMaxFp32WpDiff, 0.04) << "INT8 phase WP drift exceeds tolerance";
+	}
+	json_value_free(pRoot);
 }
 
 TEST(DouDizhuExpert, NeuralFeatureEncoderMatchesPublicContract)
@@ -1388,5 +1452,236 @@ TEST(DouDizhuExpert, MissingOrCorruptModelFallback)
 	Settings.m_NodeBudget = 1500;
 	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 99);
 	EXPECT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+}
+
+TEST(DouDizhuExpert, PhaseFeatureExtractorsRespectPublicContract)
+{
+	// Verify that BID/ROB/REVEAL/DOUBLE feature extractors never leak unrevealed
+	// opponent hands or unpublic bottom cards.
+	CTableSession Session;
+	const uint64_t aSeed[2] = {0x1122334455667788ULL, 0x99AABBCCDDEEFF01ULL};
+	ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	ASSERT_EQ(Session.State(), ESessionState::BIDDING);
+
+	// 1. BIDDING: unpublic bottom & unrevealed hands must not alter features
+	{
+		const int Seat = Session.ActingSeat();
+		CBotObservation A = ObservationFromSession(Session, Seat);
+		CBotObservation B = A;
+		B.m_BottomPublic = false;
+		B.m_BottomCards = MakeCards({RANK_RED_JOKER, RANK_BLACK_JOKER, RANK_TWO});
+		const int Other = (Seat + 1) % 3;
+		B.m_aRevealed[Other] = false;
+		B.m_aPublicHands[Other] = MakeCards({RANK_TWO, RANK_TWO, RANK_TWO, RANK_TWO});
+		float aFA[BID_FEATURE_DIM] = {}, aFB[BID_FEATURE_DIM] = {};
+		ExtractBidFeatures(A, aFA);
+		ExtractBidFeatures(B, aFB);
+		EXPECT_EQ(std::memcmp(aFA, aFB, sizeof(aFA)), 0);
+	}
+
+	ASSERT_TRUE(Session.Bid(Session.ActingSeat(), 1));
+	ASSERT_TRUE(Session.Bid(Session.ActingSeat(), 2));
+	ASSERT_TRUE(Session.Bid(Session.ActingSeat(), 0));
+	ASSERT_EQ(Session.State(), ESessionState::ROBBING);
+
+	// 2. ROBBING: unpublic bottom & unrevealed hands must not alter features
+	{
+		const int Seat = Session.ActingSeat();
+		CBotObservation A = ObservationFromSession(Session, Seat);
+		CBotObservation B = A;
+		B.m_BottomPublic = false;
+		B.m_BottomCards = MakeCards({RANK_ACE, RANK_ACE, RANK_ACE});
+		const int Other = (Seat + 1) % 3;
+		B.m_aRevealed[Other] = false;
+		B.m_aPublicHands[Other] = MakeCards({RANK_KING, RANK_KING, RANK_KING, RANK_KING});
+		float aFA[ROB_FEATURE_DIM] = {}, aFB[ROB_FEATURE_DIM] = {};
+		ExtractRobFeatures(A, aFA);
+		ExtractRobFeatures(B, aFB);
+		EXPECT_EQ(std::memcmp(aFA, aFB, sizeof(aFA)), 0);
+	}
+
+	while(Session.State() == ESessionState::ROBBING)
+		ASSERT_TRUE(Session.DeclineRob(Session.ActingSeat()));
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	ASSERT_EQ(Session.State(), ESessionState::REVEAL);
+
+	// 3. REVEAL: unrevealed opponent hands must not alter features
+	{
+		const int Seat = Session.ActingSeat();
+		CBotObservation A = ObservationFromSession(Session, Seat);
+		CBotObservation B = A;
+		const int Other = (Seat + 1) % 3;
+		B.m_aRevealed[Other] = false;
+		B.m_aPublicHands[Other] = MakeCards({RANK_QUEEN, RANK_QUEEN, RANK_QUEEN, RANK_QUEEN});
+		float aFA[REVEAL_FEATURE_DIM] = {}, aFB[REVEAL_FEATURE_DIM] = {};
+		ExtractRevealFeatures(A, aFA);
+		ExtractRevealFeatures(B, aFB);
+		EXPECT_EQ(std::memcmp(aFA, aFB, sizeof(aFA)), 0);
+	}
+
+	ASSERT_TRUE(Session.DeclineReveal());
+	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+	// Advance landlord's first play so a farmer acts with CanDouble=true
+	const int Landlord = Session.LandlordSeat();
+	{
+		const CBotObservation LObs = ObservationFromSession(Session, Landlord);
+		const CBotDecision LDec = ChooseBotAction(LObs, EBotLevel::BASIC, CBotSearchSettings(), 1);
+		ASSERT_EQ(LDec.m_Action.m_Type, EActionType::PLAY);
+		ASSERT_TRUE(Session.Play(Landlord, LDec.m_Action.m_Cards));
+	}
+	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+	const int Farmer = Session.ActingSeat();
+	ASSERT_NE(Farmer, Landlord);
+	ASSERT_TRUE(Session.CanDouble(Farmer));
+
+	// 4. DOUBLE: unrevealed landlord hand must NOT leak; revealed landlord hand MUST appear
+	{
+		CBotObservation A = ObservationFromSession(Session, Farmer);
+		CBotObservation B = A;
+		B.m_aRevealed[Landlord] = false;
+		B.m_aPublicHands[Landlord] = MakeCards({RANK_TWO, RANK_TWO, RANK_RED_JOKER, RANK_BLACK_JOKER});
+		float aFA[DOUBLE_FEATURE_DIM] = {}, aFB[DOUBLE_FEATURE_DIM] = {};
+		ExtractDoubleFeatures(A, aFA);
+		ExtractDoubleFeatures(B, aFB);
+		EXPECT_EQ(std::memcmp(aFA, aFB, sizeof(aFA)), 0);
+
+		CBotObservation C = A;
+		C.m_aRevealed[Landlord] = true;
+		C.m_aPublicHands[Landlord] = MakeCards({RANK_TWO, RANK_TWO, RANK_RED_JOKER});
+		float aFC[DOUBLE_FEATURE_DIM] = {};
+		ExtractDoubleFeatures(C, aFC);
+		EXPECT_FLOAT_EQ(aFC[150 + static_cast<int>(RANK_TWO) * 4 + 0], 1.0f);
+		EXPECT_FLOAT_EQ(aFC[150 + static_cast<int>(RANK_TWO) * 4 + 1], 1.0f);
+		EXPECT_FLOAT_EQ(aFC[150 + static_cast<int>(RANK_TWO) * 4 + 2], 0.0f);
+		EXPECT_FLOAT_EQ(aFC[150 + 53], 1.0f);
+		EXPECT_FLOAT_EQ(aFC[260], 1.0f);
+	}
+}
+
+TEST(DouDizhuExpert, PhaseDecisionsLegalDeterministicAndFallbackSafe)
+{
+	std::string BinPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath));
+	SScopedExpertModel ModelGuard(BinPath);
+
+	for(int Deal = 0; Deal < 12; Deal++)
+	{
+		CTableSession Session;
+		const uint64_t aSeed[2] = {0xABCD0001ULL + static_cast<uint64_t>(Deal) * 7919ULL,
+			0x12340009ULL ^ (static_cast<uint64_t>(Deal) * 104729ULL)};
+		ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+		for(int Seat = 0; Seat < 3; Seat++)
+			Session.SetBot(Seat, true);
+		ASSERT_TRUE(Session.TryStartFullTable());
+
+		int Guard = 0;
+		while(Session.State() != ESessionState::LOBBY && Session.State() != ESessionState::PLAYING && ++Guard < 200)
+		{
+			const ESessionState State = Session.State();
+			if(State == ESessionState::DEALING || State == ESessionState::BOTTOM_REVEAL)
+			{
+				Session.Tick();
+				continue;
+			}
+			const int Seat = Session.ActingSeat();
+			ASSERT_GE(Seat, 0);
+			const CBotObservation Obs = ObservationFromSession(Session, Seat);
+			const CBotDecision D1 = ChooseBotAction(Obs, EBotLevel::EXPERT, CBotSearchSettings(), 55 + Deal);
+			const CBotDecision D2 = ChooseBotAction(Obs, EBotLevel::EXPERT, CBotSearchSettings(), 55 + Deal);
+			EXPECT_TRUE(SameAction(D1.m_Action, D2.m_Action));
+
+			char aErr[128] = "";
+			if(State == ESessionState::BIDDING)
+			{
+				ASSERT_EQ(D1.m_Action.m_Type, EActionType::BID);
+				EXPECT_TRUE(D1.m_Action.m_Value == 0 ||
+					(D1.m_Action.m_Value > Obs.m_HighestBid && D1.m_Action.m_Value <= 3));
+				ASSERT_TRUE(Session.Bid(Seat, D1.m_Action.m_Value, aErr, sizeof(aErr))) << aErr;
+			}
+			else if(State == ESessionState::ROBBING)
+			{
+				ASSERT_TRUE(D1.m_Action.m_Type == EActionType::ROB ||
+					D1.m_Action.m_Type == EActionType::DECLINE_ROB);
+				if(D1.m_Action.m_Type == EActionType::ROB)
+					ASSERT_TRUE(Session.Rob(Seat, aErr, sizeof(aErr))) << aErr;
+				else
+					ASSERT_TRUE(Session.DeclineRob(Seat, aErr, sizeof(aErr))) << aErr;
+			}
+			else if(State == ESessionState::REVEAL)
+			{
+				ASSERT_TRUE(D1.m_Action.m_Type == EActionType::REVEAL ||
+					D1.m_Action.m_Type == EActionType::PASS);
+				if(D1.m_Action.m_Type == EActionType::REVEAL)
+					ASSERT_TRUE(Session.Reveal(Seat, aErr, sizeof(aErr))) << aErr;
+				else
+					ASSERT_TRUE(Session.DeclineReveal(aErr, sizeof(aErr))) << aErr;
+			}
+		}
+
+		if(Session.State() == ESessionState::PLAYING)
+		{
+			// Landlord must never double
+			const int L = Session.LandlordSeat();
+			CBotObservation LObs = ObservationFromSession(Session, L);
+			EXPECT_FALSE(BotWantsToDouble(LObs, EBotLevel::EXPERT));
+
+			// Farmer double must be deterministic and obey m_CanDouble / m_FarmerDoubleEnabled
+			const int F = (L + 1) % 3;
+			CBotObservation FObs = ObservationFromSession(Session, F);
+			const bool W1 = BotWantsToDouble(FObs, EBotLevel::EXPERT);
+			const bool W2 = BotWantsToDouble(FObs, EBotLevel::EXPERT);
+			EXPECT_EQ(W1, W2);
+			FObs.m_CanDouble = false;
+			EXPECT_FALSE(BotWantsToDouble(FObs, EBotLevel::EXPERT));
+			FObs.m_CanDouble = true;
+			FObs.m_FarmerDoubleEnabled = false;
+			EXPECT_FALSE(BotWantsToDouble(FObs, EBotLevel::EXPERT));
+		}
+	}
+
+	// Safety guardrails: disabled rob / disabled reveal must always decline
+	{
+		CBotObservation RobDisabled;
+		RobDisabled.m_Seat = 1;
+		RobDisabled.m_SeatCount = 3;
+		RobDisabled.m_State = ESessionState::ROBBING;
+		RobDisabled.m_RobEnabled = false;
+		RobDisabled.m_LandlordCandidate = 0;
+		RobDisabled.m_Hand = MakeCards({RANK_RED_JOKER, RANK_BLACK_JOKER, RANK_TWO, RANK_TWO, RANK_TWO, RANK_TWO});
+		const CBotDecision D = ChooseBotAction(RobDisabled, EBotLevel::EXPERT, CBotSearchSettings(), 1);
+		EXPECT_EQ(D.m_Action.m_Type, EActionType::DECLINE_ROB);
+
+		CBotObservation RevDisabled;
+		RevDisabled.m_Seat = 0;
+		RevDisabled.m_SeatCount = 3;
+		RevDisabled.m_State = ESessionState::REVEAL;
+		RevDisabled.m_LandlordSeat = 0;
+		RevDisabled.m_CanReveal = false;
+		RevDisabled.m_Hand = MakeCards({RANK_RED_JOKER, RANK_BLACK_JOKER, RANK_TWO, RANK_TWO, RANK_TWO, RANK_TWO});
+		const CBotDecision DR = ChooseBotAction(RevDisabled, EBotLevel::EXPERT, CBotSearchSettings(), 1);
+		EXPECT_EQ(DR.m_Action.m_Type, EActionType::PASS);
+	}
+
+	// Without a loaded model, EXPERT non-play actions fall back identically to heuristic
+	{
+		SScopedExpertModel EmptyGuard("");
+		CBotObservation BidObs;
+		BidObs.m_Seat = 0;
+		BidObs.m_SeatCount = 3;
+		BidObs.m_State = ESessionState::BIDDING;
+		BidObs.m_HighestBid = 0;
+		BidObs.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SEVEN,
+			RANK_TWO, RANK_TWO, RANK_TWO, RANK_BLACK_JOKER, RANK_RED_JOKER,
+			RANK_ACE, RANK_ACE, RANK_KING, RANK_KING, RANK_QUEEN, RANK_JACK, RANK_TEN});
+		const CBotDecision EDec = ChooseBotAction(BidObs, EBotLevel::EXPERT, CBotSearchSettings(), 7);
+		const CBotDecision BDec = ChooseBotAction(BidObs, EBotLevel::BASIC, CBotSearchSettings(), 7);
+		EXPECT_TRUE(SameAction(EDec.m_Action, BDec.m_Action));
+	}
 }
 } // namespace

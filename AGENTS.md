@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta14`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta15`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -14,10 +14,13 @@ DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户
 
 ```
 src/game/server/gamemodes/doudizhu.{h,cpp}   控制器：流程、输入、快照、聊天命令
-src/game/server/doudizhu/                    模组内部：规则、牌局、投影、材质、验证、语言
+src/game/server/doudizhu/                    模组内部：规则、牌局、投影、材质、验证、语言、三档 AI 与纯 C++17 神经推理
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
+src/test/fixtures/doudizhu_ai_ref.json       DDZ-Net INT8 数值一致性参考夹具
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
+tools/doudizhu_ai/                           专家档 AI 离线训练框架：蒸馏、RL 后训练、反事实阶段头生成/训练、INT8 导出与对比
+data/doudizhu_ai.bin                         DDZNN01 v2 INT8 专家档权重（约 3.76 MB，纯 C++17 加载，可选，署名见 license.txt）
 data/skins/                                  109 张 ddz1_*.png（每语言房间加载 84 张），唯一规范来源
 data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
@@ -42,6 +45,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
 - MinGW 交叉编译 Rust 时必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
+- 离线 AI 与基准 CMake 目标（`doudizhu_bot_benchmark`、`doudizhu_sim`、`doudizhu_phase2_datagen`）均标记 `EXCLUDE_FROM_ALL`，不影响默认构建与发布包；训练框架用法见 `tools/doudizhu_ai/README.md`。
 
 ## 三、测试
 
@@ -130,7 +134,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 六之二、三档 AI、托管与道具
 
-- 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。EXPERT 仍只用 `CBotObservation` 公开信息，享受固定搜索预算与 `(world,playout)→candidate` 公平 rollout 调度，不读取其他手牌。
+- 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。`BASIC` 用启发式前瞻，`ADVANCED` 用公开信息确定化多世界搜索（两档行为由 `BasicAndAdvancedGoldenDecision` 冻结）。`EXPERT` 加载随服务端分发的 `data/doudizhu_ai.bin`（`DDZNN01` v2，约 3.76 MB，CRC32 校验，纯 C++17 零外部 ML 运行时依赖）：出牌阶段使用 3 角色因子化 `DDZ-Net`（LSTM + 残差主干 + `[WP, ADP]` 双输出）叠加精确残局覆盖（明牌总牌数 ≤14 由 54 张守恒推导精确求解，未明牌总牌数 ≤9 多世界精确求解融合），叫分/抢地主/明牌/加倍四个阶段使用学习型残差 MLP 头加风控护栏（`WP_BONUS=0.8`、抢地主 `ΔEV>0.30`、明牌 `ΔEV>0.80 && WP≥0.65`、加倍 `ΔEV>0.50 && WP≥0.58`）；模型缺失/校验失败/v1 时自动回退内置纯 C++17 搜索与启发式。三档均严格只读 `CBotObservation` 公开字段，绝不访问未公开的他人手牌。离线训练/蒸馏/RL/反事实数据生成与导出工具在 `tools/doudizhu_ai/`，DouZero Apache-2.0 署名在 `license.txt`。
 - 托管：`m_aSeatDelegate` 保留真人 `client id`、手牌、座位、`m_aSeatOwnerName` 与积分；`IsSeatDriven` 驱动 `DriveBotSeat`。真人在座时显示独立 `Auto`/`Resume` 按钮（逻辑槽借用 `OpponentBack(0,0)`，不增 `CVisualId::COUNT`，坐标 `(-96,-84)`），F3 `ddz_delegate` 为备用入口；托管时阶段按钮隐藏但手牌可见，不把真人名字改成 AI 名。`OnReset`/`TryJoinTable`/`ReleaseSeatToLobby`/`HandOffSeat`/`OnPlayerDisconnect`/`ResetClientFlow` 清 delegate。
 - 原生粒子/状态：只用事件型 `CreatePlayerSpawn`（上桌）、`CreateDeath`（下桌，ClientId 传原真人）、`CreateBirthdayEffect`（托管开启）、`CreateFinishEffect`（恢复）、`CreateHammerHit`（命中），每个真实 viewer 建 `CClientMask` 并按自身 flow 的 `TABLE_ORIGIN` 或 `LOBBY_ORIGIN` 算坐标；禁止 `CreateExplosion`（会遍历角色并可能 `TakeDamage`）。
 - 道具：鸡蛋 10 豆、西红柿 25 豆，可重复使用、允许扣成负数、无最低余额门槛。旁观者可点有效桌上三座或前五真实旁观头像；上桌玩家可点旁观头像（自己的 Auto/Resume 优先）；空座、超出前五的 overflow 与无效目标不能购买。购买只在 FirePressed 边沿提交，每客户端同一时刻最多一个 pending；未 loaded 或队列满拒绝。
@@ -203,5 +207,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 架构与投影机制：`docs/doudizhu/architecture.md`
 - 界面、视角与输入：`docs/doudizhu/presentation.md`
 - 地图与材质打包：`docs/doudizhu/assets.md`
+- AI 档位、神经专家与实测：`docs/doudizhu/ai.md`
+- AI 离线训练、蒸馏与后训练框架：`tools/doudizhu_ai/README.md`
 - 测试与已验证边界：`docs/doudizhu/testing.md`
 - 部署与本地构建：`docs/doudizhu/quick-start.md`

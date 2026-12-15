@@ -58,6 +58,40 @@ struct SRoleModel
 	SQuantLinear m_a_out;
 };
 
+struct SPhaseModel
+{
+	int m_InDim = 0;
+	int m_OutDim = 0;
+	SQuantLinear m_fc1;
+	SQuantLinear m_b1_fc1;
+	SQuantLinear m_b1_fc2;
+	SQuantLinear m_fc_out;
+};
+
+int ExpectedPhaseInDim(EPhaseHead Head)
+{
+	switch(Head)
+	{
+	case EPhaseHead::BID: return BID_FEATURE_DIM;
+	case EPhaseHead::ROB: return ROB_FEATURE_DIM;
+	case EPhaseHead::REVEAL: return REVEAL_FEATURE_DIM;
+	case EPhaseHead::DOUBLE: return DOUBLE_FEATURE_DIM;
+	default: return 0;
+	}
+}
+
+int ExpectedPhaseOutDim(EPhaseHead Head)
+{
+	switch(Head)
+	{
+	case EPhaseHead::BID: return 8;
+	case EPhaseHead::ROB: return 4;
+	case EPhaseHead::REVEAL: return 4;
+	case EPhaseHead::DOUBLE: return 4;
+	default: return 0;
+	}
+}
+
 uint32_t ReadU32(const uint8_t *p, size_t &Offset, size_t Limit)
 {
 	if(Offset + 4 > Limit)
@@ -343,11 +377,19 @@ uint32_t ComputeCrc32(const uint8_t *pData, size_t Size)
 
 struct CBotNeuralModel::SImpl
 {
+	int m_Version = 1;
 	std::vector<SRoleModel> m_aRoles;
+	bool m_HasPhases = false;
+	SPhaseModel m_aPhases[static_cast<int>(EPhaseHead::COUNT)];
 };
 
 CBotNeuralModel::CBotNeuralModel() : m_pImpl(new SImpl()) {}
 CBotNeuralModel::~CBotNeuralModel() = default;
+
+int CBotNeuralModel::FormatVersion() const
+{
+	return m_pImpl->m_Version;
+}
 
 int CBotNeuralModel::NumRoles() const
 {
@@ -359,6 +401,52 @@ int CBotNeuralModel::StateDim(int Role) const
 	if(Role < 0 || Role >= NumRoles())
 		return 0;
 	return m_pImpl->m_aRoles[Role].m_StateDim;
+}
+
+bool CBotNeuralModel::HasPhaseModels() const
+{
+	return m_pImpl->m_HasPhases;
+}
+
+int CBotNeuralModel::PhaseInDim(EPhaseHead Head) const
+{
+	const int Idx = static_cast<int>(Head);
+	if(!m_pImpl->m_HasPhases || Idx < 0 || Idx >= static_cast<int>(EPhaseHead::COUNT))
+		return 0;
+	return m_pImpl->m_aPhases[Idx].m_InDim;
+}
+
+int CBotNeuralModel::PhaseOutDim(EPhaseHead Head) const
+{
+	const int Idx = static_cast<int>(Head);
+	if(!m_pImpl->m_HasPhases || Idx < 0 || Idx >= static_cast<int>(EPhaseHead::COUNT))
+		return 0;
+	return m_pImpl->m_aPhases[Idx].m_OutDim;
+}
+
+bool CBotNeuralModel::EvaluatePhaseRaw(EPhaseHead Head, const float *pFeatures, float *pOutValues) const
+{
+	const int Idx = static_cast<int>(Head);
+	if(!m_pImpl->m_HasPhases || Idx < 0 || Idx >= static_cast<int>(EPhaseHead::COUNT) || !pFeatures || !pOutValues)
+		return false;
+	const SPhaseModel &M = m_pImpl->m_aPhases[Idx];
+	if(M.m_InDim <= 0 || M.m_OutDim <= 0)
+		return false;
+
+	float H0[PHASE_HIDDEN_DIM];
+	ForwardLinearRelu(M.m_fc1, pFeatures, H0);
+
+	float Tmp[PHASE_HIDDEN_DIM];
+	float H1[PHASE_HIDDEN_DIM];
+	ForwardLinearRelu(M.m_b1_fc1, H0, Tmp);
+	ForwardLinear(M.m_b1_fc2, Tmp, H1);
+	for(int Index = 0; Index < PHASE_HIDDEN_DIM; Index++)
+	{
+		const float V = H0[Index] + H1[Index];
+		H1[Index] = V > 0.0f ? V : 0.0f;
+	}
+	ForwardLinear(M.m_fc_out, H1, pOutValues);
+	return true;
 }
 
 bool CBotNeuralModel::EvaluateRaw(int Role, const float *pZ, const float *pXState,
@@ -761,6 +849,507 @@ bool CBotNeuralModel::EvaluateObservation(const CBotObservation &Observation,
 	return true;
 }
 
+namespace
+{
+void FillHandSummaryNN(const CCardList &Hand, float *pOut)
+{
+	for(int Index = 0; Index < 96; Index++)
+		pOut[Index] = 0.0f;
+
+	int aCounts[15] = {};
+	for(const CCard &Card : Hand)
+	{
+		if(Card.m_Rank < RANK_COUNT)
+			aCounts[Card.m_Rank]++;
+	}
+	CountsToArrayNN(aCounts, pOut);
+
+	for(int Rank = 0; Rank < 13; Rank++)
+		pOut[54 + Rank] = static_cast<float>(aCounts[Rank]) / 4.0f;
+	pOut[54 + 13] = static_cast<float>(aCounts[RANK_BLACK_JOKER]);
+	pOut[54 + 14] = static_cast<float>(aCounts[RANK_RED_JOKER]);
+
+	const int EstPlays = EstimateRemainingPlays(Hand);
+	const int Strength = HandStrength(Hand);
+	pOut[69] = static_cast<float>(EstPlays) / 12.0f;
+	pOut[70] = static_cast<float>(Strength) / 40.0f;
+	pOut[71] = static_cast<float>(Hand.size()) / 20.0f;
+
+	int Singles = 0;
+	int Pairs = 0;
+	int Trios = 0;
+	int Bombs = 0;
+	for(int Rank = 0; Rank < 15; Rank++)
+	{
+		if(aCounts[Rank] == 1)
+			Singles++;
+		else if(aCounts[Rank] == 2)
+			Pairs++;
+		else if(aCounts[Rank] == 3)
+			Trios++;
+		else if(aCounts[Rank] == 4)
+			Bombs++;
+	}
+	pOut[72] = static_cast<float>(Singles) / 15.0f;
+	pOut[73] = static_cast<float>(Pairs) / 10.0f;
+	pOut[74] = static_cast<float>(Trios) / 6.0f;
+	pOut[75] = static_cast<float>(Bombs) / 4.0f;
+
+	const bool HasBlack = aCounts[RANK_BLACK_JOKER] > 0;
+	const bool HasRed = aCounts[RANK_RED_JOKER] > 0;
+	const bool HasRocket = HasBlack && HasRed;
+	pOut[76] = HasRocket ? 1.0f : 0.0f;
+	pOut[77] = HasRed ? 1.0f : 0.0f;
+	pOut[78] = HasBlack ? 1.0f : 0.0f;
+
+	const int Twos = aCounts[RANK_TWO];
+	const int Aces = aCounts[RANK_ACE];
+	const int Kings = aCounts[RANK_KING];
+	const int Jokers = (HasBlack ? 1 : 0) + (HasRed ? 1 : 0);
+	pOut[79] = static_cast<float>(Twos) / 4.0f;
+	pOut[80] = static_cast<float>(Aces) / 4.0f;
+	pOut[81] = static_cast<float>(Kings) / 4.0f;
+	pOut[82] = static_cast<float>(Aces + Twos + Jokers) / 10.0f;
+
+	bool aInStraight[12] = {};
+	bool aInPairStraight[12] = {};
+	int MaxStraight = 0;
+	int MaxPairStraight = 0;
+	int MaxAirplane = 0;
+
+	for(int Start = 0; Start < 12;)
+	{
+		if(aCounts[Start] < 1)
+		{
+			Start++;
+			continue;
+		}
+		int End = Start;
+		while(End + 1 < 12 && aCounts[End + 1] >= 1)
+			End++;
+		const int Len = End - Start + 1;
+		if(Len >= 5)
+		{
+			MaxStraight = std::max(MaxStraight, Len);
+			for(int Rank = std::max(0, Start); Rank <= std::min(11, End); Rank++)
+				aInStraight[Rank] = true;
+		}
+		Start = End + 1;
+	}
+	for(int Start = 0; Start < 12;)
+	{
+		if(aCounts[Start] < 2)
+		{
+			Start++;
+			continue;
+		}
+		int End = Start;
+		while(End + 1 < 12 && aCounts[End + 1] >= 2)
+			End++;
+		const int Len = End - Start + 1;
+		if(Len >= 3)
+		{
+			MaxPairStraight = std::max(MaxPairStraight, Len);
+			for(int Rank = std::max(0, Start); Rank <= std::min(11, End); Rank++)
+				aInPairStraight[Rank] = true;
+		}
+		Start = End + 1;
+	}
+	for(int Start = 0; Start < 12;)
+	{
+		if(aCounts[Start] < 3)
+		{
+			Start++;
+			continue;
+		}
+		int End = Start;
+		while(End + 1 < 12 && aCounts[End + 1] >= 3)
+			End++;
+		const int Len = End - Start + 1;
+		if(Len >= 2)
+			MaxAirplane = std::max(MaxAirplane, Len);
+		Start = End + 1;
+	}
+
+	pOut[83] = static_cast<float>(MaxStraight) / 12.0f;
+	pOut[84] = static_cast<float>(MaxPairStraight) / 10.0f;
+	pOut[85] = static_cast<float>(MaxAirplane) / 6.0f;
+
+	int LowSingles = 0;
+	int LowPairs = 0;
+	for(int Rank = 0; Rank <= 7; Rank++)
+	{
+		if(aCounts[Rank] == 1 && !aInStraight[Rank])
+			LowSingles++;
+		else if(aCounts[Rank] == 2 && !aInPairStraight[Rank])
+			LowPairs++;
+	}
+	pOut[86] = static_cast<float>(LowSingles) / 10.0f;
+	pOut[87] = static_cast<float>(LowPairs) / 8.0f;
+	pOut[88] = static_cast<float>(Trios - LowSingles - LowPairs) / 6.0f;
+	pOut[89] = (3.0f * static_cast<float>(HasRed ? 1 : 0) +
+		2.0f * static_cast<float>(HasBlack ? 1 : 0) +
+		1.5f * static_cast<float>(Twos) +
+		0.6f * static_cast<float>(Aces) +
+		2.5f * static_cast<float>(Bombs)) / 10.0f;
+
+	int HighTrios = 0;
+	int HighPairs = 0;
+	for(int Rank = 8; Rank <= 12; Rank++)
+	{
+		if(aCounts[Rank] >= 3)
+			HighTrios++;
+		else if(aCounts[Rank] == 2)
+			HighPairs++;
+	}
+	pOut[90] = static_cast<float>(HighTrios) / 4.0f;
+	pOut[91] = static_cast<float>(HighPairs) / 5.0f;
+
+	int ConnectedCards = 0;
+	int VoidRanks = 0;
+	int TinySingles = 0;
+	for(int Rank = 0; Rank < 12; Rank++)
+	{
+		if(aInStraight[Rank] || aInPairStraight[Rank])
+			ConnectedCards += aCounts[Rank];
+		if(aCounts[Rank] == 0)
+			VoidRanks++;
+		if(Rank <= 4 && aCounts[Rank] == 1 && !aInStraight[Rank])
+			TinySingles++;
+	}
+	pOut[92] = static_cast<float>(ConnectedCards) / 20.0f;
+	pOut[93] = static_cast<float>(VoidRanks) / 12.0f;
+	pOut[94] = static_cast<float>(TinySingles) / 5.0f;
+	pOut[95] = static_cast<float>(Bombs + (HasRocket ? 1 : 0)) / 4.0f;
+}
+
+float SafeLog2Mult(int MaxMult)
+{
+	return std::log2(static_cast<float>(std::max(1, MaxMult))) / 10.0f;
+}
+
+int BidBucket4(int BidVal)
+{
+	if(BidVal < 0)
+		return 0;
+	return std::min(3, BidVal + 1);
+}
+
+int BidBucket5(int BidVal)
+{
+	if(BidVal < 0)
+		return 0;
+	return std::min(4, BidVal + 1);
+}
+} // namespace
+
+void ExtractBidFeatures(const CBotObservation &Observation, float *pOut)
+{
+	for(int Index = 0; Index < BID_FEATURE_DIM; Index++)
+		pOut[Index] = 0.0f;
+	FillHandSummaryNN(Observation.m_Hand, pOut);
+
+	int aSeatBid[3] = {-1, -1, -1};
+	int BidCount = 0;
+	for(const CActionRecord &Rec : Observation.m_aHistory)
+	{
+		if(Rec.m_Type != EActionType::BID)
+			continue;
+		if(Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+			aSeatBid[Rec.m_Seat] = Rec.m_Value;
+		BidCount++;
+	}
+	const int Seat = std::max(0, std::min(2, Observation.m_Seat));
+	const int Prev1 = (Seat + 2) % 3;
+	const int Prev2 = (Seat + 1) % 3;
+
+	const int Pos = std::max(0, std::min(2, BidCount));
+	pOut[96 + Pos] = 1.0f;
+
+	const int Highest = std::max(0, std::min(2, Observation.m_HighestBid));
+	pOut[99 + Highest] = 1.0f;
+
+	pOut[102 + BidBucket4(aSeatBid[Prev1])] = 1.0f;
+	pOut[106 + BidBucket4(aSeatBid[Prev2])] = 1.0f;
+
+	pOut[110] = 1.0f;
+	pOut[111] = Observation.m_HighestBid < 1 ? 1.0f : 0.0f;
+	pOut[112] = Observation.m_HighestBid < 2 ? 1.0f : 0.0f;
+	pOut[113] = Observation.m_HighestBid < 3 ? 1.0f : 0.0f;
+
+	pOut[114] = Observation.m_RobEnabled ? 1.0f : 0.0f;
+	pOut[115] = Observation.m_RevealEnabled ? 1.0f : 0.0f;
+	pOut[116] = Observation.m_FarmerDoubleEnabled ? 1.0f : 0.0f;
+	pOut[117] = SafeLog2Mult(Observation.m_MaxMultiplier);
+	pOut[118] = static_cast<float>(2 - Pos) / 2.0f;
+	pOut[119] = (BidCount == 2 && Observation.m_HighestBid == 0) ? 1.0f : 0.0f;
+}
+
+void ExtractRobFeatures(const CBotObservation &Observation, float *pOut)
+{
+	for(int Index = 0; Index < ROB_FEATURE_DIM; Index++)
+		pOut[Index] = 0.0f;
+	FillHandSummaryNN(Observation.m_Hand, pOut);
+
+	int aSeatBid[3] = {-1, -1, -1};
+	int RobCount = 0;
+	int RobTurns = 0;
+	int FirstRobbed = -1;
+	for(const CActionRecord &Rec : Observation.m_aHistory)
+	{
+		if(Rec.m_Type == EActionType::BID && Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+			aSeatBid[Rec.m_Seat] = Rec.m_Value;
+		else if(Rec.m_Type == EActionType::ROB)
+		{
+			if(RobTurns == 0)
+				FirstRobbed = 1;
+			RobCount++;
+			RobTurns++;
+		}
+		else if(Rec.m_Type == EActionType::DECLINE_ROB)
+		{
+			if(RobTurns == 0)
+				FirstRobbed = 0;
+			RobTurns++;
+		}
+	}
+
+	const int Seat = std::max(0, std::min(2, Observation.m_Seat));
+	const int NextSeat = (Seat + 1) % 3;
+	const int PrevSeat = (Seat + 2) % 3;
+
+	const int HighestIdx = std::max(1, std::min(3, Observation.m_HighestBid)) - 1;
+	pOut[96 + HighestIdx] = 1.0f;
+	pOut[99 + std::max(0, std::min(2, RobCount))] = 1.0f;
+	pOut[102 + std::max(0, std::min(1, RobTurns))] = 1.0f;
+
+	pOut[104 + BidBucket4(aSeatBid[Seat])] = 1.0f;
+	pOut[108 + BidBucket5(aSeatBid[NextSeat])] = 1.0f;
+	pOut[113 + BidBucket5(aSeatBid[PrevSeat])] = 1.0f;
+
+	if(Observation.m_LandlordCandidate == NextSeat)
+		pOut[118] = 1.0f;
+	else if(Observation.m_LandlordCandidate == PrevSeat)
+		pOut[119] = 1.0f;
+
+	const int FirstBucket = FirstRobbed < 0 ? 0 : (FirstRobbed == 0 ? 1 : 2);
+	pOut[120 + FirstBucket] = 1.0f;
+
+	const int MaxMult = std::max(1, Observation.m_MaxMultiplier);
+	const int CurMult = std::min(MaxMult, std::max(1, Observation.m_HighestBid) * (1 << std::min(3, RobCount)));
+	pOut[123] = Observation.m_RevealEnabled ? 1.0f : 0.0f;
+	pOut[124] = Observation.m_FarmerDoubleEnabled ? 1.0f : 0.0f;
+	pOut[125] = SafeLog2Mult(MaxMult);
+	pOut[126] = static_cast<float>(CurMult) / 12.0f;
+	pOut[127] = (RobTurns == 0) ? 1.0f : 0.0f;
+}
+
+void ExtractRevealFeatures(const CBotObservation &Observation, float *pOut)
+{
+	for(int Index = 0; Index < REVEAL_FEATURE_DIM; Index++)
+		pOut[Index] = 0.0f;
+	FillHandSummaryNN(Observation.m_Hand, pOut);
+
+	if(Observation.m_BottomPublic && !Observation.m_BottomCards.empty())
+		CardsToArrayNN(Observation.m_BottomCards, pOut + 96);
+
+	int aSeatBid[3] = {-1, -1, -1};
+	bool aSeatRobbed[3] = {};
+	int RobCount = 0;
+	for(const CActionRecord &Rec : Observation.m_aHistory)
+	{
+		if(Rec.m_Type == EActionType::BID && Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+			aSeatBid[Rec.m_Seat] = Rec.m_Value;
+		else if(Rec.m_Type == EActionType::ROB)
+		{
+			if(Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+				aSeatRobbed[Rec.m_Seat] = true;
+			RobCount++;
+		}
+	}
+
+	const int Seat = std::max(0, std::min(2, Observation.m_Seat));
+	const int Down = (Seat + 1) % 3;
+	const int Up = (Seat + 2) % 3;
+
+	const int HighestIdx = std::max(1, std::min(3, Observation.m_HighestBid)) - 1;
+	pOut[150 + HighestIdx] = 1.0f;
+	pOut[153 + std::max(0, std::min(2, RobCount))] = 1.0f;
+
+	pOut[156 + BidBucket5(aSeatBid[Down])] = 1.0f;
+	pOut[161] = aSeatRobbed[Down] ? 1.0f : 0.0f;
+	pOut[162 + BidBucket5(aSeatBid[Up])] = 1.0f;
+	pOut[167] = aSeatRobbed[Up] ? 1.0f : 0.0f;
+
+	pOut[168] = aSeatRobbed[Seat] ? 0.0f : 1.0f;
+	pOut[169] = aSeatRobbed[Seat] ? 1.0f : 0.0f;
+
+	const int MaxMult = std::max(1, Observation.m_MaxMultiplier);
+	const int CurMult = std::min(MaxMult, std::max(1, Observation.m_HighestBid) * (1 << std::min(3, RobCount)));
+	pOut[170] = Observation.m_FarmerDoubleEnabled ? 1.0f : 0.0f;
+	pOut[171] = SafeLog2Mult(MaxMult);
+	pOut[172] = static_cast<float>(CurMult) / 16.0f;
+	pOut[173] = (CurMult * 2 > MaxMult) ? 1.0f : 0.0f;
+	pOut[174] = std::log2(std::max(1.0f, static_cast<float>(MaxMult) / static_cast<float>(std::max(1, CurMult)))) / 6.0f;
+	pOut[175] = Observation.m_CanReveal ? 1.0f : 0.0f;
+}
+
+void ExtractDoubleFeatures(const CBotObservation &Observation, float *pOut)
+{
+	for(int Index = 0; Index < DOUBLE_FEATURE_DIM; Index++)
+		pOut[Index] = 0.0f;
+	FillHandSummaryNN(Observation.m_Hand, pOut);
+
+	if(Observation.m_BottomPublic && !Observation.m_BottomCards.empty())
+		CardsToArrayNN(Observation.m_BottomCards, pOut + 96);
+
+	const int Seat = Observation.m_Seat;
+	const int L = Observation.m_LandlordSeat;
+	if(Seat < 0 || Seat >= 3 || L < 0 || L >= 3 || Seat == L)
+		return;
+
+	const int LDown = (L + 1) % 3;
+	const int LUp = (L + 2) % 3;
+	const int Mate = Seat == LDown ? LUp : LDown;
+
+	if(Observation.m_aRevealed[L] && !Observation.m_aPublicHands[L].empty())
+		CardsToArrayNN(Observation.m_aPublicHands[L], pOut + 150);
+
+	int aSeatBid[3] = {-1, -1, -1};
+	bool aSeatRobbed[3] = {};
+	int RobCount = 0;
+	int aPlayedSoFar[15] = {};
+	for(const CActionRecord &Rec : Observation.m_aHistory)
+	{
+		if(Rec.m_Type == EActionType::BID && Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+			aSeatBid[Rec.m_Seat] = Rec.m_Value;
+		else if(Rec.m_Type == EActionType::ROB)
+		{
+			if(Rec.m_Seat >= 0 && Rec.m_Seat < 3)
+				aSeatRobbed[Rec.m_Seat] = true;
+			RobCount++;
+		}
+		else if(Rec.m_Type == EActionType::PLAY)
+		{
+			for(const CCard &Card : Rec.m_Cards)
+			{
+				if(Card.m_Rank < RANK_COUNT)
+					aPlayedSoFar[Card.m_Rank]++;
+			}
+		}
+	}
+	CountsToArrayNN(aPlayedSoFar, pOut + 204);
+
+	pOut[258] = Seat == LDown ? 1.0f : 0.0f;
+	pOut[259] = Seat == LUp ? 1.0f : 0.0f;
+	pOut[260] = Observation.m_aRevealed[L] ? 1.0f : 0.0f;
+	pOut[261] = Observation.m_aDoubled[Mate] ? 1.0f : 0.0f;
+	pOut[262] = static_cast<float>(Observation.m_aHandCounts[L]) / 20.0f;
+	pOut[263] = static_cast<float>(Observation.m_aHandCounts[Mate]) / 17.0f;
+	pOut[264] = static_cast<float>(std::min(5, Observation.m_aPlayCounts[L])) / 5.0f;
+	pOut[265] = static_cast<float>(std::min(5, Observation.m_aPlayCounts[Mate])) / 5.0f;
+	pOut[266] = static_cast<float>(std::min(4, Observation.m_BombCount)) / 4.0f;
+
+	pOut[267] = Observation.m_RoundOpen ? 1.0f : 0.0f;
+	pOut[268] = (!Observation.m_RoundOpen && Observation.m_LastPlaySeat == Mate) ? 1.0f : 0.0f;
+	pOut[269] = !Observation.m_RoundOpen ?
+		std::min(10.0f, static_cast<float>(Observation.m_LastPlay.m_Cards.size())) / 10.0f :
+		0.0f;
+	pOut[270] = (!Observation.m_RoundOpen &&
+		(Observation.m_LastPlay.m_Combination == COMBO_BOMB ||
+			Observation.m_LastPlay.m_Combination == COMBO_ROCKET ||
+			Observation.m_LastPlay.m_MainRank >= RANK_TWO)) ?
+		1.0f :
+		0.0f;
+
+	const int HighestIdx = std::max(1, std::min(3, Observation.m_HighestBid)) - 1;
+	pOut[271 + HighestIdx] = 1.0f;
+	pOut[274 + std::max(0, std::min(2, RobCount))] = 1.0f;
+
+	pOut[277 + BidBucket5(aSeatBid[L])] = 1.0f;
+	pOut[282] = aSeatRobbed[L] ? 1.0f : 0.0f;
+	pOut[283 + BidBucket5(aSeatBid[Mate])] = 1.0f;
+	pOut[288] = aSeatRobbed[Mate] ? 1.0f : 0.0f;
+
+	const int MaxMult = std::max(1, Observation.m_MaxMultiplier);
+	const int Shift = std::min(6, RobCount + std::max(0, Observation.m_BombCount));
+	const int RevealFactor = Observation.m_aRevealed[L] ? 2 : 1;
+	const int CurMult = std::min(MaxMult, std::max(1, Observation.m_HighestBid) * (1 << Shift) * RevealFactor);
+	pOut[289] = static_cast<float>(std::min(64, CurMult)) / 16.0f;
+	pOut[290] = SafeLog2Mult(MaxMult);
+	pOut[291] = (Observation.m_aRevealed[L] && !Observation.m_aPublicHands[L].empty()) ?
+		static_cast<float>(EstimateRemainingPlays(Observation.m_aPublicHands[L])) / 12.0f :
+		0.0f;
+}
+
+bool CBotNeuralModel::EvaluateBid(const CBotObservation &Observation, float aOutEv[4], float aOutWp[4]) const
+{
+	if(!HasPhaseModels())
+		return false;
+	float aFeat[BID_FEATURE_DIM];
+	float aRaw[8];
+	ExtractBidFeatures(Observation, aFeat);
+	if(!EvaluatePhaseRaw(EPhaseHead::BID, aFeat, aRaw))
+		return false;
+	for(int Action = 0; Action < 4; Action++)
+	{
+		aOutEv[Action] = aRaw[Action * 2 + 0];
+		aOutWp[Action] = Sigmoid(aRaw[Action * 2 + 1]);
+	}
+	return true;
+}
+
+bool CBotNeuralModel::EvaluateRob(const CBotObservation &Observation, float aOutEv[2], float aOutWp[2]) const
+{
+	if(!HasPhaseModels())
+		return false;
+	float aFeat[ROB_FEATURE_DIM];
+	float aRaw[4];
+	ExtractRobFeatures(Observation, aFeat);
+	if(!EvaluatePhaseRaw(EPhaseHead::ROB, aFeat, aRaw))
+		return false;
+	for(int Action = 0; Action < 2; Action++)
+	{
+		aOutEv[Action] = aRaw[Action * 2 + 0];
+		aOutWp[Action] = Sigmoid(aRaw[Action * 2 + 1]);
+	}
+	return true;
+}
+
+bool CBotNeuralModel::EvaluateReveal(const CBotObservation &Observation, float aOutEv[2], float aOutWp[2]) const
+{
+	if(!HasPhaseModels())
+		return false;
+	float aFeat[REVEAL_FEATURE_DIM];
+	float aRaw[4];
+	ExtractRevealFeatures(Observation, aFeat);
+	if(!EvaluatePhaseRaw(EPhaseHead::REVEAL, aFeat, aRaw))
+		return false;
+	for(int Action = 0; Action < 2; Action++)
+	{
+		aOutEv[Action] = aRaw[Action * 2 + 0];
+		aOutWp[Action] = Sigmoid(aRaw[Action * 2 + 1]);
+	}
+	return true;
+}
+
+bool CBotNeuralModel::EvaluateDouble(const CBotObservation &Observation, float aOutEv[2], float aOutWp[2]) const
+{
+	if(!HasPhaseModels())
+		return false;
+	float aFeat[DOUBLE_FEATURE_DIM];
+	float aRaw[4];
+	ExtractDoubleFeatures(Observation, aFeat);
+	if(!EvaluatePhaseRaw(EPhaseHead::DOUBLE, aFeat, aRaw))
+		return false;
+	for(int Action = 0; Action < 2; Action++)
+	{
+		aOutEv[Action] = aRaw[Action * 2 + 0];
+		aOutWp[Action] = Sigmoid(aRaw[Action * 2 + 1]);
+	}
+	return true;
+}
+
 bool LoadRoleModel(const uint8_t *pData, size_t PayloadEnd, size_t &Offset, SRoleModel &Role)
 {
 	if(Offset + 8 > PayloadEnd)
@@ -859,6 +1448,44 @@ bool LoadRoleModel(const uint8_t *pData, size_t PayloadEnd, size_t &Offset, SRol
 	return true;
 }
 
+bool LoadPhaseModel(const uint8_t *pData, size_t PayloadEnd, size_t &Offset, EPhaseHead Head, SPhaseModel &Out)
+{
+	if(Offset + 12 > PayloadEnd)
+		return false;
+	const uint32_t InDim = ReadU32(pData, Offset, PayloadEnd);
+	const uint32_t OutDim = ReadU32(pData, Offset, PayloadEnd);
+	const uint32_t BlobLen = ReadU32(pData, Offset, PayloadEnd);
+	if(Offset + BlobLen > PayloadEnd)
+		return false;
+	if(static_cast<int>(InDim) != ExpectedPhaseInDim(Head) ||
+		static_cast<int>(OutDim) != ExpectedPhaseOutDim(Head))
+		return false;
+
+	const size_t BlobEnd = Offset + BlobLen;
+	if(!ReadLinear(pData, Offset, BlobEnd, Out.m_fc1))
+		return false;
+	if(!ReadLinear(pData, Offset, BlobEnd, Out.m_b1_fc1))
+		return false;
+	if(!ReadLinear(pData, Offset, BlobEnd, Out.m_b1_fc2))
+		return false;
+	if(!ReadLinear(pData, Offset, BlobEnd, Out.m_fc_out))
+		return false;
+	if(Offset != BlobEnd)
+		return false;
+
+	if(Out.m_fc1.m_OutDim != PHASE_HIDDEN_DIM || Out.m_fc1.m_InDim != static_cast<int>(InDim))
+		return false;
+	if(Out.m_b1_fc1.m_OutDim != PHASE_HIDDEN_DIM || Out.m_b1_fc1.m_InDim != PHASE_HIDDEN_DIM)
+		return false;
+	if(Out.m_b1_fc2.m_OutDim != PHASE_HIDDEN_DIM || Out.m_b1_fc2.m_InDim != PHASE_HIDDEN_DIM)
+		return false;
+	if(Out.m_fc_out.m_OutDim != static_cast<int>(OutDim) || Out.m_fc_out.m_InDim != PHASE_HIDDEN_DIM)
+		return false;
+	Out.m_InDim = static_cast<int>(InDim);
+	Out.m_OutDim = static_cast<int>(OutDim);
+	return true;
+}
+
 std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromMemory(const uint8_t *pData, size_t Size, std::string *pError)
 {
 	if(!pData || Size < 24)
@@ -877,7 +1504,7 @@ std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromMemory(const uint8_t *
 	const uint32_t Version = ReadU32(pData, Offset, Size);
 	const uint32_t HeaderSize = ReadU32(pData, Offset, Size);
 	const uint32_t StoredCrc = ReadU32(pData, Offset, Size);
-	if(Version != 1 || HeaderSize != 20)
+	if((Version != 1 && Version != 2) || HeaderSize != 20)
 	{
 		if(pError)
 			*pError = "unsupported version";
@@ -899,6 +1526,7 @@ std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromMemory(const uint8_t *
 		return nullptr;
 	}
 	auto pModel = std::make_shared<CBotNeuralModel>();
+	pModel->m_pImpl->m_Version = static_cast<int>(Version);
 	pModel->m_pImpl->m_aRoles.resize(NumRoles);
 	for(uint32_t RoleIdx = 0; RoleIdx < NumRoles; RoleIdx++)
 	{
@@ -918,6 +1546,39 @@ std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromMemory(const uint8_t *
 				*pError = "unexpected state dim";
 			return nullptr;
 		}
+	}
+	if(Version == 2)
+	{
+		if(Offset + 4 > Size)
+		{
+			if(pError)
+				*pError = "truncated phase header";
+			return nullptr;
+		}
+		const uint32_t NumPhases = ReadU32(pData, Offset, Size);
+		if(NumPhases != static_cast<uint32_t>(EPhaseHead::COUNT))
+		{
+			if(pError)
+				*pError = "invalid phase head count";
+			return nullptr;
+		}
+		for(uint32_t PhaseIdx = 0; PhaseIdx < NumPhases; PhaseIdx++)
+		{
+			const EPhaseHead Head = static_cast<EPhaseHead>(PhaseIdx);
+			if(!LoadPhaseModel(pData, Size, Offset, Head, pModel->m_pImpl->m_aPhases[PhaseIdx]))
+			{
+				if(pError)
+					*pError = "corrupt phase blob";
+				return nullptr;
+			}
+		}
+		pModel->m_pImpl->m_HasPhases = true;
+	}
+	if(Offset != Size)
+	{
+		if(pError)
+			*pError = "trailing model bytes";
+		return nullptr;
 	}
 	return pModel;
 }

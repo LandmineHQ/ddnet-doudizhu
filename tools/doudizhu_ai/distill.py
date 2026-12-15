@@ -17,11 +17,9 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from model import DDZCardNet, load_douzero_teacher
+from paths import default_checkpoints_dir, default_teachers_dir
 from sim_env import SimPool, state_x
 
-ROOT = pathlib.Path(r"D:\test\ddnet_edge_aim")
-TEACHERS = ROOT / "bohrium" / "ai-train" / "teachers"
-CKPT_DIR = ROOT / "bohrium" / "ai-train" / "checkpoints"
 ROLE_NAMES = ["landlord", "landlord_down", "landlord_up"]
 
 
@@ -143,10 +141,12 @@ def train_distill(args):
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[distill] device={device}")
+    teachers_dir = pathlib.Path(args.teachers_dir) if args.teachers_dir else default_teachers_dir(args.workdir)
+    ckpt_dir = pathlib.Path(args.ckpt_dir) if args.ckpt_dir else default_checkpoints_dir(args.workdir)
+    print(f"[distill] device={device} teachers={teachers_dir} ckpt_dir={ckpt_dir}")
 
-    teachers_wp = {r: load_douzero_teacher(str(TEACHERS / "douzero_WP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
-    teachers_adp = {r: load_douzero_teacher(str(TEACHERS / "douzero_ADP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
+    teachers_wp = {r: load_douzero_teacher(str(teachers_dir / "douzero_WP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
+    teachers_adp = {r: load_douzero_teacher(str(teachers_dir / "douzero_ADP" / f"{r}.ckpt"), device, r) for r in ROLE_NAMES}
     for t in list(teachers_wp.values()) + list(teachers_adp.values()):
         for p in t.parameters():
             p.requires_grad_(False)
@@ -370,22 +370,22 @@ def train_distill(args):
                   f"dev-{n} student vs ADVANCED: {w_e}/{n} vs {w_a}/{n} "
                   f"({100 * diff:+.1f}pp) LL {ll_e}:{ll_a} FM {fm_e}:{fm_a}", flush=True)
             eval_history.append((step_count, w_e, w_a, agree, total_eval))
-            CKPT_DIR.mkdir(parents=True, exist_ok=True)
-            torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, CKPT_DIR / "student_distill_latest.pt")
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, ckpt_dir / "student_distill_latest.pt")
             if (diff > best_wp_gain) or (diff == best_wp_gain and agree_rate > best_agree):
                 best_wp_gain = diff
                 best_agree = agree_rate
-                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, CKPT_DIR / "student_distill.pt")
+                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, ckpt_dir / "student_distill.pt")
             if diff >= 0.14 and ll_e > ll_a and fm_e > fm_a:
-                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, CKPT_DIR / f"student_distill_step{step_count}.pt")
+                torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, ckpt_dir / f"student_distill_step{step_count}.pt")
 
         now = time.time()
         if now - last_log > 30:
             last_log = now
             print(f"[distill] alive steps={step_count} samples={samples_seen} deals={deals_started} elapsed={now - t_start:.0f}s", flush=True)
 
-    CKPT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = CKPT_DIR / "student_distill.pt"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    out_path = ckpt_dir / "student_distill.pt"
     if not out_path.is_file():
         torch.save({r: students[r].state_dict() for r in ROLE_NAMES}, out_path)
     print(f"[distill] best saved at {out_path}")
@@ -404,6 +404,9 @@ def train_distill(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
+    ap.add_argument("--workdir", type=str, default=None, help="Training workdir (or DDZ_AI_WORKDIR env)")
+    ap.add_argument("--teachers-dir", type=str, default=None, help="Directory holding douzero_WP/ and douzero_ADP/")
+    ap.add_argument("--ckpt-dir", type=str, default=None, help="Output directory for student checkpoints")
     ap.add_argument("--envs", type=int, default=128)
     ap.add_argument("--batch-states", type=int, default=192)
     ap.add_argument("--max-steps", type=int, default=6000)

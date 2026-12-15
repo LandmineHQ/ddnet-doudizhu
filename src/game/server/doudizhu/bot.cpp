@@ -1,10 +1,12 @@
 #include "bot.h"
 #include "bot_expert.h"
+#include "bot_nn.h"
 
 #include "cards.h"
 #include "rules.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -1629,12 +1631,128 @@ bool BotWantsToDouble(const CBotObservation &Observation, EBotLevel Level)
 {
 	if(!Observation.m_CanDouble || !Observation.m_FarmerDoubleEnabled)
 		return false;
+	if(Observation.m_Seat < 0 || Observation.m_Seat >= Observation.m_SeatCount ||
+		Observation.m_Seat == Observation.m_LandlordSeat)
+		return false;
+	if(Level == EBotLevel::EXPERT)
+	{
+		std::shared_ptr<const CBotNeuralModel> pModel = GetGlobalExpertModel();
+		if(pModel && pModel->HasPhaseModels())
+		{
+			float aEv[2] = {};
+			float aWp[2] = {};
+			if(pModel->EvaluateDouble(Observation, aEv, aWp) &&
+				std::isfinite(aEv[0]) && std::isfinite(aEv[1]) && std::isfinite(aWp[1]))
+			{
+				return (aEv[1] > aEv[0] + 0.50f) && (aWp[1] >= 0.58f);
+			}
+		}
+	}
 	const int Strength = HandStrength(Observation.m_Hand);
 	// Doubling doubles only this farmer's own stake, so a weak hand must not
 	// double and a strong one should. The advanced and expert levels are stricter
 	// because their play is better and the stake it risks is the same.
 	return Strength >= STRENGTH_DOUBLE + (Level == EBotLevel::BASIC ? 0 : (Level == EBotLevel::ADVANCED ? 2 : 3));
 }
+
+namespace
+{
+bool ChooseExpertPhaseAction(const CBotObservation &Observation, CBotDecision &OutDecision)
+{
+	std::shared_ptr<const CBotNeuralModel> pModel = GetGlobalExpertModel();
+	if(!pModel || !pModel->HasPhaseModels())
+		return false;
+
+	constexpr float WP_BONUS = 0.8f;
+	constexpr double ROB_EV_MARGIN = 0.30;
+	constexpr double REVEAL_EV_MARGIN = 0.80;
+	constexpr float REVEAL_WP_MIN = 0.65f;
+	OutDecision = CBotDecision();
+	OutDecision.m_Level = EBotLevel::EXPERT;
+
+	if(Observation.m_State == ESessionState::BIDDING)
+	{
+		float aEv[4] = {};
+		float aWp[4] = {};
+		if(!pModel->EvaluateBid(Observation, aEv, aWp))
+			return false;
+		int Best = 0;
+		double BestScore = -1e18;
+		int Candidates = 0;
+		for(int Action = 0; Action <= 3; Action++)
+		{
+			if(Action > 0 && Action <= Observation.m_HighestBid)
+				continue;
+			if(!std::isfinite(aEv[Action]) || !std::isfinite(aWp[Action]))
+				return false;
+			const double Score = static_cast<double>(aEv[Action]) +
+				static_cast<double>(WP_BONUS) * (static_cast<double>(aWp[Action]) - 0.5);
+			if(Candidates == 0 || Score > BestScore)
+			{
+				Best = Action;
+				BestScore = Score;
+			}
+			Candidates++;
+		}
+		OutDecision.m_Action = MakeAction(Observation.m_Seat, EActionType::BID, Best);
+		OutDecision.m_Candidates = Candidates;
+		OutDecision.m_Value = BestScore;
+		return true;
+	}
+	if(Observation.m_State == ESessionState::ROBBING)
+	{
+		if(!Observation.m_RobEnabled || Observation.m_Seat == Observation.m_LandlordCandidate)
+		{
+			OutDecision.m_Action = MakeAction(Observation.m_Seat, EActionType::DECLINE_ROB);
+			OutDecision.m_Candidates = 1;
+			return true;
+		}
+		float aEv[2] = {};
+		float aWp[2] = {};
+		if(!pModel->EvaluateRob(Observation, aEv, aWp) ||
+			!std::isfinite(aEv[0]) || !std::isfinite(aEv[1]) ||
+			!std::isfinite(aWp[0]) || !std::isfinite(aWp[1]))
+			return false;
+		const double DeclineScore = static_cast<double>(aEv[0]) +
+			static_cast<double>(WP_BONUS) * (static_cast<double>(aWp[0]) - 0.5);
+		const double RobScore = static_cast<double>(aEv[1]) +
+			static_cast<double>(WP_BONUS) * (static_cast<double>(aWp[1]) - 0.5);
+		const bool DoRob = (RobScore > DeclineScore + ROB_EV_MARGIN) &&
+			(static_cast<double>(aEv[1]) > static_cast<double>(aEv[0]) + ROB_EV_MARGIN);
+		OutDecision.m_Action = MakeAction(Observation.m_Seat, DoRob ? EActionType::ROB : EActionType::DECLINE_ROB);
+		OutDecision.m_Candidates = 2;
+		OutDecision.m_Value = DoRob ? RobScore : DeclineScore;
+		return true;
+	}
+	if(Observation.m_State == ESessionState::REVEAL)
+	{
+		if(!Observation.m_CanReveal || Observation.m_Seat != Observation.m_LandlordSeat)
+		{
+			OutDecision.m_Action = MakeAction(Observation.m_Seat, EActionType::PASS);
+			OutDecision.m_Candidates = 1;
+			return true;
+		}
+		float aEv[2] = {};
+		float aWp[2] = {};
+		if(!pModel->EvaluateReveal(Observation, aEv, aWp) ||
+			!std::isfinite(aEv[0]) || !std::isfinite(aEv[1]) ||
+			!std::isfinite(aWp[0]) || !std::isfinite(aWp[1]))
+			return false;
+		const double DeclineScore = static_cast<double>(aEv[0]) +
+			static_cast<double>(WP_BONUS) * (static_cast<double>(aWp[0]) - 0.5);
+		const double RevealScore = static_cast<double>(aEv[1]) +
+			static_cast<double>(WP_BONUS) * (static_cast<double>(aWp[1]) - 0.5);
+		const bool DoReveal = (RevealScore > DeclineScore + REVEAL_EV_MARGIN) &&
+			(static_cast<double>(aEv[1]) > static_cast<double>(aEv[0]) + REVEAL_EV_MARGIN) &&
+			(aWp[1] >= REVEAL_WP_MIN);
+		OutDecision.m_Action = MakeAction(Observation.m_Seat, DoReveal ? EActionType::REVEAL : EActionType::PASS);
+		OutDecision.m_Candidates = 2;
+		OutDecision.m_Value = DoReveal ? RevealScore : DeclineScore;
+		return true;
+	}
+	return false;
+}
+} // namespace
 
 CBotDecision ChooseBotAction(const CBotObservation &Observation, EBotLevel Level,
 	const CBotSearchSettings &Settings, uint64_t Seed)
@@ -1650,6 +1768,9 @@ CBotDecision ChooseBotAction(const CBotObservation &Observation, EBotLevel Level
 	{
 		if(Observation.m_State == ESessionState::PLAYING)
 			return ChooseExpertAction(Observation, Settings, Seed);
+		CBotDecision PhaseDecision;
+		if(ChooseExpertPhaseAction(Observation, PhaseDecision))
+			return PhaseDecision;
 		CBotDecision Decision = ChooseBasicAction(Observation, Seed);
 		Decision.m_Level = Level;
 		return Decision;

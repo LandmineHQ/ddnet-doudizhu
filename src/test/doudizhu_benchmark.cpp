@@ -154,16 +154,20 @@ void BuildPairSummary(const SCampaignSummary &Summary, int FirstDeploy, int Seco
 	double LandlordDeltaSqSum = 0.0;
 	double FarmerDeltaSum = 0.0;
 	double FarmerDeltaSqSum = 0.0;
+	double SameLandlordDeltaSum = 0.0;
+	double SameLandlordDeltaSqSum = 0.0;
+	double DiffLandlordDeltaSum = 0.0;
+	double DiffLandlordDeltaSqSum = 0.0;
 	for(const SDealOutcome &Deal : Summary.m_aDeals)
 	{
 		if(!Deal.m_Usable)
 			continue;
 		const SHandOutcome &First = Deal.m_aHands[FirstDeploy];
 		const SHandOutcome &Second = Deal.m_aHands[SecondDeploy];
-		const int Landlord = First.m_LandlordSeat;
-		const bool RotatingIsLandlord = Deal.m_RotatingSeat == Landlord;
-		const bool FirstCampWon = RotatingIsLandlord ? First.m_LandlordWon : !First.m_LandlordWon;
-		const bool SecondCampWon = RotatingIsLandlord ? Second.m_LandlordWon : !Second.m_LandlordWon;
+		const bool FirstIsLandlord = Deal.m_RotatingSeat == First.m_LandlordSeat;
+		const bool SecondIsLandlord = Deal.m_RotatingSeat == Second.m_LandlordSeat;
+		const bool FirstCampWon = FirstIsLandlord ? First.m_LandlordWon : !First.m_LandlordWon;
+		const bool SecondCampWon = SecondIsLandlord ? Second.m_LandlordWon : !Second.m_LandlordWon;
 
 		Pair.m_Deals++;
 		Pair.m_FirstWins += FirstCampWon ? 1 : 0;
@@ -185,15 +189,24 @@ void BuildPairSummary(const SCampaignSummary &Summary, int FirstDeploy, int Seco
 		DeltaSum += Delta;
 		DeltaSqSum += Delta * Delta;
 
-		if(RotatingIsLandlord)
+		if(FirstIsLandlord)
 			AddStratum(Deal, First, Second, FirstCampWon ? 1 : 0, SecondCampWon ? 1 : 0,
 				LandlordDeltaSum, LandlordDeltaSqSum, Pair.m_Landlord);
 		else
 			AddStratum(Deal, First, Second, FirstCampWon ? 1 : 0, SecondCampWon ? 1 : 0,
 				FarmerDeltaSum, FarmerDeltaSqSum, Pair.m_Farmer);
+
+		if(First.m_LandlordSeat == Second.m_LandlordSeat)
+			AddStratum(Deal, First, Second, FirstCampWon ? 1 : 0, SecondCampWon ? 1 : 0,
+				SameLandlordDeltaSum, SameLandlordDeltaSqSum, Pair.m_SameLandlord);
+		else
+			AddStratum(Deal, First, Second, FirstCampWon ? 1 : 0, SecondCampWon ? 1 : 0,
+				DiffLandlordDeltaSum, DiffLandlordDeltaSqSum, Pair.m_DiffLandlord);
 	}
 	FinalizeStratum(LandlordDeltaSum, LandlordDeltaSqSum, Pair.m_Landlord);
 	FinalizeStratum(FarmerDeltaSum, FarmerDeltaSqSum, Pair.m_Farmer);
+	FinalizeStratum(SameLandlordDeltaSum, SameLandlordDeltaSqSum, Pair.m_SameLandlord);
+	FinalizeStratum(DiffLandlordDeltaSum, DiffLandlordDeltaSqSum, Pair.m_DiffLandlord);
 	if(Pair.m_Deals > 0)
 	{
 		Pair.m_FirstRate = static_cast<double>(Pair.m_FirstWins) / Pair.m_Deals;
@@ -228,6 +241,12 @@ void BuildDeploymentSummary(const SCampaignSummary &Summary, int Deploy, SDeploy
 		const bool CampWon = RotatingIsLandlord ? Hand.m_LandlordWon : !Hand.m_LandlordWon;
 		Out.m_CampWins += CampWon ? 1 : 0;
 		Out.m_RotatingDoubles += Hand.m_aDoubles[Deal.m_RotatingSeat];
+		Out.m_RotatingLandlordHands += RotatingIsLandlord ? 1 : 0;
+		const int BidVal = Hand.m_aBidValue[Deal.m_RotatingSeat];
+		if(BidVal >= 0 && BidVal <= 3)
+			Out.m_aRotatingBids[BidVal]++;
+		Out.m_RotatingRobs += Hand.m_aRobs[Deal.m_RotatingSeat];
+		Out.m_RotatingReveals += Hand.m_aReveals[Deal.m_RotatingSeat];
 		Out.m_RotatingDeltaSum += Hand.m_aDelta[Deal.m_RotatingSeat];
 	}
 	if(Out.m_UsableHands > 0)
@@ -486,6 +505,10 @@ void AppendPairsJson(std::string &Out, const SCampaignSummary &Summary)
 		AppendStratumJson(Out, Pair.m_Landlord);
 		Out += ",\"farmer\":";
 		AppendStratumJson(Out, Pair.m_Farmer);
+		Out += ",\"same_landlord\":";
+		AppendStratumJson(Out, Pair.m_SameLandlord);
+		Out += ",\"diff_landlord\":";
+		AppendStratumJson(Out, Pair.m_DiffLandlord);
 		Out += "}";
 	}
 	Out += "]";
@@ -731,6 +754,15 @@ SHandOutcome PlayHand(const uint64_t aSeed[2], const EBotLevel aLevel[MAX_SEATS]
 		const ESessionState State = Session.State();
 		if(State == ESessionState::DEALING || State == ESessionState::SETTLING)
 		{
+			if(State == ESessionState::DEALING)
+			{
+				for(int S = 0; S < MAX_SEATS; S++)
+				{
+					Outcome.m_aBidValue[S] = -1;
+					Outcome.m_aRobs[S] = 0;
+					Outcome.m_aReveals[S] = 0;
+				}
+			}
 			Session.Tick();
 			continue;
 		}
@@ -797,14 +829,20 @@ SHandOutcome PlayHand(const uint64_t aSeed[2], const EBotLevel aLevel[MAX_SEATS]
 		{
 		case ESessionState::BIDDING:
 			Applied = Session.Bid(Seat, Decision.m_Action.m_Value, aError, sizeof(aError));
+			if(Applied && Seat >= 0 && Seat < MAX_SEATS)
+				Outcome.m_aBidValue[Seat] = Decision.m_Action.m_Value;
 			break;
 		case ESessionState::ROBBING:
 			Applied = Decision.m_Action.m_Type == EActionType::ROB ? Session.Rob(Seat, aError, sizeof(aError)) :
 																	  Session.DeclineRob(Seat, aError, sizeof(aError));
+			if(Applied && Decision.m_Action.m_Type == EActionType::ROB && Seat >= 0 && Seat < MAX_SEATS)
+				Outcome.m_aRobs[Seat]++;
 			break;
 		case ESessionState::REVEAL:
 			Applied = Decision.m_Action.m_Type == EActionType::REVEAL ? Session.Reveal(Seat, aError, sizeof(aError)) :
 																		Session.DeclineReveal(aError, sizeof(aError));
+			if(Applied && Decision.m_Action.m_Type == EActionType::REVEAL && Seat >= 0 && Seat < MAX_SEATS)
+				Outcome.m_aReveals[Seat]++;
 			break;
 		case ESessionState::PLAYING:
 			if(Decision.m_Action.m_Type == EActionType::PLAY)
@@ -845,6 +883,7 @@ SHandOutcome PlayHand(const uint64_t aSeed[2], const EBotLevel aLevel[MAX_SEATS]
 	Outcome.m_Complete = true;
 	Outcome.m_LandlordSeat = Settle.m_LandlordSeat;
 	Outcome.m_LandlordWon = Settle.m_LandlordWon;
+	Outcome.m_PotMultiplier = Settle.m_PotMultiplier;
 	for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
 		Outcome.m_aDelta[Seat] = Settle.m_aDelta[Seat];
 	return Outcome;
@@ -878,7 +917,8 @@ SDealOutcome PlayDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBotSearch
 	return DealOutcome;
 }
 
-SDealOutcome PlayPairedDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBotSearchSettings &Settings)
+SDealOutcome PlayPairedDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBotSearchSettings &Settings,
+	bool AllowLandlordDiff = false)
 {
 	SDealOutcome DealOutcome;
 	DealOutcome.m_Deal = Deal;
@@ -896,7 +936,8 @@ SDealOutcome PlayPairedDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBot
 	if(DealOutcome.m_aHands[0].m_LandlordSeat != DealOutcome.m_aHands[1].m_LandlordSeat)
 	{
 		DealOutcome.m_LandlordMismatch = true;
-		return DealOutcome;
+		if(!AllowLandlordDiff)
+			return DealOutcome;
 	}
 	DealOutcome.m_Usable = true;
 	return DealOutcome;
@@ -905,17 +946,22 @@ SDealOutcome PlayPairedDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBot
 namespace
 {
 SCampaignSummary RunCampaignImpl(int Deals, uint64_t Seed, int Threads,
-	const CBotSearchSettings &Settings, bool PairedOnly);
+	const CBotSearchSettings &Settings, bool PairedOnly, bool AllowLandlordDiff);
 }
 
 SCampaignSummary RunCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings)
 {
-	return RunCampaignImpl(Deals, Seed, Threads, Settings, false);
+	return RunCampaignImpl(Deals, Seed, Threads, Settings, false, false);
 }
 
 SCampaignSummary RunPairedCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings)
 {
-	return RunCampaignImpl(Deals, Seed, Threads, Settings, true);
+	return RunCampaignImpl(Deals, Seed, Threads, Settings, true, false);
+}
+
+SCampaignSummary RunFullHandCampaign(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings)
+{
+	return RunCampaignImpl(Deals, Seed, Threads, Settings, true, true);
 }
 
 namespace
@@ -1069,7 +1115,7 @@ void RecomputePairedSummary(SCampaignSummary &Summary)
 namespace
 {
 SCampaignSummary RunCampaignImpl(int Deals, uint64_t Seed, int Threads, const CBotSearchSettings &Settings,
-	bool PairedOnly)
+	bool PairedOnly, bool AllowLandlordDiff)
 {
 	SCampaignSummary Summary;
 	Summary.m_RequestedDeals = std::max(0, Deals);
@@ -1103,7 +1149,7 @@ SCampaignSummary RunCampaignImpl(int Deals, uint64_t Seed, int Threads, const CB
 				const uint64_t SeedB = Summary.m_aMasterSeed[1] ^
 					(static_cast<uint64_t>(Deal) + 1) * 0xD6E8FEB86659FD93ULL;
 				Summary.m_aDeals[Deal] = PairedOnly ?
-					PlayPairedDeal(Deal, SeedA, SeedB, Settings) :
+					PlayPairedDeal(Deal, SeedA, SeedB, Settings, AllowLandlordDiff) :
 					PlayDeal(Deal, SeedA, SeedB, Settings);
 			}
 		});

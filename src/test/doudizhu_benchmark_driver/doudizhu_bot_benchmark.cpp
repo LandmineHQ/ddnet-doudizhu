@@ -25,7 +25,7 @@ namespace
 void PrintUsage(const char *pProgram)
 {
 	std::printf("Usage: %s [--deals N] [--threads N] [--seed N] [--out FILE] [--summary FILE]\n"
-				"          [--paired-only] [--single-seat-ba] [--model FILE | --no-model]\n"
+				"          [--paired-only] [--full-hand] [--single-seat-ba] [--model FILE | --no-model]\n"
 				"          [--worlds N] [--playouts N] [--depth N] [--candidates N] [--nodes N]\n",
 		pProgram);
 }
@@ -115,9 +115,12 @@ void PrintSummary(const doudizhu_benchmark::SCampaignSummary &Summary)
 	{
 		const doudizhu_benchmark::SDeploymentSummary &D = Summary.m_aDeployments[Deploy];
 		std::printf("[bot-benchmark] deploy=%s usable_hands=%d camp_wins=%d win_rate=%.4f "
-					"ci95=[%.4f,%.4f] rotating_doubles=%d rotating_delta_sum=%lld mean_rotating_delta=%.3f\n",
+					"ci95=[%.4f,%.4f] rot_ll=%d rot_bids=[%d,%d,%d,%d] rot_robs=%d rot_reveals=%d "
+					"rotating_doubles=%d rotating_delta_sum=%lld mean_rotating_delta=%.3f\n",
 			doudizhu_benchmark::DeploymentName(Deploy), D.m_UsableHands, D.m_CampWins, D.m_WinRate,
-			D.m_WinRateLow, D.m_WinRateHigh, D.m_RotatingDoubles, D.m_RotatingDeltaSum, D.m_MeanDelta);
+			D.m_WinRateLow, D.m_WinRateHigh, D.m_RotatingLandlordHands,
+			D.m_aRotatingBids[0], D.m_aRotatingBids[1], D.m_aRotatingBids[2], D.m_aRotatingBids[3],
+			D.m_RotatingRobs, D.m_RotatingReveals, D.m_RotatingDoubles, D.m_RotatingDeltaSum, D.m_MeanDelta);
 	}
 	for(int PairIndex = 0; PairIndex < 3; PairIndex++)
 	{
@@ -139,6 +142,21 @@ void PrintSummary(const doudizhu_benchmark::SCampaignSummary &Summary)
 			P.m_Name.c_str(), P.m_Farmer.m_Hands, P.m_Farmer.m_Wins, P.m_Farmer.m_OtherWins,
 			P.m_Farmer.m_OnlyFirst, P.m_Farmer.m_OnlySecond, P.m_Farmer.m_McnemarP,
 			P.m_Farmer.m_MeanDelta);
+		if(P.m_DiffLandlord.m_Hands > 0)
+		{
+			std::printf("[bot-benchmark] pair=%s stratum=same_landlord hands=%d first_wins=%d second_wins=%d "
+						"only_first=%d only_second=%d mcnemar_p=%.6f mean_delta=%.3f\n",
+				P.m_Name.c_str(), P.m_SameLandlord.m_Hands, P.m_SameLandlord.m_Wins,
+				P.m_SameLandlord.m_OtherWins, P.m_SameLandlord.m_OnlyFirst,
+				P.m_SameLandlord.m_OnlySecond, P.m_SameLandlord.m_McnemarP,
+				P.m_SameLandlord.m_MeanDelta);
+			std::printf("[bot-benchmark] pair=%s stratum=diff_landlord hands=%d first_wins=%d second_wins=%d "
+						"only_first=%d only_second=%d mcnemar_p=%.6f mean_delta=%.3f\n",
+				P.m_Name.c_str(), P.m_DiffLandlord.m_Hands, P.m_DiffLandlord.m_Wins,
+				P.m_DiffLandlord.m_OtherWins, P.m_DiffLandlord.m_OnlyFirst,
+				P.m_DiffLandlord.m_OnlySecond, P.m_DiffLandlord.m_McnemarP,
+				P.m_DiffLandlord.m_MeanDelta);
+		}
 	}
 	for(int Level = 0; Level < 3; Level++)
 	{
@@ -169,6 +187,7 @@ int main(int argc, char **argv)
 	std::string ModelPath;
 	bool NoModel = false;
 	bool PairedOnly = false;
+	bool FullHand = false;
 	bool SingleSeatBa = false;
 	doudizhu_benchmark::CBotSearchSettings Settings = doudizhu_benchmark::ProductBenchmarkSettings();
 
@@ -183,6 +202,11 @@ int main(int argc, char **argv)
 		if(std::strcmp(pOption, "--paired-only") == 0)
 		{
 			PairedOnly = true;
+			continue;
+		}
+		if(std::strcmp(pOption, "--full-hand") == 0)
+		{
+			FullHand = true;
 			continue;
 		}
 		if(std::strcmp(pOption, "--single-seat-ba") == 0)
@@ -333,9 +357,11 @@ int main(int argc, char **argv)
 
 	const doudizhu_benchmark::SCampaignSummary Summary = SingleSeatBa ?
 		doudizhu_benchmark::RunSingleSeatBaCampaign(Deals, Seed, Threads, Settings) :
-		(PairedOnly ?
-				doudizhu_benchmark::RunPairedCampaign(Deals, Seed, Threads, Settings) :
-				doudizhu_benchmark::RunCampaign(Deals, Seed, Threads, Settings));
+		(FullHand ?
+				doudizhu_benchmark::RunFullHandCampaign(Deals, Seed, Threads, Settings) :
+				(PairedOnly ?
+						doudizhu_benchmark::RunPairedCampaign(Deals, Seed, Threads, Settings) :
+						doudizhu_benchmark::RunCampaign(Deals, Seed, Threads, Settings)));
 	PrintSummary(Summary);
 
 	std::string Error;
@@ -363,7 +389,7 @@ int main(int argc, char **argv)
 	const bool Ok = Summary.m_CompletedHands == Summary.m_TotalHands &&
 		Summary.m_UsableDeals == Summary.m_Deals && Summary.m_FailedActions == 0 &&
 		Summary.m_InitializeFailed == 0 && Summary.m_GuardExhausted == 0 &&
-		Summary.m_InvalidSettle == 0 && Summary.m_LandlordMismatch == 0;
+		Summary.m_InvalidSettle == 0 && (FullHand || Summary.m_LandlordMismatch == 0);
 	if(!Ok)
 	{
 		std::fprintf(stderr, "benchmark invalid: first_error='%s'\n", Summary.m_FirstError.c_str());
