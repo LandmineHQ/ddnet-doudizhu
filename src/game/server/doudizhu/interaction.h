@@ -1,0 +1,95 @@
+#ifndef GAME_SERVER_DOUDIZHU_INTERACTION_H
+#define GAME_SERVER_DOUDIZHU_INTERACTION_H
+
+#include "bot.h"
+#include "presentation.h"
+
+#include <base/vmath.h>
+
+namespace doudizhu
+{
+// Pure controller helpers. They keep seat control, AI naming and target
+// geometry outside the already large controller without moving game state here.
+bool IsSeatDriven(bool Bot, bool Handoff, bool Delegate);
+
+// A pinned level is used when an operator selected 0..2. Value -1 means a
+// uniform random level, chosen by the controller's private random stream.
+EBotLevel ResolveBotLevel(int Override, uint32_t RandomBits);
+
+enum class EItemKind : unsigned char
+{
+	EGG = 0,
+	TOMATO,
+	COUNT,
+};
+enum class EItemMode : signed char
+{
+	NONE = -1,
+	EGG = 0,
+	TOMATO = 1,
+};
+constexpr int EGG_PRICE = 10;
+constexpr int TOMATO_PRICE = 25;
+int ItemPrice(EItemKind Item);
+const char *ItemToken(EItemKind Item);
+const char *ItemVoteToken(EItemKind Item);
+const char *ItemSkinName(EItemKind Item);
+const char *ItemEnglishName(EItemKind Item);
+const char *ItemChineseName(EItemKind Item);
+// Parses one menu command of the form "<prefix><item> <target>". The target
+// part is deliberately left to the caller so a menu token and a pending target
+// cannot be confused with each other.
+bool ParseItemCommand(const char *pCommand, const char *pPrefix, EItemKind *pItem, const char **ppTarget);
+
+enum class EItemTargetKind : signed char
+{
+	NONE = -1,
+	SEAT = 0,
+	SPECTATOR,
+};
+struct CItemTarget
+{
+	EItemTargetKind m_Kind = EItemTargetKind::NONE;
+	int m_Seat = -1;
+	int m_ClientId = -1;
+};
+
+// A spectator can aim at the three seats or at one of the five listed watcher
+// avatars. A seated viewer toggles delegation on its own avatar before any
+// item target is resolved, so its own avatar is never a throw target.
+CItemTarget ResolveItemTarget(int ViewerSeat, float TargetX, float TargetY,
+	const CSpectatorVisual *pSpectators, int SpectatorCount);
+// Seated viewers may throw at one of the five listed watcher avatars. Seats
+// are the card table itself and are not item targets from a seated view.
+CItemTarget ResolveSeatedItemTarget(float TargetX, float TargetY,
+	const CSpectatorVisual *pSpectators, int SpectatorCount);
+// Viewer-relative point of a thrown item along a linear path with a sine arc.
+// A seat endpoint is given by Seat >= 0 (and SpectatorSlot == -1); a watcher
+// endpoint is given by SpectatorSlot >= 0 (and Seat == -1). Returns false for
+// invalid endpoints or a non-positive duration.
+bool ResolveItemTrajectory(int ViewerSeat, int SeatCount, int FromSeat, int FromSpectatorSlot,
+	int ToSeat, int ToSpectatorSlot, float Elapsed, float Duration, vec2 *pOut);
+
+// Effects are per viewer: a seat is rotated with the viewer, the watcher arc is
+// fixed, and the lobby has its own thumbnail coordinates. Only real event
+// geometry is calculated here; the server decides which native event to emit.
+vec2 SeatEffectPosition(int ViewerSeat, int Seat, int SeatCount);
+vec2 SpectatorEffectPosition(int SpectatorSlot);
+
+// Progressive, allocation-free rollout allocation. Every root candidate is
+// evaluated on the same world and with the same stream index before another
+// stream is sampled. This prevents an early candidate from consuming the whole
+// node budget while later candidates remain unevaluated.
+struct CSearchSchedule
+{
+	int m_Stream = 0;
+	int m_World = 0;
+	int m_Candidate = 0;
+	int m_Playout = 0;
+};
+bool NextSearchUnit(CSearchSchedule &Schedule, int Worlds, int Candidates, int Playouts);
+int SearchTotalUnits(int Worlds, int Candidates, int Playouts);
+
+} // namespace doudizhu
+
+#endif

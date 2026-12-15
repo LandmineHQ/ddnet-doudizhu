@@ -2264,6 +2264,69 @@ TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 // The table's own LEAVE is a separate object, not a fifth phase button: BIDDING
 // uses all four phase slots. It sits away from the hand, the buttons and the
 // hint, so a press can only mean one thing.
+TEST(DouDizhuPresentation, DelegateButtonIsSeatedOnlyAndClearOfPhaseButtons)
+{
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+
+	CTestInput Test;
+	Test.SyncWithSession(Session);
+	Test.m_Input.m_DelegateButtonEnabled = true;
+	Test.m_Input.m_pDelegateButtonLabel = "Auto";
+	const CProjection AutoProjection = BuildProjection(Session, 0, Test.m_Input);
+	const CVisualTee *pButton = nullptr;
+	for(const CVisualTee &Tee : AutoProjection.m_Tees)
+	{
+		if(Tee.m_Slot == CVisualId::DelegateButton())
+			pButton = &Tee;
+	}
+	ASSERT_NE(pButton, nullptr);
+	EXPECT_EQ(pButton->m_Role, EVisualRole::BUTTON);
+	EXPECT_STREQ(pButton->m_aSkin, "ddz1_button_auto");
+	EXPECT_FLOAT_EQ(pButton->m_X, CLayout::DELEGATE_BUTTON_X);
+	EXPECT_FLOAT_EQ(pButton->m_Y, CLayout::DELEGATE_BUTTON_Y);
+	EXPECT_TRUE(HitTestDelegateButton(Test.m_Input, CLayout::DELEGATE_BUTTON_X, CLayout::DELEGATE_BUTTON_Y));
+	EXPECT_FALSE(HitTestDelegateButton(Test.m_Input, CLayout::DELEGATE_BUTTON_X,
+		CLayout::DELEGATE_BUTTON_Y + CLayout::BUTTON_HIT_RADIUS + 8.0f));
+
+	// The delegate button must not overlap the phase buttons, LEAVE, the hint
+	// or the viewer's identity plate.
+	for(int Button = 0; Button < CVisualId::BUTTONS; Button++)
+	{
+		float ButtonX = 0.0f, ButtonY = 0.0f;
+		CLayout::ButtonOffset(Button, &ButtonX, &ButtonY);
+		const float Distance = std::sqrt((ButtonX - CLayout::DELEGATE_BUTTON_X) * (ButtonX - CLayout::DELEGATE_BUTTON_X) +
+			(ButtonY - CLayout::DELEGATE_BUTTON_Y) * (ButtonY - CLayout::DELEGATE_BUTTON_Y));
+		EXPECT_GT(Distance, 2.0f * CLayout::BUTTON_HIT_RADIUS) << "button " << Button;
+	}
+	const float LeaveDistance = std::sqrt((CLayout::TABLE_LEAVE_X - CLayout::DELEGATE_BUTTON_X) * (CLayout::TABLE_LEAVE_X - CLayout::DELEGATE_BUTTON_X) +
+		(CLayout::TABLE_LEAVE_Y - CLayout::DELEGATE_BUTTON_Y) * (CLayout::TABLE_LEAVE_Y - CLayout::DELEGATE_BUTTON_Y));
+	EXPECT_GT(LeaveDistance, 2.0f * CLayout::BUTTON_HIT_RADIUS);
+	EXPECT_LT(std::sqrt(CLayout::DELEGATE_BUTTON_X * CLayout::DELEGATE_BUTTON_X + CLayout::DELEGATE_BUTTON_Y * CLayout::DELEGATE_BUTTON_Y), 360.0f);
+
+	// Resume label follows the same slot and switches the skin.
+	Test.m_Input.m_pDelegateButtonLabel = "Resume";
+	const CProjection ResumeProjection = BuildProjection(Session, 0, Test.m_Input);
+	bool FoundResume = false;
+	for(const CVisualTee &Tee : ResumeProjection.m_Tees)
+	{
+		if(Tee.m_Slot == CVisualId::DelegateButton())
+		{
+			FoundResume = true;
+			EXPECT_STREQ(Tee.m_aSkin, "ddz1_button_resume");
+		}
+	}
+	EXPECT_TRUE(FoundResume);
+
+	// Disabled by default and never drawn in spectator view.
+	Test.m_Input.m_DelegateButtonEnabled = false;
+	Test.m_Input.m_pDelegateButtonLabel = "Auto";
+	EXPECT_EQ(CountRole(BuildProjection(Session, 0, Test.m_Input), EVisualRole::BUTTON), 0);
+	EXPECT_FALSE(HitTestDelegateButton(Test.m_Input, CLayout::DELEGATE_BUTTON_X, CLayout::DELEGATE_BUTTON_Y));
+	Test.m_Input.m_DelegateButtonEnabled = true;
+	EXPECT_EQ(CountRole(BuildProjection(Session, -1, Test.m_Input), EVisualRole::BUTTON), 0);
+}
+
 TEST(DouDizhuPresentation, TableLeaveIsSeparateFromThePhaseButtons)
 {
 	CTableSession Session;
@@ -2869,6 +2932,7 @@ TEST(DouDizhuPresentation, SpectatorOverflowIsIdenticalInEveryTableView)
 	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
 		Test.m_Input.m_aSpectators[Index].m_LookSeat = Index % 3;
 
+	CProjection FirstProjection;
 	std::vector<const CVisualTee *> Reference;
 	for(int Viewer = -1; Viewer < 3; Viewer++)
 	{
@@ -2877,7 +2941,8 @@ TEST(DouDizhuPresentation, SpectatorOverflowIsIdenticalInEveryTableView)
 		ASSERT_EQ(Watchers.size(), static_cast<size_t>(CVisualId::SPECTATORS_SHOWN + 1)) << "viewer " << Viewer;
 		if(Reference.empty())
 		{
-			Reference = Watchers;
+			FirstProjection = Projection;
+			Reference = SpectatorTees(FirstProjection);
 			continue;
 		}
 		for(size_t Index = 0; Index < Watchers.size(); Index++)
@@ -3054,7 +3119,7 @@ TEST(DouDizhuPresentation, SpectatorsDoNotChangeHitTesting)
 // else: the fourth seat of the array is storage, not a seat of the game.
 TEST(DouDizhuPresentation, ServerDrivenIdentityNamesAllSeats)
 {
-	const char *const s_apExpected[] = {"AI A", "AI B", "AI C"};
+	const char *const s_apExpected[] = {"AI 新手", "AI 新手", "AI 新手"};
 	for(int Seat = 0; Seat < 3; Seat++)
 	{
 		const CVisualIdentity Identity = ServerDrivenIdentity(Seat);
@@ -3064,6 +3129,8 @@ TEST(DouDizhuPresentation, ServerDrivenIdentityNamesAllSeats)
 		EXPECT_EQ(Identity.m_Country, -1);
 		EXPECT_EQ(Identity.m_UseCustomColor, 0);
 	}
+	EXPECT_STREQ(ServerDrivenIdentity(0, EBotLevel::ADVANCED).m_aName, "AI 高手");
+	EXPECT_STREQ(ServerDrivenIdentity(1, EBotLevel::EXPERT).m_aName, "AI 老千");
 	EXPECT_FALSE(ServerDrivenIdentity(-1).m_Valid);
 	EXPECT_FALSE(ServerDrivenIdentity(3).m_Valid);
 	const CVisualIdentity Invalid = ServerDrivenIdentity(MAX_SEATS);
@@ -3077,7 +3144,7 @@ TEST(DouDizhuPresentation, ServerDrivenIdentityNamesAllSeats)
 // FormatSkinName instead of re-listing the 52 names keeps the two in step.
 TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 {
-	EXPECT_EQ(RESOURCE_SKIN_COUNT, 103);
+	EXPECT_EQ(RESOURCE_SKIN_COUNT, 109);
 	std::set<std::string> Seen;
 	for(int Index = 0; Index < RESOURCE_SKIN_COUNT; Index++)
 	{
@@ -3127,6 +3194,8 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 	EXPECT_EQ(ResourceSkinIndex("ddz1_back"), RESOURCE_BACK_INDEX);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_transparent"), RESOURCE_TRANSPARENT_INDEX);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_button"), RESOURCE_EMPTY_BUTTON_INDEX);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_item_egg"), RESOURCE_ITEM_EGG_INDEX);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_item_tomato"), RESOURCE_ITEM_TOMATO_INDEX);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_button_ready"), RESOURCE_FIRST_LABELLED_BUTTON);
 	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_ready"), RESOURCE_FIRST_ZH_LABELLED_BUTTON);
 	EXPECT_EQ(RESOURCE_TRANSPARENT_INDEX, RESOURCE_BACK_INDEX + 1);
@@ -3141,7 +3210,7 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 
 	// Each viewer loads only its language's 80-entry list: the 57 shared skins
 	// followed by the 23 labelled buttons of that language.
-	EXPECT_EQ(RESOURCE_LANGUAGE_SKIN_COUNT, 80);
+	EXPECT_EQ(RESOURCE_LANGUAGE_SKIN_COUNT, 84);
 	for(const ELanguage Language : {ELanguage::EN, ELanguage::ZH})
 	{
 		const std::string Prefix = Language == ELanguage::ZH ? "ddz1_button_zh_" : "ddz1_button_";
@@ -3164,8 +3233,10 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 	}
 	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_FIRST_LABELLED_BUTTON), "ddz1_button_ready");
 	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_FIRST_LABELLED_BUTTON), "ddz1_button_zh_ready");
-	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_hint");
-	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_zh_hint");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_resume");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_LANGUAGE_SKIN_COUNT - 1), "ddz1_button_zh_resume");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::EN, RESOURCE_ITEM_EGG_INDEX), "ddz1_item_egg");
+	EXPECT_STREQ(ResourceSkinNameForLanguage(ELanguage::ZH, RESOURCE_ITEM_TOMATO_INDEX), "ddz1_item_tomato");
 }
 
 // The labelled buttons sit in one block at the tail of the manifest, and the
@@ -3173,23 +3244,27 @@ TEST(DouDizhuPresentation, ResourceManifestCoversEveryTableSkin)
 TEST(DouDizhuPresentation, ResourceButtonsCarryTheirLabels)
 {
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON), "ready");
-	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS - 1), "hint");
+	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS - 1), "resume");
 	// The room flow tail, in manifest order: LOAD, SPECTATE, LEAVE, VERIFY, CONFIRM, HINT.
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 6);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 5);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 4);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 3);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 2);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_hint"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 1);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_load"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 8);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_spectate"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 7);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_leave"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 6);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_verify"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 5);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_confirm"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 4);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_hint"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 3);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_auto"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 2);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_resume"), RESOURCE_FIRST_ZH_LABELLED_BUTTON - 1);
 	// The Chinese block mirrors the English label list in the same order.
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_FIRST_ZH_LABELLED_BUTTON), "ready");
-	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_SKIN_COUNT - 1), "hint");
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_load"), RESOURCE_SKIN_COUNT - 6);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_spectate"), RESOURCE_SKIN_COUNT - 5);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_leave"), RESOURCE_SKIN_COUNT - 4);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_verify"), RESOURCE_SKIN_COUNT - 3);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_confirm"), RESOURCE_SKIN_COUNT - 2);
-	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_hint"), RESOURCE_SKIN_COUNT - 1);
+	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_SKIN_COUNT - 1), "resume");
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_load"), RESOURCE_SKIN_COUNT - 8);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_spectate"), RESOURCE_SKIN_COUNT - 7);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_leave"), RESOURCE_SKIN_COUNT - 6);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_verify"), RESOURCE_SKIN_COUNT - 5);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_confirm"), RESOURCE_SKIN_COUNT - 4);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_hint"), RESOURCE_SKIN_COUNT - 3);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_auto"), RESOURCE_SKIN_COUNT - 2);
+	EXPECT_EQ(ResourceSkinIndex("ddz1_button_zh_resume"), RESOURCE_SKIN_COUNT - 1);
 	// Card faces, the back, the transparent skin and the empty frame carry no label.
 	EXPECT_STREQ(ResourceButtonLabel(0), "");
 	EXPECT_STREQ(ResourceButtonLabel(RESOURCE_BACK_INDEX), "");
@@ -4077,9 +4152,9 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 {
 	// The limits are derived from the slot layout, so a change of the layout moves
 	// them. These values pin the current arithmetic.
-	EXPECT_EQ(MaxResourceViewSlot(), 87);
-	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 88);
-	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 88);
+	EXPECT_EQ(MaxResourceViewSlot(), 91);
+	EXPECT_EQ(RESOURCE_REQUIRED_SLOTS, 92);
+	EXPECT_EQ(MAX_RESOURCE_ROOM_PEERS, MAX_CLIENTS - 1 - 92);
 	EXPECT_EQ(MaxLobbyViewSlot(), 60);
 	EXPECT_EQ(LOBBY_REQUIRED_SLOTS, 61);
 	EXPECT_EQ(MAX_LOBBY_ROOM_PEERS, MAX_CLIENTS - 1 - 61);
@@ -4549,7 +4624,7 @@ TEST(DouDizhuPresentation, ButtonSkinsFollowTheLanguage)
 {
 	static const char *const s_aLabels[] = {
 		"ready", "bid1", "bid2", "bid3", "nobid", "rob", "norob", "show", "noshow", "double", "play", "pass",
-		"ai", "human", "skins", "join", "exit", "load", "spectate", "leave", "verify", "confirm", "hint",
+		"ai", "human", "skins", "join", "exit", "load", "spectate", "leave", "verify", "confirm", "hint", "auto", "resume",
 	};
 	for(const char *pLabel : s_aLabels)
 	{

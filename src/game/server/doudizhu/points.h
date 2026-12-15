@@ -67,6 +67,43 @@ struct CPointsQueryResult : ISqlResult
 	char m_aError[128] = "";
 };
 
+// Item purchase metadata carried by the same idempotent ledger write path as a
+// settled hand. `m_aKey` is the ledger idempotency key of the purchase; the
+// ledger delta is `-m_Price`. An item purchase allows the total to go negative.
+struct CItemPurchaseMetadata
+{
+	bool m_Item = false;
+	int m_ClientId = -1;
+	int m_Generation = 0;
+	int m_ItemKind = 0;
+	int m_Price = 0;
+	int m_TargetSeat = -1;
+	int m_TargetClient = -1;
+	char m_aTargetName[MAX_NAME_LENGTH] = "";
+	char m_aBuyerName[MAX_NAME_LENGTH] = "";
+	char m_aKey[65] = "";
+};
+
+// Copyable outcome handed to the controller after the database worker has
+// committed a purchase (or definitively abandoned it). ISqlResult is not
+// copyable, so the queue uses this plain struct.
+struct CItemPurchaseResult
+{
+	bool m_Committed = false;
+	bool m_Failed = false;
+	int m_ClientId = -1;
+	int m_Generation = 0;
+	int m_ItemKind = 0;
+	int m_Price = 0;
+	int m_TargetSeat = -1;
+	int m_TargetClient = -1;
+	char m_aTargetName[MAX_NAME_LENGTH] = "";
+	char m_aBuyerName[MAX_NAME_LENGTH] = "";
+	char m_aKey[65] = "";
+	int64_t m_Points = 0;
+	char m_aError[128] = "";
+};
+
 // Outcome of one settlement write. `m_Success` of the base result already says
 // whether the normal database committed; the error text is for the log.
 struct CPointsWriteResult : ISqlResult
@@ -82,6 +119,12 @@ struct CPointsWriteResult : ISqlResult
 	// second time, so a replayed hand cannot double a displayed total.
 	int64_t m_aPoints[MAX_SEATS] = {};
 	bool m_aValid[MAX_SEATS] = {};
+	// Item metadata copied from the request so the worker result still says
+	// which purchase it belongs to. `m_ItemCommitted` is set only by the normal
+	// transaction, never by a backup or cleanup phase.
+	CItemPurchaseMetadata m_Item;
+	bool m_ItemCommitted = false;
+	int64_t m_ItemPoints = 0;
 };
 
 struct CPointsLoadRequest : ISqlData
@@ -108,6 +151,7 @@ struct CPointsWriteRequest : ISqlData
 	explicit CPointsWriteRequest(std::shared_ptr<CPointsWriteResult> pResult) :
 		ISqlData(std::move(pResult)) {}
 	CPointsSettlement m_Settlement;
+	CItemPurchaseMetadata m_Item;
 };
 
 // Server side bean points of the Dou Dizhu game type, stored in its own tables
@@ -141,6 +185,9 @@ public:
 	// Exact cached points, or 0 while the first load is still pending. A pending
 	// value is never taken from another name or another occupant of the id.
 	int64_t Score(int ClientId) const;
+	// True once the bound name's score has been read from the database. A
+	// purchase may only be submitted from a loaded cache entry.
+	bool IsLoaded(int ClientId) const;
 	// Name the cache entry belongs to, or "" while unbound.
 	const char *BoundName(int ClientId) const;
 	// Finds a loaded cache entry by exact name. Used by a handed off seat, whose
@@ -157,6 +204,15 @@ public:
 	// Queues one settled hand. Writing happens on the database thread. A
 	// duplicate hand id that is still queued is ignored.
 	bool SubmitSettlement(const CPointsSettlement &Settlement, int NowTick);
+	// Queues one item purchase through the same idempotent ledger as a hand.
+	// `pKey` is unique per connection and purchase; `Price` is positive and is
+	// stored as a negative delta. No balance floor is applied: the total may go
+	// negative. Returns false when the client is not loaded, the input is
+	// invalid, the key is already queued, or the queue is full.
+	bool SubmitItemPurchase(int ClientId, int Generation, const char *pKey, int ItemKind, int Price,
+		int TargetSeat, int TargetClient, const char *pTargetName, int NowTick);
+	// Pops the oldest committed or definitively failed item purchase result.
+	bool TakeItemResult(CItemPurchaseResult *pOut);
 	// Number of settlements that are queued or waiting for a result, for logs.
 	int PendingSettlements() const;
 
@@ -169,6 +225,7 @@ public:
 
 private:
 	static constexpr int MAX_PENDING_WRITES = 16;
+	static constexpr int MAX_ITEM_RESULTS = 32;
 	static constexpr int MAX_MESSAGES = 8;
 	static constexpr int MAX_WRITE_ATTEMPTS = 3;
 	static constexpr int WRITE_RETRY_TICKS = 5 * 50;
@@ -197,6 +254,7 @@ private:
 		int m_Attempts = 0;
 		int m_NextAttemptTick = 0;
 		bool m_RetryScheduled = false;
+		CItemPurchaseMetadata m_Item;
 		std::shared_ptr<CPointsWriteResult> m_pResult;
 	};
 	struct CMessage
@@ -212,12 +270,17 @@ private:
 	CPendingWrite m_aWrites[MAX_PENDING_WRITES];
 	CMessage m_aMessages[MAX_MESSAGES];
 	int m_MessageCount = 0;
+	CItemPurchaseResult m_aItemResults[MAX_ITEM_RESULTS];
+	int m_ItemResultCount = 0;
 
 	void StartLoad(int ClientId, int NowTick);
 	void StartQuery(int ClientId, int NowTick);
 	void ProcessLoads(int NowTick);
 	void ProcessQueries();
 	void ProcessWrites(int NowTick);
+	bool QueueWrite(const CPointsSettlement &Settlement, const CItemPurchaseMetadata &Item, int NowTick);
+	void StartWrite(CPendingWrite &Pending, const char *pDebugName);
+	void PushItemResult(const CItemPurchaseResult &Result);
 	void QueueMessage(int ClientId, const char *pEnglish, const char *pChinese);
 	void ApplySettlementToCache(const CPointsSettlement &Settlement, const CPointsWriteResult &Result);
 };

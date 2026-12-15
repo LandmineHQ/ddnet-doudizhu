@@ -75,6 +75,8 @@ Snap(SnappingClient)
 
 气泡表情（`Sv_Emoticon`）按接收者经 `RouteEmoticon` 转发：`Snap` 根据本次实际构建出的 `CProjection` 通过 `CaptureEmoticonRoutes` 记录人物投影的 `(真实 client id, 投影 id)` 映射（`SPECTATOR_AVATAR` 覆盖旁观者与上桌玩家视角的旁观栏，`AVATAR`/`LOBBY_AVATAR` 覆盖上桌玩家在对方、旁观与大厅视角里的座位头像）。旁观者自己的气泡也发往其弧线上的 `SPECTATOR_AVATAR`，因为本人真实 tee 在牌桌中心被透明皮肤隐藏；不渲染该说话者的接收者直接丢弃气泡，避免占用他人投影槽位。眼表情由 `UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 同步到 `AVATAR` 与 `LOBBY_AVATAR`。
 
+准备阶段的爱心与道具命中粒子之外，局内投掷物由 `CItemProjectileEntity` 实现（`src/game/server/doudizhu/item_projectile.{h,cpp}`）：它同样继承 `CPickup`，`Type()` 返回 `POWERUP_HEALTH`（避免 `TrySetRescue` 把它误当 `POWERUP_FREEZE`），不执行拾取或物理逻辑，以独立 `SnapNewId` 发出 `CNetObj_ClientInfo`/`PlayerInfo`/`Character`/`DDNetCharacter`（皮肤 `ddz1_item_egg`/`ddz1_item_tomato`，队伍蓝、无武器），只对 `SEATED`/`SPECTATOR` 且支持 0.6 与 128 槽的客户端投影。每个 viewer 的轨迹用 `ResolveItemTrajectory` 在自己的座位/旁观弧坐标系上计算线性插值加正弦弧高；到期由控制器按 viewer 发 `CreateHammerHit` 并销毁，不触发 `CreateExplosion` 或任何伤害。托管 `Auto`/`Resume` 按钮借用 `OpponentBack(0,0)` 槽，因此 `CVisualId::COUNT` 保持 127，不挤占聊天槽。
+
 准备阶段的爱心不走 tee 投影，而是 `CReadyHeartEntity`：它继承 `CPickup`，以 `POWERUP_HEALTH`、`PICKUPFLAG_NO_PREDICT` 写入原生 `CNetObj_Pickup`/`CNetObj_DDNetPickup` 快照，不产生 `CNetObj_Character`，因此不占 `CVisualId` 槽位。其 `Tick`/`TickPaused` 为空、`CanCollide` 为假且 `Reset` 仅标记销毁，所以不会触发拾取、物理或干扰角色移动；`PICKUPFLAG_NO_PREDICT` 避免客户端预测产生副作用。爱心只在 `LOBBY` 且对应座位 `m_Ready` 时存在（AI 座位由 `SetBot` 直接置为已准备），每个 `SnappingClient` 在 `Snap` 中通过控制器 `ReadyHeartPositionForViewer` 按其视角与区域计算世界坐标：桌面/旁观按 `RelativeSeat` 旋转到座位旁，未入桌大厅缩略图按 `LobbySeatOffset` 定位；不支持的客户端、0.7 客户端、非 `LOBBY`/`TABLE` 区域或未准备座位不投影。仅 `(48,-52)` 为展示偏移常量。
 
 ## 六、区域与锚点
@@ -91,7 +93,7 @@ Snap(SnappingClient)
 
 投影内部的所有坐标都是相对坐标，`SnapProjection` 在写快照时加上当前区域的锚点。这让同一份几何可以在不同区域复用，也让投影转储文件里的坐标是客户端真正收到的世界坐标。
 
-材质房间和大厅是唯二可以走动的房间：两者都有地板，角色在那里保留左右移动与跳跃，投影也锚定在区域而不是角色身上，所以角色走动不会带动画面。这两个房间同时向同房间的其他玩家放行彼此的原生 `CPlayer` / `CCharacter` 快照，因此站在原地能看到旁边的人；两者之间按自己的 ID 预算设人数上限（材质房 39 位同伴、大厅 66 位同伴，让 80 项资源网格与全部投影对象、四个 `ChatHead` 聊天槽都不被挤占），超出的后来者不显示。放行的角色仍然无碰撞、无钩子、无武器，不会互相推挤或干扰按钮。
+材质房间和大厅是唯二可以走动的房间：两者都有地板，角色在那里保留左右移动与跳跃，投影也锚定在区域而不是角色身上，所以角色走动不会带动画面。这两个房间同时向同房间的其他玩家放行彼此的原生 `CPlayer` / `CCharacter` 快照，因此站在原地能看到旁边的人；两者之间按自己的 ID 预算设人数上限（材质房 35 位同伴、大厅 66 位同伴，让 84 项资源网格与全部投影对象、四个 `ChatHead` 聊天槽都不被挤占），超出的后来者不显示。放行的角色仍然无碰撞、无钩子、无武器，不会互相推挤或干扰按钮。
 
 语言选择房间、验证码房间、牌桌与旁观视图是固定构图：角色被钉在锚点上，每 tick 重新放回，只呈现自己与投影对象，看不到其他房间或同房间的人。这也意味着五个区域彼此隔离，不会透过墙看到对方。
 
@@ -99,7 +101,7 @@ Snap(SnappingClient)
 
 进服后客户端先进入 `LANGUAGE` 房间，投影只有两个国家球选项：左侧 `china` 皮肤、名称「中文」（`ELanguage::ZH`），右侧 `united_states` 皮肤、名称 `English`（`ELanguage::EN`），同时每 8 秒向该客户端发一次 broadcast 提示（客户端广播持续 10 秒，8 秒刷新保持不淡出）。两个选项借用了按钮槽位 `Button(0)` / `Button(1)`，不占用 `ChatHead` 槽。点击后设语言并推进到材质房间（或 `sv_ddz_resource_room 0` 时直接进大厅）；F3 投票菜单的语言项仍可随时切换。
 
-材质房间对每个观看者只投影其语言的 80 条清单：57 条语言无关皮肤（54 张牌面、卡背、透明皮肤、空白按钮）加 23 个该语言按钮。清单顺序由 `ResourceSkinNameForLanguage` 给出；完整 103 条清单仍用于磁盘皮肤校验与打包。网格为 16 列 × 5 行。
+材质房间对每个观看者只投影其语言的 84 条清单：59 条语言无关皮肤（54 张牌面、卡背、透明皮肤、空白按钮与 2 张共享道具皮肤）加 25 个该语言按钮。清单顺序由 `ResourceSkinNameForLanguage` 给出；完整 109 条清单仍用于磁盘皮肤校验与打包。网格为 16 列 × 6 行（最后一行只有 4 项）。
 
 皮肤 URL 系统私聊只在 `EResourcePhase::PENDING`（点击 LOAD 之前）每 10 秒发送；点 LOAD 进入 `LOADING` 后立即停止。
 
@@ -120,9 +122,11 @@ Snap(SnappingClient)
 
 系统私聊不用普通服务器消息。普通 `SendChatTarget` 在客户端只显示为一条普通行，而积分增减需要客户端把它当作"收到了私聊"高亮并伴提示音，因此用的是 `TEAM_WHISPER_RECV` 的聊天对象。发送人不是真实玩家，而是一个只存在于该快照里的系统身份（中文 `系统`，其余 `system`），其名称与皮肤在入队时按接收者语言捕获进 `CQueuedChat::m_Identity`。客户端会丢弃作者名为空的聊天，所以这个身份同样必须占用一个真实的快照 id。
 
-发送人与玩家、旁观者的聊天替身共用 `CVisualId::ChatHead(0..3)` 这 4 个槽和同一条 `m_aQueuedChat` 队列：槽位按 `m_Sequence % CHAT_HEADS` 轮转，任一时刻一个槽只描述一个身份，因此身份之间不会互相覆盖，也不需要为系统作者另开一条查槽路径。投影侧只有一个约束：这 4 个槽不被任何视图占用——桌面、大厅、验证房与资源房的 80 项网格都不借用聊天段（`ResourceSlot` 从 `AVATARS` 直接跳到 `SPECTATOR_SLOTS` 与 `OpponentBack`），所以发送人 id 永远不会落在一张牌、一个按钮或一个头像上。同一快照里出现重复的 `(对象类型, id)` 时，服务端会把两份都算进 CRC，而客户端在解 delta 时按同一个键覆盖成一份，于是两边 CRC 恒不相等，客户端逐帧拒绝快照、画面停在上一帧。
+发送人与玩家、旁观者的聊天替身共用 `CVisualId::ChatHead(0..3)` 这 4 个槽和同一条 `m_aQueuedChat` 队列：槽位按 `m_Sequence % CHAT_HEADS` 轮转，任一时刻一个槽只描述一个身份，因此身份之间不会互相覆盖，也不需要为系统作者另开一条查槽路径。投影侧只有一个约束：这 4 个槽不被任何视图占用——桌面、大厅、验证房与资源房的 84 项网格都不借用聊天段（`ResourceSlot` 从 `AVATARS` 直接跳到 `SPECTATOR_SLOTS` 与 `OpponentBack`），所以发送人 id 永远不会落在一张牌、一个按钮或一个头像上。同一快照里出现重复的 `(对象类型, id)` 时，服务端会把两份都算进 CRC，而客户端在解 delta 时按同一个键覆盖成一份，于是两边 CRC 恒不相等，客户端逐帧拒绝快照、画面停在上一帧。
 
 发送走 `FlushQueuedChat`，按 `m_Sequence` 升序而非数组下标顺序，保证多行消息（如三条皮肤提示）不乱序。某个接收者的槽位尚无可用映射 id 时该行等待，过期（15 秒）则丢弃并记日志，不借用真实玩家 id。
+
+道具扣款复用同一套异步写队列和 `%s_ddz_hands` 账本：每条购买以 `item-<nonce>-<client>-<seq>` 作为 `HandId`、玩家绑定名作为 `Name`、`-价格` 作为单条 `Delta`。`CPoints::SubmitItemPurchase` 只从已加载的绑定接收，禁止同 key 重排；worker 仍在同一事务里插入账本行、读回总分并提交，只有 `m_NormalCommitted` 且 `m_ItemCommitted` 时，`ProcessItemResults` 才从 `TakeItemResult` 取出成功结果并生成投掷实体、广播与余额私聊。失败或备份行只产生失败结果，不扣内存假账、不播放投掷效果。
 
 ## 九、声音与音乐
 

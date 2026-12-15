@@ -102,10 +102,10 @@ RESOURCE_STEP_Y = 42.0
 RESOURCE_FIRST_X = -(RESOURCE_COLUMNS - 1) * RESOURCE_STEP_X * 0.5
 RESOURCE_FIRST_Y = -340.0
 # How many language-neutral skins head the resource manifest (54 cards + back +
-# transparent + empty button). The remaining 23 entries of one language's 80
-# entry room list are its labelled buttons.
-RESOURCE_COMMON_SKINS = 57
-RESOURCE_LANGUAGE_SKINS = 80
+# transparent + empty button + 2 item skins). The remaining 25 entries of one
+# language's 84 entry room list are its labelled buttons.
+RESOURCE_COMMON_SKINS = 59
+RESOURCE_LANGUAGE_SKINS = 84
 # Entry language selection room, presentation.h CLayout and CVisualId.
 LANGUAGE_OPTION_X = 160.0
 LANGUAGE_OPTION_Y = 0.0
@@ -212,16 +212,19 @@ def resource_manifest() -> list[str]:
     ranks = re.search(r"s_apRankKeys\[\]\s*=\s*\{(.*?)\}", src, re.S)
     suits = re.search(r"s_apSuitKeys\[\]\s*=\s*\{(.*?)\}", src, re.S)
     labels = re.search(r"s_apButtonLabels\[\]\s*=\s*\{(.*?)\}", src, re.S)
-    if not (ranks and suits and labels):
+    items = re.search(r"s_apSharedItemNames\[\]\s*=\s*\{(.*?)\}", src, re.S)
+    if not (ranks and suits and labels and items):
         return []
     rank_keys = re.findall(r'"([^"]+)"', ranks.group(1))
     suit_keys = re.findall(r'"([^"]+)"', suits.group(1))
     label_keys = re.findall(r'"([^"]+)"', labels.group(1))
+    item_keys = re.findall(r'"([^"]+)"', items.group(1))
     names: list[str] = []
     for suit in suit_keys:
         for rank in rank_keys:
             names.append(f"ddz1_{rank}{suit}")
     names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
+    names += item_keys
     names += [f"ddz1_button_{label}" for label in label_keys]
     names += [f"ddz1_button_zh_{label}" for label in label_keys]
     return names
@@ -233,19 +236,20 @@ def button_skins(label: str) -> tuple[str, str]:
 
 
 def resource_manifest_for_language(language: str) -> list[str]:
-    """The 80-entry resource room manifest visible to one language.
+    """The 84-entry resource room manifest visible to one language.
 
-    The shared head is the 57 language-neutral skins (54 card faces, the card
-    back, the transparent label skin and the empty button frame); the tail is the
-    23 labelled buttons of the viewer's language. The other language's 23 buttons
-    are not loaded by that client and must not appear in its grid.
+    The shared head is the 59 language-neutral skins (54 card faces, the card
+    back, the transparent label skin, the empty button frame and the two shared
+    item skins); the tail is the 25 labelled buttons of the viewer's language.
+    The other language's 25 buttons are not loaded by that client and must not
+    appear in its grid.
     """
     manifest = resource_manifest()
     if not manifest:
         return []
     shared = manifest[:RESOURCE_COMMON_SKINS]
     if language == "zh":
-        labelled = manifest[RESOURCE_LANGUAGE_SKINS:RESOURCE_LANGUAGE_SKINS + 23]
+        labelled = manifest[RESOURCE_LANGUAGE_SKINS:RESOURCE_LANGUAGE_SKINS + 25]
     else:
         labelled = manifest[RESOURCE_COMMON_SKINS:RESOURCE_LANGUAGE_SKINS]
     return shared + labelled

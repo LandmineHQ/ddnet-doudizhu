@@ -18,7 +18,7 @@ src/game/server/doudizhu/                    模组内部：规则、牌局、�
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
-data/skins/                                  103 张 ddz1_*.png（每语言房间加载 80 张），唯一规范来源
+data/skins/                                  109 张 ddz1_*.png（每语言房间加载 84 张），唯一规范来源
 data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
 data/maps/doudizhu.map                       由脚本生成，仓库里的是上一次生成的副本
@@ -37,7 +37,7 @@ cmake --build build --target game-server testrunner doudizhu_assets
 
 - 服务端目标名是 `game-server`，产物叫 `DDNet-Server`（Windows 下为 `DDNet-Server.exe`）。`DDNet-Server` 不是 CMake 目标名。
 - `game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`。
-- `doudizhu_assets` 把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
+- `doudizhu_assets` 把地图与 109 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`。ZIP 只是构建产物与 Release 资产，文档站不发布它；`package_assets.py --pages-public-dir` 会顺便删掉遗留的 `docs/public/downloads/doudizhu-assets.zip`，同目录其他文件不动。
 - CI 里 `docs` 作业不依赖 `build-windows-x64`/`build-linux-x64`，与它们同时起跑：站点只需仓库里的静态皮肤与 Node，`deploy-pages` 等 `docs` 完成即可部署。`image` 只依赖 `build-linux-x64`，镜像由 Linux 包组装，不等 Windows 构建。两个平台构建是并列作业而非矩阵作业：矩阵作业要等全部变体结束才被视为完成，会让镜像白白等 Windows。
 - `data/maps/doudizhu.map` 是生成物的旧副本，不要手工编辑；安装规则会用构建树里的版本覆盖它。
 - Windows + MSVC 生成器把可执行文件放在 `build/Release/`，而运行库在 `build/`；加载器只查 exe 同目录，所以启动前需要把 `build` 加入 `PATH`。若可执行文件启动即退出且没有任何输出，先查同目录运行库与工具链是否一致，不要先去改代码。
@@ -88,7 +88,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 四、代码与文案约束
 
-- 未经明确要求，不改牌局规则（`rules.cpp`、`session.cpp`）、AI 行为（`bot.cpp`）、`datasrc/network.py`、客户端代码或版本号。版本号只随发布一起改，且要同步 `src/engine/shared/config_variables.h` 与 `gamemodes/doudizhu.cpp` 里 MOTD/welcome 默认值中的字面量；后者用于识别默认值，必须与配置头逐字节相同。
+- 未经明确要求，不改牌局规则（`rules.cpp`、`session.cpp`）、`datasrc/network.py`、客户端代码或版本号；AI 三档与状态表现属本轮已授权的模组功能，改动前仍须核对公开信息契约。版本号只随发布一起改，且要同步 `src/engine/shared/config_variables.h` 与 `gamemodes/doudizhu.cpp` 里 MOTD/welcome 默认值中的字面量；后者用于识别默认值，必须与配置头逐字节相同。
 - 投影里的名称字段上限 15 字节。中文一个字 3 字节，写中文标注时按字节数核对，不要按字数。
 - 皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称、AI 名字与自由聊天不翻译；它们是资源标识或玩家数据。
 - 模组自己的文字按收件人语言取一份，不要堆叠双语：`doudizhu::Text(Language, en, zh)`，错误串用 `LocalizeError`。新增规则错误时必须同时补上 `localization.cpp` 的中文条目，否则中文玩家会看到英文原文。
@@ -100,7 +100,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 五、资源与皮肤镜像
 
-- `data/skins/` 的 103 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
+- `data/skins/` 的 109 张 PNG 是唯一规范来源；`docs/public/skins/` 是发布副本，由 `package_assets.py` 从规范来源重写。
 - `data/sounds/doudizhu/` 的 31 个 `.opus` 由 `tools/doudizhu/generate_audio.py` 渲染，是唯一规范来源；声音 id 与名字以 `src/game/server/doudizhu/sound.h` 为准，`make_map.py` 的 `SOUND_MANIFEST` 必须与它逐项一致，`test_audio.py` 会校验顺序、名字、循环标记与地图内嵌结果。渲染需要仓库自带的 `ddnet-libs/opus` Windows DLL，构建与 CI 不需要重新渲染。
 - 背景音乐是地图里的 `LAYERTYPE_SOUNDS` 循环源，由客户端 `snd_ambient_volume` 控制；事件音效走 `Sv_MapSoundGlobal`，由 `sv_ddz_sound` 开关和客户端 `snd_game_volume` 控制。
 - `ddz1_*` 同时发布到 `docs/public/skins/` 与 `docs/public/skins/community/`，两份内容必须逐字节一致，清理也只清各自目录里过期的 `ddz1_*`。ZIP 里只有一份。
@@ -126,7 +126,18 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
 - 准备爱心：`LOBBY` 阶段已准备座位旁显示原生 `POWERUP_HEALTH`（`CReadyHeartEntity`，`PICKUPFLAG_NO_PREDICT`，无碰撞、无 tick、不占 `CVisualId`），AI 座位默认已准备直接显示；位置由 `ReadyHeartPositionForViewer` 按 `SnappingClient` 视角旋转（桌面/旁观用 `RelativeSeat`，大厅缩略图用 `LobbySeatOffset`），只在 `LOBBY` 投影，不传其他流程/不支持的客户端。
 - 准备与牌局广播：Ready/AI 准备与牌局动作广播走独立通知游标与每 tick 单条队列（上限 64），按接收者语言 `SendBroadcast` 给 `LOBBY`/`SEATED`/`SPECTATOR` 真实客户端；叫分/抢地主/明牌/加倍/炸弹/火箭附带当前公共倍数，`SessionDisplayMultiplier` 在 `BIDDING` 阶段补入 `HighestBid()`，农民加倍只写本方底注 ×2。`Settle()` 提前递增 `HandIndex` 而 `ActionHistory` 稍后才清空，通知游标需用 `ScanNoticeActions` 避免结算重放与下一手漏播，不要照搬音频游标的 HandIndex 重置逻辑。
-- 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单第 80 项 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。
+- 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单中的 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。
+
+## 六之二、三档 AI、托管与道具
+
+- 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。EXPERT 仍只用 `CBotObservation` 公开信息，享受固定搜索预算与 `(world,playout)→candidate` 公平 rollout 调度，不读取其他手牌。
+- 托管：`m_aSeatDelegate` 保留真人 `client id`、手牌、座位、`m_aSeatOwnerName` 与积分；`IsSeatDriven` 驱动 `DriveBotSeat`。真人在座时显示独立 `Auto`/`Resume` 按钮（逻辑槽借用 `OpponentBack(0,0)`，不增 `CVisualId::COUNT`，坐标 `(-96,-84)`），F3 `ddz_delegate` 为备用入口；托管时阶段按钮隐藏但手牌可见，不把真人名字改成 AI 名。`OnReset`/`TryJoinTable`/`ReleaseSeatToLobby`/`HandOffSeat`/`OnPlayerDisconnect`/`ResetClientFlow` 清 delegate。
+- 原生粒子/状态：只用事件型 `CreatePlayerSpawn`（上桌）、`CreateDeath`（下桌，ClientId 传原真人）、`CreateBirthdayEffect`（托管开启）、`CreateFinishEffect`（恢复）、`CreateHammerHit`（命中），每个真实 viewer 建 `CClientMask` 并按自身 flow 的 `TABLE_ORIGIN` 或 `LOBBY_ORIGIN` 算坐标；禁止 `CreateExplosion`（会遍历角色并可能 `TakeDamage`）。
+- 道具：鸡蛋 10 豆、西红柿 25 豆，可重复使用、允许扣成负数、无最低余额门槛。旁观者可点有效桌上三座或前五真实旁观头像；上桌玩家可点旁观头像（自己的 Auto/Resume 优先）；空座、超出前五的 overflow 与无效目标不能购买。购买只在 FirePressed 边沿提交，每客户端同一时刻最多一个 pending；未 loaded 或队列满拒绝。
+- 投掷物：`CItemProjectileEntity` 继承 `CPickup`（`POWERUP_HEALTH`、`PICKUPFLAG_NO_PREDICT`、`Type()` 非 `POWERUP_FREEZE`），纯展示，不碰撞、不参与物理、不触发 `TakeDamage`/爆炸；以独立 `SnapNewId` 发 `ClientInfo/PlayerInfo/Character/DDNetCharacter`，皮肤 `ddz1_item_egg`/`ddz1_item_tomato`，按 viewer 的座位/旁观弧坐标做线性+正弦弧轨迹。
+- 积分幂等：道具扣款复用 `%s_ddz_hands`/`%s_ddz_points` 同一事务账本，key 形如 `item-<nonce>-<client>-<seq>`，与手号前缀区分；`WriteSettlement` 仅在新插入账本行时扣款，数据库读回值回填缓存；只有 `m_NormalCommitted` 且 `m_ItemCommitted` 后 controller 才取到成功结果、播放投掷与广播；失败/备份行不视为成功，同 key 重放不重复扣款。
+- 资源清单：109 张全部发布，每语言房间加载 84 项（59 公共 + 25 本地化按钮，含 `Auto`/`Resume` 与 2 张共享道具皮肤）。`resources.h/.cpp`、`generate_assets.py`、`check_skins.py`、`check_projection.py` 与相关单测必须同步数量与索引。
+- 真实客户端粒子观感、皮肤像素与点击手感不能用服务端断言证明；未做真人验收时应明确说明。
 
 ## 七、积分
 
@@ -143,8 +154,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 七之二、投票菜单与自动准备
 
-- 默认 `data/autoexec_server.cfg` 先 `clear_votes`，只留两个版块：语言（「中文（简体）」「English」）与异常处理（「脱离卡死 / Unstuck」）。这些条目不是真投票：`OnCallVoteNetMessage` 在 `DoSeeOthers`、`RateLimitPlayerVote`、`m_VoteCloseTime` 之前，按描述在 `m_pVoteOptionFirst` 里解析出条目，把**命令**（不是显示名）交给 `IGameController::HandleVoteOption`。控制器消费即返回，不发起投票、不执行命令、不受投票冷却与他人投票阻塞。
-- 菜单命令是三个保留 token：`ddz_lang_zh`、`ddz_lang_en`、`ddz_reset`。`add_vote` 会先用 `Console()->LineIsValid` 校验命令，未注册的名字会被静默丢弃（该段之后紧跟 `stdout_output_level -1`，日志里看不到），所以三个 token 在 `OnConsoleInit` 注册为空参数命令，回调 `ConDdzMenuToken` 只记一行日志。投票路径在命令执行前就拦截，因此手动输入 token 无副作用，**不要**把它实现成有副作用的真实命令。
+- 默认 `data/autoexec_server.cfg` 先 `clear_votes`，菜单版块为语言（「中文（简体）」「English」）、异常处理（「脱离卡死 / Unstuck」）与桌边互动（托管/恢复、鸡蛋 10 豆、西红柿 25 豆）。这些条目不是真投票：`OnCallVoteNetMessage` 在 `DoSeeOthers`、`RateLimitPlayerVote`、`m_VoteCloseTime` 之前，按描述在 `m_pVoteOptionFirst` 里解析出条目，把**命令**（不是显示名）交给 `IGameController::HandleVoteOption`。控制器消费即返回，不发起投票、不执行命令、不受投票冷却与他人投票阻塞。
+- 菜单命令是保留 token：`ddz_lang_zh`、`ddz_lang_en`、`ddz_reset`、`ddz_delegate`、`ddz_item_egg`、`ddz_item_tomato`。`add_vote` 会先用 `Console()->LineIsValid` 校验命令，未注册的名字会被静默丢弃（该段之后紧跟 `stdout_output_level -1`，日志里看不到），所以三个 token 在 `OnConsoleInit` 注册为空参数命令，回调 `ConDdzMenuToken` 只记一行日志。投票路径在命令执行前就拦截，因此手动输入 token 无副作用，**不要**把它实现成有副作用的真实命令。
 - 改菜单文案只改 `add_vote` 的显示名；改行为要同时改 token 与控制器里的比较。
 - 清空投票选项只影响菜单，不影响原生的踢人与旁观投票：`sv_vote_kick` 与 `sv_vote_spectate` 的默认值仍是 `1`，不写进 cfg。
 - 复决权在 `data/autoexec_server.cfg` 的 CUSTOM VOTES 段设为 `sv_vote_veto_time 0` 关闭，不改 `src/engine/shared/config_variables.h` 的上游默认值（20）。上游语义：在线满该分钟数、非旁观且在动的玩家可对非踢人/非旁观投票行使一票否决（反对立即否决，弃权阻断通过）。

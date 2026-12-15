@@ -1,4 +1,5 @@
 #include "bot.h"
+#include "bot_expert.h"
 
 #include "cards.h"
 #include "rules.h"
@@ -745,7 +746,7 @@ bool OpponentNearWin(const CSimPosition &Position, int Seat)
 // One policy step inside a playout. It is a heuristic rollout policy, not a
 // search: the point of the playout is to reach a plausible end position, and the
 // strength of the level comes from averaging many of them.
-CPlayShape SelectSimPlay(CSimPosition &Position, int Seat, CPrng &Rng, double Noise, bool &Passed)
+CPlayShape SelectSimPlay(CSimPosition &Position, int Seat, CPrng &Rng, double Noise, bool &Passed, bool Expert)
 {
 	Passed = false;
 	CPlayShape Shape;
@@ -770,7 +771,8 @@ CPlayShape SelectSimPlay(CSimPosition &Position, int Seat, CPrng &Rng, double No
 	if(MateLeads && Position.m_LastPlaySeat >= 0)
 	{
 		const int MateCards = HandCards(Position, Position.m_LastPlaySeat);
-		if(MateCards > 0 && MateCards <= 3)
+		const int KeepThreshold = Expert ? 5 : 3;
+		if(MateCards > 0 && MateCards <= KeepThreshold)
 		{
 			Passed = true;
 			return Shape;
@@ -783,17 +785,34 @@ CPlayShape SelectSimPlay(CSimPosition &Position, int Seat, CPrng &Rng, double No
 		return Shape;
 	}
 
+	// If the response itself finishes our hand, take it, including a bomb.
+	bool WinsNow = true;
+	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+	{
+		if(pCounts[Rank] - aRemove[Rank] != 0)
+		{
+			WinsNow = false;
+			break;
+		}
+	}
+	if(WinsNow)
+	{
+		ApplySimPlay(Position, Seat, Shape, aRemove);
+		return Shape;
+	}
+
 	const bool Bomb = Shape.m_Combination == COMBO_BOMB || Shape.m_Combination == COMBO_ROCKET;
 	if(Bomb && !OpponentNearWin(Position, Seat))
 	{
-		// Keep the bomb unless the game would end without it.
-		if(Rng.Unit() < 0.65)
+		// Keep the bomb unless the game would end without it. The expert policy
+		// saves bombs more consistently when no opponent is close to winning.
+		if(Rng.Unit() < (Expert ? 0.9 : 0.65))
 		{
 			Passed = true;
 			return Shape;
 		}
 	}
-	else if(Noise > 0.0 && Rng.Unit() < Noise * 0.35)
+	else if(Noise > 0.0 && Rng.Unit() < Noise * (Expert ? 0.2 : 0.35))
 	{
 		// Occasional deliberate pass, so two playouts of the same world do not
 		// trace the same line.
@@ -808,7 +827,7 @@ CPlayShape SelectSimPlay(CSimPosition &Position, int Seat, CPrng &Rng, double No
 // Landlord perspective value of a position, in [-1, 1]. A finished hand is worth
 // a full point; a truncated one is scored by how many plays each side still
 // needs, because the side that needs fewer is the side that wins.
-double LandlordAdvantage(const CSimPosition &Position)
+double LandlordAdvantage(const CSimPosition &Position, bool Expert = false)
 {
 	if(Position.m_LandlordSeat < 0)
 		return 0.0;
@@ -817,14 +836,53 @@ double LandlordAdvantage(const CSimPosition &Position)
 
 	const int LandlordPlays = EstimateFromCounts(Position.m_aCounts[Position.m_LandlordSeat]);
 	int FarmerPlays = 99;
+	int FarmerCards = 0;
 	for(int Seat = 0; Seat < Position.m_SeatCount; Seat++)
 	{
 		if(Seat == Position.m_LandlordSeat)
 			continue;
-		FarmerPlays = std::min(FarmerPlays, EstimateFromCounts(Position.m_aCounts[Seat]));
+		const int Plays = EstimateFromCounts(Position.m_aCounts[Seat]);
+		if(Plays < FarmerPlays)
+		{
+			FarmerPlays = Plays;
+			FarmerCards = HandCards(Position, Seat);
+		}
 	}
 	const double Difference = static_cast<double>(FarmerPlays - LandlordPlays);
-	return std::max(-0.95, std::min(0.95, Difference / 6.0));
+	double Value = std::max(-0.95, std::min(0.95, Difference / 6.0));
+	if(!Expert)
+		return Value;
+
+	// The expert level evaluates both camps, not only the landlord side. Control
+	// cards (twos, jokers and bombs) turn a remaining play count into a forced
+	// lead, and a near-finished farmer is worth more when it still has the turn.
+	auto CampControl = [&](bool LandlordCamp) -> double {
+		double Control = 0.0;
+		for(int Seat = 0; Seat < Position.m_SeatCount; Seat++)
+		{
+			if((Seat == Position.m_LandlordSeat) != LandlordCamp)
+				continue;
+			for(int Rank = RANK_TWO; Rank < RANK_COUNT; Rank++)
+				Control += 0.08 * Position.m_aCounts[Seat][Rank];
+			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+			{
+				if(Position.m_aCounts[Seat][Rank] == 4)
+					Control += 0.35;
+			}
+		}
+		return Control;
+	};
+	const double LandlordControl = CampControl(true);
+	const double FarmerControl = CampControl(false);
+	Value += LandlordControl - FarmerControl;
+	if(Position.m_LastPlaySeat >= 0)
+	{
+		const bool LeaderIsLandlord = Position.m_LastPlaySeat == Position.m_LandlordSeat;
+		Value += LeaderIsLandlord ? 0.06 : -0.06;
+	}
+	if(FarmerCards > 0 && FarmerCards <= 2)
+		Value -= 0.12;
+	return std::max(-0.98, std::min(0.98, Value));
 }
 
 struct CPlayoutResult
@@ -839,7 +897,7 @@ struct CPlayoutResult
 // the node budget runs out. The depth cap keeps one decision inside a server tick
 // budget; the budget is the hard stop shared by every candidate.
 CPlayoutResult RunPlayout(CSimPosition Position, CPrng &Rng, int OurSeat, int MaxDepth, double Noise,
-	int NodeBudget, int NodesSoFar)
+	int NodeBudget, int NodesSoFar, bool Expert = false)
 {
 	CPlayoutResult Result;
 	int Nodes = NodesSoFar;
@@ -853,14 +911,14 @@ CPlayoutResult RunPlayout(CSimPosition Position, CPrng &Rng, int OurSeat, int Ma
 		}
 		const int Seat = Position.m_CurrentSeat;
 		bool Passed = false;
-		SelectSimPlay(Position, Seat, Rng, Noise, Passed);
+		SelectSimPlay(Position, Seat, Rng, Noise, Passed, Expert);
 		if(Passed)
 			ApplySimPass(Position, Seat);
 		Nodes++;
 		Depth++;
 	}
 
-	double Value = LandlordAdvantage(Position);
+	double Value = LandlordAdvantage(Position, Expert);
 	if(OurSeat != Position.m_LandlordSeat)
 		Value = -Value;
 	Result.m_Value = Value;
@@ -1314,11 +1372,11 @@ struct CCandidateValue
 	double Mean() const { return m_Count > 0 ? m_Sum / static_cast<double>(m_Count) : -1e9; }
 };
 
-CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBotSearchSettings &Settings,
-	uint64_t Seed)
+CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, EBotLevel Level,
+	const CBotSearchSettings &Settings, uint64_t Seed)
 {
 	CBotDecision Decision;
-	Decision.m_Level = EBotLevel::ADVANCED;
+	Decision.m_Level = Level;
 	Decision.m_Action = MakeAction(Observation.m_Seat, EActionType::PASS);
 
 	if(Observation.m_State != ESessionState::PLAYING || Observation.m_LandlordSeat < 0 ||
@@ -1327,8 +1385,15 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 		// Bidding, robbing and the reveal are single decisions with no unseen
 		// card to sample, so the heuristic answer is already the best available.
 		CBotDecision Basic = ChooseBasicAction(Observation, Seed);
-		Basic.m_Level = EBotLevel::ADVANCED;
-		Basic.m_FellBack = Observation.m_State == ESessionState::PLAYING;
+		Basic.m_Level = Level;
+		if(Observation.m_State == ESessionState::PLAYING)
+		{
+			Basic.m_FellBack = true;
+			Basic.m_FallbackReason = Observation.m_Seat < 0 || Observation.m_Seat >= Observation.m_SeatCount ||
+								Observation.m_LandlordSeat < 0 ?
+							EBotFallbackReason::INVALID_OBSERVATION :
+							EBotFallbackReason::INVALID_SETTINGS;
+		}
 		return Basic;
 	}
 
@@ -1336,8 +1401,9 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 	if(Candidates.empty())
 	{
 		CBotDecision Basic = ChooseBasicAction(Observation, Seed);
-		Basic.m_Level = EBotLevel::ADVANCED;
+		Basic.m_Level = Level;
 		Basic.m_FellBack = true;
+		Basic.m_FallbackReason = EBotFallbackReason::NO_CANDIDATES;
 		return Basic;
 	}
 	Decision.m_Candidates = static_cast<int>(Candidates.size());
@@ -1346,9 +1412,10 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 	if(!BuildUnseenPool(Observation, Pool))
 	{
 		CBotDecision Basic = ChooseBasicAction(Observation, Seed);
-		Basic.m_Level = EBotLevel::ADVANCED;
+		Basic.m_Level = Level;
 		Basic.m_Candidates = Decision.m_Candidates;
 		Basic.m_FellBack = true;
+		Basic.m_FallbackReason = EBotFallbackReason::UNSEEN_POOL_FAILED;
 		return Basic;
 	}
 
@@ -1383,10 +1450,11 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 	if(Worlds.empty())
 	{
 		CBotDecision Basic = ChooseBasicAction(Observation, Seed);
-		Basic.m_Level = EBotLevel::ADVANCED;
+		Basic.m_Level = Level;
 		Basic.m_Candidates = Decision.m_Candidates;
 		Basic.m_RejectedWorlds = Rejected;
 		Basic.m_FellBack = true;
+		Basic.m_FallbackReason = EBotFallbackReason::NO_WORLDS;
 		return Basic;
 	}
 	Decision.m_Worlds = static_cast<int>(Worlds.size());
@@ -1398,52 +1466,58 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 	int MaxDepthReached = 0;
 	bool BudgetHit = false;
 
-	for(size_t WorldIndex = 0; WorldIndex < Worlds.size() && !BudgetHit; WorldIndex++)
-	{
-		for(size_t CandidateIndex = 0; CandidateIndex < Candidates.size() && !BudgetHit; CandidateIndex++)
+	const bool Fair = Level == EBotLevel::EXPERT || Settings.m_FairScheduling;
+	auto RunUnit = [&](int WorldIndex, int CandidateIndex, int Playout) -> bool {
+		if(Nodes >= Settings.m_NodeBudget)
+			return true;
+		const CRootCandidate &Candidate = Candidates[CandidateIndex];
+		CPrng Rng(MixSeed(MixSeed(Seed, WorldIndex * 131 + CandidateIndex * 17 + Playout + 1), 0xA11CE));
+		CSimPosition Position = MakeSimPosition(Observation, Worlds[WorldIndex]);
+		if(Candidate.m_Pass)
 		{
-			const CRootCandidate &Candidate = Candidates[CandidateIndex];
-			for(int Playout = 0; Playout < Playouts; Playout++)
-			{
-				if(Nodes >= Settings.m_NodeBudget)
-				{
-					BudgetHit = true;
-					break;
-				}
-				CPrng Rng(MixSeed(MixSeed(Seed, WorldIndex * 131 + CandidateIndex * 17 + Playout + 1), 0xA11CE));
-				CSimPosition Position = MakeSimPosition(Observation, Worlds[WorldIndex]);
-				if(Candidate.m_Pass)
-				{
-					if(Position.m_RoundOpen)
-						continue;
-					ApplySimPass(Position, Observation.m_Seat);
-				}
-				else
-				{
-					const CPlayShape Shape = ShapeOf(Candidate.m_Play);
-					int aRemove[RANK_COUNT];
-					ClearRemove(aRemove);
-					for(const CCard &Card : Candidate.m_Play.m_Cards)
-						aRemove[Card.m_Rank]++;
-					ApplySimPlay(Position, Observation.m_Seat, Shape, aRemove);
-				}
+			if(Position.m_RoundOpen)
+				return false;
+			ApplySimPass(Position, Observation.m_Seat);
+		}
+		else
+		{
+			const CPlayShape Shape = ShapeOf(Candidate.m_Play);
+			int aRemove[RANK_COUNT];
+			ClearRemove(aRemove);
+			for(const CCard &Card : Candidate.m_Play.m_Cards)
+				aRemove[Card.m_Rank]++;
+			ApplySimPlay(Position, Observation.m_Seat, Shape, aRemove);
+		}
 
-				// The first playout follows the greedy policy, later ones are
-				// noisy. A little noise stops the search from scoring every
-				// candidate on the exact same continuation.
-				const double Noise = Playout == 0 ? 0.0 : 0.55;
-				const CPlayoutResult Result = RunPlayout(Position, Rng, Observation.m_Seat,
-					Settings.m_MaxDepth, Noise, Settings.m_NodeBudget, Nodes);
-				Nodes = Result.m_Nodes;
-				MaxDepthReached = std::max(MaxDepthReached, Result.m_Depth);
-				Values[CandidateIndex].m_Sum += Result.m_Value;
-				Values[CandidateIndex].m_Count++;
-				Decision.m_Simulations++;
-				if(Result.m_BudgetHit)
-				{
-					BudgetHit = true;
-					break;
-				}
+		const double Noise = Playout == 0 ? 0.0 : (Level == EBotLevel::EXPERT ? 0.3 : 0.55);
+		const CPlayoutResult Result = RunPlayout(Position, Rng, Observation.m_Seat,
+			Settings.m_MaxDepth, Noise, Settings.m_NodeBudget, Nodes, Level == EBotLevel::EXPERT);
+		Nodes = Result.m_Nodes;
+		MaxDepthReached = std::max(MaxDepthReached, Result.m_Depth);
+		Values[CandidateIndex].m_Sum += Result.m_Value;
+		Values[CandidateIndex].m_Count++;
+		Decision.m_Simulations++;
+		return Result.m_BudgetHit;
+	};
+	if(Fair)
+	{
+		const int TotalStreams = static_cast<int>(Worlds.size()) * Playouts;
+		for(int Stream = 0; Stream < TotalStreams && !BudgetHit; Stream++)
+		{
+			const int WorldIndex = Stream / Playouts;
+			const int Playout = Stream % Playouts;
+			for(int CandidateIndex = 0; CandidateIndex < static_cast<int>(Candidates.size()) && !BudgetHit; CandidateIndex++)
+				BudgetHit = RunUnit(WorldIndex, CandidateIndex, Playout);
+		}
+	}
+	else
+	{
+		for(size_t WorldIndex = 0; WorldIndex < Worlds.size() && !BudgetHit; WorldIndex++)
+		{
+			for(size_t CandidateIndex = 0; CandidateIndex < Candidates.size() && !BudgetHit; CandidateIndex++)
+			{
+				for(int Playout = 0; Playout < Playouts && !BudgetHit; Playout++)
+					BudgetHit = RunUnit(static_cast<int>(WorldIndex), static_cast<int>(CandidateIndex), Playout);
 			}
 		}
 	}
@@ -1462,11 +1536,12 @@ CBotDecision ChooseAdvancedAction(const CBotObservation &Observation, const CBot
 	if(Best < 0)
 	{
 		CBotDecision Basic = ChooseBasicAction(Observation, Seed);
-		Basic.m_Level = EBotLevel::ADVANCED;
+		Basic.m_Level = Level;
 		Basic.m_Candidates = Decision.m_Candidates;
 		Basic.m_Worlds = Decision.m_Worlds;
 		Basic.m_RejectedWorlds = Decision.m_RejectedWorlds;
 		Basic.m_FellBack = true;
+		Basic.m_FallbackReason = EBotFallbackReason::NO_ACTION;
 		return Basic;
 	}
 
@@ -1491,6 +1566,22 @@ const char *BotLevelName(EBotLevel Level)
 	{
 	case EBotLevel::BASIC: return "basic";
 	case EBotLevel::ADVANCED: return "advanced";
+	case EBotLevel::EXPERT: return "expert";
+	default: return "unknown";
+	}
+}
+
+const char *BotFallbackReasonName(EBotFallbackReason Reason)
+{
+	switch(Reason)
+	{
+	case EBotFallbackReason::NONE: return "none";
+	case EBotFallbackReason::INVALID_OBSERVATION: return "invalid_observation";
+	case EBotFallbackReason::INVALID_SETTINGS: return "invalid_settings";
+	case EBotFallbackReason::NO_CANDIDATES: return "no_candidates";
+	case EBotFallbackReason::UNSEEN_POOL_FAILED: return "unseen_pool_failed";
+	case EBotFallbackReason::NO_WORLDS: return "no_worlds";
+	case EBotFallbackReason::NO_ACTION: return "no_action";
 	default: return "unknown";
 	}
 }
@@ -1501,6 +1592,8 @@ EBotLevel BotLevelFromInt(int Value, EBotLevel Default)
 		return EBotLevel::BASIC;
 	if(Value == static_cast<int>(EBotLevel::ADVANCED))
 		return EBotLevel::ADVANCED;
+	if(Value == static_cast<int>(EBotLevel::EXPERT))
+		return EBotLevel::EXPERT;
 	return Default;
 }
 
@@ -1538,9 +1631,9 @@ bool BotWantsToDouble(const CBotObservation &Observation, EBotLevel Level)
 		return false;
 	const int Strength = HandStrength(Observation.m_Hand);
 	// Doubling doubles only this farmer's own stake, so a weak hand must not
-	// double and a strong one should. The advanced level is stricter because its
-	// play is better and the stake it risks is the same.
-	return Strength >= STRENGTH_DOUBLE + (Level == EBotLevel::ADVANCED ? 2 : 0);
+	// double and a strong one should. The advanced and expert levels are stricter
+	// because their play is better and the stake it risks is the same.
+	return Strength >= STRENGTH_DOUBLE + (Level == EBotLevel::BASIC ? 0 : (Level == EBotLevel::ADVANCED ? 2 : 3));
 }
 
 CBotDecision ChooseBotAction(const CBotObservation &Observation, EBotLevel Level,
@@ -1553,8 +1646,16 @@ CBotDecision ChooseBotAction(const CBotObservation &Observation, EBotLevel Level
 		Decision.m_FellBack = true;
 		return Decision;
 	}
+	if(Level == EBotLevel::EXPERT)
+	{
+		if(Observation.m_State == ESessionState::PLAYING)
+			return ChooseExpertAction(Observation, Settings, Seed);
+		CBotDecision Decision = ChooseBasicAction(Observation, Seed);
+		Decision.m_Level = Level;
+		return Decision;
+	}
 	if(Level == EBotLevel::ADVANCED)
-		return ChooseAdvancedAction(Observation, Settings, Seed);
+		return ChooseAdvancedAction(Observation, Level, Settings, Seed);
 	return ChooseBasicAction(Observation, Seed);
 }
 

@@ -5,6 +5,7 @@
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/display.h>
 #include <game/server/doudizhu/input.h>
+#include <game/server/doudizhu/interaction.h>
 #include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
 #include <game/server/doudizhu/regions.h>
@@ -21,6 +22,7 @@ class CGameContext;
 class CPlayer;
 class CCharacter;
 class CReadyHeartEntity;
+class CItemProjectileEntity;
 
 // What one connected client is looking at. The flow decides the region, the
 // projection and which input path the client gets; the session's seat is a
@@ -126,6 +128,9 @@ public:
 	// when the table is not in LOBBY, the seat is not ready, or the viewer's
 	// flow does not project ready hearts.
 	bool ReadyHeartPositionForViewer(int ClientId, int Seat, vec2 *pOut) const;
+	bool ItemPositionForViewer(int ClientId, int FromSeat, int FromSpectatorSlot, int ToSeat, int ToSpectatorSlot,
+		float Elapsed, float Duration, vec2 *pOut) const;
+	void ItemImpact(int FromSeat, int FromSpectatorSlot, int ToSeat, int ToSpectatorSlot);
 
 private:
 	doudizhu::CTableSession m_Session;
@@ -432,9 +437,40 @@ private:
 	// Level that was in force when the seat became a bot. Kept per seat so a
 	// config change mid hand cannot switch the search under a running hand.
 	doudizhu::EBotLevel m_aBotLevel[doudizhu::MAX_SEATS] = {doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC, doudizhu::EBotLevel::BASIC};
+	// A human seat delegated to the AI keeps its client id, hand and owner so
+	// the player stays in the game and keeps their beans. The AI driver simply
+	// plays the turn while this flag is set.
+	bool m_aSeatDelegate[doudizhu::MAX_SEATS] = {};
+	// Last seat state the projection was told about: a delegated human seat is
+	// drawn as server-driven so it can show its Auto/Resume button, but its
+	// identity is still the human name.
+	bool m_aSeatDrivenDisplay[doudizhu::MAX_SEATS] = {};
 	doudizhu::CBotThinkGate m_BotThink;
 	int m_BotRetryTick = -1;
+	// Item mode per client. NONE when no throwable is armed.
+	doudizhu::EItemMode m_aItemMode[MAX_CLIENTS] = {};
+	// Private per-connection nonce mixed into the idempotent item purchase key;
+	// the sequence advances on every submitted purchase so a retry of the same
+	// click can reuse the key while a new click can never collide.
+	uint32_t m_aItemNonce[MAX_CLIENTS] = {};
+	uint32_t m_aItemSequence[MAX_CLIENTS] = {};
+	bool m_aItemPending[MAX_CLIENTS] = {};
+	// Item projectile entities are display-only and destroy themselves. The
+	// pointer ring is cleared on reset; an entity may already be gone, so it is
+	// never used as an owning pointer.
+	CItemProjectileEntity *m_apItemProjectiles[16] = {};
+	int m_NextItemProjectile = 0;
 	void DriveButtonForTest(int ClientId);
+	bool SeatDelegated(int Seat) const;
+	bool IsSeatDriven(int Seat) const;
+	void ClearSeatDelegate(int Seat);
+	bool ToggleSeatDelegate(int ClientId);
+	// Emits one native, event-only table/lobby effect for one seat. Kind:
+	// 0 spawn, 1 death, 2 birthday (delegate on), 3 finish (delegate off).
+	void EmitSeatEffect(int Seat, int ClientId, int Kind);
+	void SelectItemMode(int ClientId, int ItemKind);
+	bool TryPurchaseItem(int ClientId, const vec2 &ViewerTarget);
+	void ProcessItemResults();
 
 	int m_aTestProjectionLastTick[MAX_CLIENTS + 1];
 	void DumpProjectionForTest(int SnappingClient, const doudizhu::CProjection &Projection);

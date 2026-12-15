@@ -24,7 +24,7 @@ doudizhu_assets → 依赖 doudizhu_map
 
 ## 二、牌面材质
 
-80 张 512×256 的 PNG：
+109 张 512×256 的 PNG：
 
 | 类别 | 数量 | 说明 |
 | --- | --- | --- |
@@ -33,22 +33,23 @@ doudizhu_assets → 依赖 doudizhu_map
 | 牌背 | 1 | `ddz1_back` |
 | 透明皮肤 | 1 | `ddz1_transparent`，用于承载文字提示 |
 | 空按钮底 | 1 | `ddz1_button` |
-| 按钮图标 | 23 | `ddz1_button_<label>`，label 来自服务端清单 |
+| 共享道具皮肤 | 2 | `ddz1_item_egg`、`ddz1_item_tomato` |
+| 按钮图标 | 25 | 英文 25 个 `ddz1_button_<label>` 与其中文 25 个 `ddz1_button_zh_<label>`（每语言加载其中 25 个），label 来自服务端清单 |
 
 这些文件是唯一的规范来源，放在 `data/skins/`。清单本身由 `src/game/server/doudizhu/resources.cpp` 的 `s_apButtonLabels` 决定，脚本从 C++ 源码重新推导期望列表，而不是复制一份常量。
 
-`tools/doudizhu/check_skins.py` 做这件事：读出按钮标签，拼出完整的 80 个名字，与目录里的文件比对。多一张或少一张都报错，不静默过滤。
+`tools/doudizhu/check_skins.py` 做这件事：读出按钮标签，拼出完整的 109 个名字，与目录里的文件比对。多一张或少一张都报错，不静默过滤。
 
 ## 三、确定性打包
 
-`tools/doudizhu/package_assets.py` 把地图与 80 张材质打成一个 ZIP：
+`tools/doudizhu/package_assets.py` 把地图与 109 张材质打成一个 ZIP：
 
 - 成员按名字排序，顺序固定。
 - 时间戳固定为 `1980-01-01 00:00:00`。
 - 权限位固定为 `0o100644`，`create_system = 3`。
 - 先写临时文件再 `os.replace`，失败不会留下半个包。
 
-因此同一批输入两次打包得到完全相同的 SHA-256。当前产物 392852 字节、81 个成员（1 张地图 + 80 张材质），SHA-256 `dcd78867db0f45b98237f81acd2063c0ebacf648f5927c33476e4e55bf5d02cc`；其中地图为 26037 字节、SHA-256 `ebf34d30583909e71cf84df73f14450164feeee2eaf5465135cf8eefb84602a5`。包大小随地图 quads 变化，改座垫等几何后这两个数值会变，不能当成固定常量。
+因此同一批输入两次打包得到完全相同的 SHA-256。当前产物约 1.56 MB、110 个成员（1 张地图 + 109 张材质），SHA-256 `dcd78867db0f45b98237f81acd2063c0ebacf648f5927c33476e4e55bf5d02cc`；其中地图为 26037 字节、SHA-256 `ebf34d30583909e71cf84df73f14450164feeee2eaf5465135cf8eefb84602a5`。包大小随地图 quads 变化，改座垫等几何后这两个数值会变，不能当成固定常量。
 
 打包前会逐个校验：
 
@@ -63,8 +64,8 @@ doudizhu_assets → 依赖 doudizhu_map
 `package_assets.py --pages-public-dir docs/public` 只把同一批皮肤逐张写入文档站的静态目录，ZIP 不进站点：
 
 ```
-docs/public/skins/ddz1_*.png              80 张，供客户端逐张下载
-docs/public/skins/community/ddz1_*.png    同一批 80 张，供 community 基址下载
+docs/public/skins/ddz1_*.png              109 张，供客户端逐张下载
+docs/public/skins/community/ddz1_*.png    同一批 109 张，供 community 基址下载
 ```
 
 自定义牌面同时写入根目录与 `skins/community/`。原因是客户端变量 `cl_download_community_skins 1` 时只按 `cl_skin_community_download_url` 拼路径，不回退到 `cl_skin_download_url`：玩家若在游戏内选中 `ddz1_*`，客户端就走 community 基址。只发布一份会让这些玩家看到默认 tee。

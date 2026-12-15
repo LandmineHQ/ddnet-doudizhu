@@ -24,8 +24,12 @@ const char *const s_apSuitKeys[] = {"s", "h", "c", "d"};
 const char *const s_apButtonLabels[] = {
 	"ready", "bid1", "bid2", "bid3", "nobid", "rob", "norob", "show", "noshow",
 	"double", "play", "pass", "ai", "human", "skins", "join", "exit",
-	"load", "spectate", "leave", "verify", "confirm", "hint"};
+	"load", "spectate", "leave", "verify", "confirm", "hint", "auto", "resume"};
 static_assert(std::size(s_apButtonLabels) == RESOURCE_LABELLED_BUTTONS, "one label per labelled button");
+// Shared language-neutral throwable skins, in the same order the generator
+// writes them into the manifest.
+const char *const s_apSharedItemNames[] = {"ddz1_item_egg", "ddz1_item_tomato"};
+static_assert(std::size(s_apSharedItemNames) == RESOURCE_ITEM_COUNT, "one shared item skin per item");
 
 struct CResourceTable
 {
@@ -46,6 +50,10 @@ struct CResourceTable
 		str_copy(m_aNames[Next++], "ddz1_back", MAX_SKIN_LENGTH);
 		str_copy(m_aNames[Next++], "ddz1_transparent", MAX_SKIN_LENGTH);
 		str_copy(m_aNames[Next++], "ddz1_button", MAX_SKIN_LENGTH);
+		for(const char *pItem : s_apSharedItemNames)
+		{
+			str_copy(m_aNames[Next++], pItem, MAX_SKIN_LENGTH);
+		}
 		for(const char *pLabel : s_apButtonLabels)
 		{
 			str_format(m_aNames[Next++], MAX_SKIN_LENGTH, "ddz1_button_%s", pLabel);

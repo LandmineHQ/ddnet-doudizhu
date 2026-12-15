@@ -4072,6 +4072,9 @@ void CGameContext::OnConsoleInit()
 	Console()->Register("ddz_lang_zh", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: switch the caller to Chinese");
 	Console()->Register("ddz_lang_en", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: switch the caller to English");
 	Console()->Register("ddz_reset", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: return the caller to the resource room");
+	Console()->Register("ddz_delegate", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: toggle in-hand AI delegate for the caller");
+	Console()->Register("ddz_item_egg", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: arm the egg throwable");
+	Console()->Register("ddz_item_tomato", "", CFGFLAG_SERVER, ConDdzMenuToken, this, "Dou Dizhu menu entry: arm the tomato throwable");
 	Console()->Register("dump_antibot", "", CFGFLAG_SERVER | CFGFLAG_STORE, ConDumpAntibot, this, "Dumps the antibot status");
 	Console()->Register("antibot", "r[command]", CFGFLAG_SERVER | CFGFLAG_STORE, ConAntibot, this, "Sends a command to the antibot");
 

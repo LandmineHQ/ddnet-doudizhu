@@ -258,3 +258,16 @@ be used in advertising or otherwise to promote the sale, use or other
 dealings in this Font Software without prior written authorization
 from Tavmjong Bah. For further information, contact: tavmjong @ free
 . fr.
+
+------------------------------------------------------------------------
+
+Dou Dizhu Neural Model (`data/doudizhu_ai.bin`):
+------------------------------------------------
+
+`data/doudizhu_ai.bin` is an INT8-quantized compact factorized neural network
+distilled offline from pretrained DouZero teacher models
+(https://github.com/kwai/DouZero, Copyright (c) Kwai Inc., licensed under the
+Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0) and
+fine-tuned against this repository's Dou Dizhu rules engine. It is embedded as
+an optional expert bot model and can be removed or replaced without altering
+the server's original code or license.

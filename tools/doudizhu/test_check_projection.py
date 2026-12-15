@@ -475,31 +475,31 @@ class CheckerTest(unittest.TestCase):
         return cp.Checker(self.dir, self.log)
 
     # ---- manifest ---------------------------------------------------------
-    def test_manifest_has_80_unique_entries(self) -> None:
+    def test_manifest_has_109_unique_entries(self) -> None:
         manifest = cp.resource_manifest()
-        self.assertEqual(len(manifest), 103)
-        self.assertEqual(len(set(manifest)), 103)
+        self.assertEqual(len(manifest), 109)
+        self.assertEqual(len(set(manifest)), 109)
         self.assertEqual(manifest[0], "ddz1_3s")
         self.assertEqual(manifest[51], "ddz1_2d")
-        self.assertEqual(manifest[52:57], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"])
-        self.assertEqual(manifest[57], "ddz1_button_ready")
-        self.assertEqual(manifest[79], "ddz1_button_hint")
-        self.assertEqual(manifest[80], "ddz1_button_zh_ready")
-        self.assertEqual(manifest[-3:], ["ddz1_button_zh_verify", "ddz1_button_zh_confirm", "ddz1_button_zh_hint"])
+        self.assertEqual(manifest[52:59], ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button", "ddz1_item_egg", "ddz1_item_tomato"])
+        self.assertEqual(manifest[59], "ddz1_button_ready")
+        self.assertEqual(manifest[83], "ddz1_button_resume")
+        self.assertEqual(manifest[84], "ddz1_button_zh_ready")
+        self.assertEqual(manifest[-3:], ["ddz1_button_zh_hint", "ddz1_button_zh_auto", "ddz1_button_zh_resume"])
 
-    def test_manifest_for_language_keeps_80_entries_of_one_language(self) -> None:
+    def test_manifest_for_language_keeps_84_entries_of_one_language(self) -> None:
         english = cp.resource_manifest_for_language("en")
         chinese = cp.resource_manifest_for_language("zh")
-        self.assertEqual(len(english), 80)
-        self.assertEqual(len(chinese), 80)
-        self.assertEqual(english[:57], cp.resource_manifest()[:57])
-        self.assertEqual(chinese[:57], cp.resource_manifest()[:57])
-        self.assertTrue(all(not skin.startswith("ddz1_button_zh_") for skin in english[57:]))
-        self.assertTrue(all(skin.startswith("ddz1_button_zh_") for skin in chinese[57:]))
-        self.assertEqual(english[57], "ddz1_button_ready")
-        self.assertEqual(chinese[57], "ddz1_button_zh_ready")
-        self.assertEqual(english[-1], "ddz1_button_hint")
-        self.assertEqual(chinese[-1], "ddz1_button_zh_hint")
+        self.assertEqual(len(english), 84)
+        self.assertEqual(len(chinese), 84)
+        self.assertEqual(english[:59], cp.resource_manifest()[:59])
+        self.assertEqual(chinese[:59], cp.resource_manifest()[:59])
+        self.assertTrue(all(not skin.startswith("ddz1_button_zh_") for skin in english[59:]))
+        self.assertTrue(all(skin.startswith("ddz1_button_zh_") for skin in chinese[59:]))
+        self.assertEqual(english[59], "ddz1_button_ready")
+        self.assertEqual(chinese[59], "ddz1_button_zh_ready")
+        self.assertEqual(english[-1], "ddz1_button_resume")
+        self.assertEqual(chinese[-1], "ddz1_button_zh_resume")
 
     # ---- language room ----------------------------------------------------
     def test_language_room_passes(self) -> None:

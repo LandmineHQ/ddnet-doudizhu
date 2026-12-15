@@ -516,22 +516,21 @@ MACRO_CONFIG_INT(SvDdzTestHandoff, sv_ddz_test_handoff, 0, 0, 1, CFGFLAG_SERVER,
 // and only affects the doudizhu game type. A joining client always takes a bot
 // seat over, and bots only appear while the table is still in the lobby.
 MACRO_CONFIG_INT(SvDdzBots, sv_ddz_bots, 0, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: fill empty seats with server driven players so one human can play")
-// Skill of the server driven seats. Level 0 is a one turn heuristic, level 1 adds
-// a determinized multi world search over the unseen cards (see
-// docs/doudizhu/BOT_AI.zh-CN.md). The per seat overrides default to -1, which
-// inherits the global level; 0 and 1 pin one seat, so a human can compare the two
-// levels in a single hand.
-MACRO_CONFIG_INT(SvDdzBotLevel, sv_ddz_bot_level, 1, 0, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill, 0 basic heuristic, 1 determinized search")
-MACRO_CONFIG_INT(SvDdzBotLevelSeat0, sv_ddz_bot_level_seat0, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 0, -1 inherits sv_ddz_bot_level")
-MACRO_CONFIG_INT(SvDdzBotLevelSeat1, sv_ddz_bot_level_seat1, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 1, -1 inherits sv_ddz_bot_level")
-MACRO_CONFIG_INT(SvDdzBotLevelSeat2, sv_ddz_bot_level_seat2, -1, -1, 1, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 2, -1 inherits sv_ddz_bot_level")
+// Skill of the server driven seats. The value -1 (the default) selects one of
+// the three levels uniformly at random when a seat becomes server driven; 0, 1
+// and 2 pin the basic, advanced and expert levels. Per-seat overrides inherit
+// the global level when -1 and otherwise pin that seat alone.
+MACRO_CONFIG_INT(SvDdzBotLevel, sv_ddz_bot_level, -1, -1, 2, CFGFLAG_SERVER, "Dou Dizhu only: bot skill, -1 random of three, 0 basic, 1 advanced, 2 expert")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat0, sv_ddz_bot_level_seat0, -1, -1, 2, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 0, -1 inherits sv_ddz_bot_level")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat1, sv_ddz_bot_level_seat1, -1, -1, 2, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 1, -1 inherits sv_ddz_bot_level")
+MACRO_CONFIG_INT(SvDdzBotLevelSeat2, sv_ddz_bot_level_seat2, -1, -1, 2, CFGFLAG_SERVER, "Dou Dizhu only: bot skill override for seat 2, -1 inherits sv_ddz_bot_level")
 // Search cost of the advanced level. Raising any of these makes the bot stronger
 // and slower; every decision runs inside one server tick, so the defaults stay
 // inside a few milliseconds per call.
-MACRO_CONFIG_INT(SvDdzBotWorlds, sv_ddz_bot_worlds, 8, 1, 64, CFGFLAG_SERVER, "Dou Dizhu only: sampled distributions of the unseen cards per advanced decision")
-MACRO_CONFIG_INT(SvDdzBotPlayouts, sv_ddz_bot_playouts, 2, 1, 8, CFGFLAG_SERVER, "Dou Dizhu only: playouts per world and candidate at the advanced level")
-MACRO_CONFIG_INT(SvDdzBotDepth, sv_ddz_bot_depth, 24, 1, 128, CFGFLAG_SERVER, "Dou Dizhu only: plies simulated per playout at the advanced level")
-MACRO_CONFIG_INT(SvDdzBotNodes, sv_ddz_bot_nodes, 12000, 100, 400000, CFGFLAG_SERVER, "Dou Dizhu only: node budget per advanced decision")
+MACRO_CONFIG_INT(SvDdzBotWorlds, sv_ddz_bot_worlds, 12, 1, 64, CFGFLAG_SERVER, "Dou Dizhu only: sampled distributions of the unseen cards per bot decision")
+MACRO_CONFIG_INT(SvDdzBotPlayouts, sv_ddz_bot_playouts, 2, 1, 8, CFGFLAG_SERVER, "Dou Dizhu only: playouts per world and candidate at the searched levels")
+MACRO_CONFIG_INT(SvDdzBotDepth, sv_ddz_bot_depth, 24, 1, 128, CFGFLAG_SERVER, "Dou Dizhu only: plies simulated per playout at the searched levels")
+MACRO_CONFIG_INT(SvDdzBotNodes, sv_ddz_bot_nodes, 12000, 100, 400000, CFGFLAG_SERVER, "Dou Dizhu only: node budget per bot decision")
 // A joining client starts in a lobby instead of taking a seat at once. The
 // lobby offers a resource room (`SKINS`) that lists every skin the table uses,
 // so the client can load them before it sits down, and a `JOIN` button that

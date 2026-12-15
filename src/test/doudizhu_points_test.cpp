@@ -4,6 +4,7 @@
 #include <engine/server/databases/connection_pool.h>
 #include <engine/shared/protocol.h>
 
+#include <game/server/doudizhu/interaction.h>
 #include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/session.h>
 
@@ -126,12 +127,19 @@ struct CQueryOutcome
 
 // Writes one hand through the same worker the server uses. The result carries the
 // totals the worker read back, which is what the cache takes.
-bool WriteHand(CPointsDb &Db, const CPointsSettlement &Settlement, CWriteOutcome *pOutcome, Write Phase = Write::NORMAL)
+bool WriteHand(CPointsDb &Db, const CPointsSettlement &Settlement, CWriteOutcome *pOutcome, Write Phase = Write::NORMAL,
+	const CItemPurchaseMetadata *pItem = nullptr, bool *pItemCommitted = nullptr, int64_t *pItemPoints = nullptr)
 {
 	auto pShared = std::make_shared<CPointsWriteResult>();
 	CPointsWriteRequest Request(pShared);
 	Request.m_Settlement = Settlement;
+	if(pItem != nullptr)
+		Request.m_Item = *pItem;
 	const bool Success = CPoints::WriteSettlement(Db.Conn(), &Request, Phase, Db.Error(), Db.ErrorSize());
+	if(pItemCommitted != nullptr)
+		*pItemCommitted = pShared->m_ItemCommitted;
+	if(pItemPoints != nullptr)
+		*pItemPoints = pShared->m_ItemPoints;
 	if(pOutcome != nullptr)
 	{
 		pOutcome->m_Success = Success;
@@ -441,4 +449,121 @@ TEST(DouDizhuPoints, TheRacePointsTableIsNotTouched)
 	ASSERT_TRUE(Db.Conn()->Step(&End, Db.Error(), Db.ErrorSize())) << Db.Error();
 	ASSERT_FALSE(End);
 	EXPECT_EQ(Db.Conn()->GetInt(1), 7);
+}
+
+TEST(DouDizhuPoints, ItemPurchaseDeductsAndAllowsNegativeBalance)
+{
+	CPointsDb Db;
+	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
+	CWriteOutcome Hand;
+	ASSERT_TRUE(WriteHand(Db, MakeSettlement("hand-1", "buyer", 5, nullptr, 0), &Hand)) << Db.Error();
+
+	CPointsSettlement Egg;
+	str_copy(Egg.m_aHandId, "item-nonce-0-1");
+	Egg.m_Count = 1;
+	str_copy(Egg.m_aEntries[0].m_aName, "buyer");
+	Egg.m_aEntries[0].m_Delta = -EGG_PRICE;
+	CItemPurchaseMetadata EggMeta;
+	EggMeta.m_Item = true;
+	EggMeta.m_ClientId = 0;
+	EggMeta.m_ItemKind = static_cast<int>(EItemKind::EGG);
+	EggMeta.m_Price = EGG_PRICE;
+	EggMeta.m_TargetSeat = 1;
+	str_copy(EggMeta.m_aTargetName, "opponent");
+	str_copy(EggMeta.m_aKey, "item-nonce-0-1");
+	bool Committed = false;
+	int64_t Points = 0;
+	CWriteOutcome EggWrite;
+	ASSERT_TRUE(WriteHand(Db, Egg, &EggWrite, Write::NORMAL, &EggMeta, &Committed, &Points)) << Db.Error();
+	EXPECT_TRUE(Committed);
+	EXPECT_EQ(Points, 5 - EGG_PRICE);
+	EXPECT_EQ(EggWrite.m_aPoints[0], 5 - EGG_PRICE);
+
+	CPointsSettlement Tomato;
+	str_copy(Tomato.m_aHandId, "item-nonce-0-2");
+	Tomato.m_Count = 1;
+	str_copy(Tomato.m_aEntries[0].m_aName, "buyer");
+	Tomato.m_aEntries[0].m_Delta = -TOMATO_PRICE;
+	CItemPurchaseMetadata TomatoMeta = EggMeta;
+	TomatoMeta.m_ItemKind = static_cast<int>(EItemKind::TOMATO);
+	TomatoMeta.m_Price = TOMATO_PRICE;
+	str_copy(TomatoMeta.m_aKey, "item-nonce-0-2");
+	CWriteOutcome TomatoWrite;
+	ASSERT_TRUE(WriteHand(Db, Tomato, &TomatoWrite, Write::NORMAL, &TomatoMeta, &Committed, &Points)) << Db.Error();
+	EXPECT_TRUE(Committed);
+	EXPECT_EQ(Points, 5 - EGG_PRICE - TOMATO_PRICE);
+	EXPECT_LT(Points, 0);
+	bool Found = false;
+	EXPECT_EQ(Db.ReadPoints("buyer", &Found), 5 - EGG_PRICE - TOMATO_PRICE);
+	EXPECT_TRUE(Found);
+}
+
+TEST(DouDizhuPoints, ReplayedItemKeyDoesNotDeductTwiceAndHandKeysAreIndependent)
+{
+	CPointsDb Db;
+	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
+	CWriteOutcome Hand;
+	ASSERT_TRUE(WriteHand(Db, MakeSettlement("hand-1", "alice", 100, nullptr, 0), &Hand)) << Db.Error();
+
+	CPointsSettlement Item;
+	str_copy(Item.m_aHandId, "item-key");
+	Item.m_Count = 1;
+	str_copy(Item.m_aEntries[0].m_aName, "alice");
+	Item.m_aEntries[0].m_Delta = -EGG_PRICE;
+	CItemPurchaseMetadata Meta;
+	Meta.m_Item = true;
+	Meta.m_ClientId = 0;
+	Meta.m_ItemKind = static_cast<int>(EItemKind::EGG);
+	Meta.m_Price = EGG_PRICE;
+	str_copy(Meta.m_aKey, "item-key");
+	CWriteOutcome First;
+	bool Committed = false;
+	int64_t Points = 0;
+	ASSERT_TRUE(WriteHand(Db, Item, &First, Write::NORMAL, &Meta, &Committed, &Points)) << Db.Error();
+	EXPECT_TRUE(Committed);
+	EXPECT_EQ(Points, 90);
+
+	// Replaying the same purchase key must return the authoritative total and
+	// must not subtract the price again.
+	CWriteOutcome Replay;
+	ASSERT_TRUE(WriteHand(Db, Item, &Replay, Write::NORMAL, &Meta, &Committed, &Points)) << Db.Error();
+	EXPECT_TRUE(Committed);
+	EXPECT_EQ(Points, 90);
+	bool Found = false;
+	EXPECT_EQ(Db.ReadPoints("alice", &Found), 90);
+
+	// The hand ledger and the item ledger share the table but not their ids:
+	// replaying the original hand settlement is still accepted and does not
+	// change the total after the item deduction.
+	CWriteOutcome HandAgain;
+	ASSERT_TRUE(WriteHand(Db, MakeSettlement("hand-1", "alice", 100, nullptr, 0), &HandAgain)) << Db.Error();
+	EXPECT_EQ(Db.ReadPoints("alice", &Found), 90);
+	EXPECT_EQ(Db.CountRows("ddz_hands"), 2);
+}
+
+TEST(DouDizhuPoints, BackupOnlyItemWriteIsNotCommitted)
+{
+	CPointsDb Db;
+	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
+	CPointsSettlement Item;
+	str_copy(Item.m_aHandId, "item-backup");
+	Item.m_Count = 1;
+	str_copy(Item.m_aEntries[0].m_aName, "alice");
+	Item.m_aEntries[0].m_Delta = -TOMATO_PRICE;
+	CItemPurchaseMetadata Meta;
+	Meta.m_Item = true;
+	Meta.m_ClientId = 0;
+	Meta.m_ItemKind = static_cast<int>(EItemKind::TOMATO);
+	Meta.m_Price = TOMATO_PRICE;
+	str_copy(Meta.m_aKey, "item-backup");
+	bool Committed = false;
+	int64_t Points = 0;
+	CWriteOutcome Backup;
+	ASSERT_TRUE(WriteHand(Db, Item, &Backup, Write::BACKUP_FIRST, &Meta, &Committed, &Points)) << Db.Error();
+	EXPECT_FALSE(Committed);
+	EXPECT_EQ(Points, 0);
+	bool Found = false;
+	EXPECT_EQ(Db.ReadPoints("alice", &Found), 0);
+	EXPECT_EQ(Db.CountRows("ddz_hands"), 0);
+	EXPECT_EQ(Db.CountRows("ddz_hands_backup"), 1);
 }

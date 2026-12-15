@@ -1,0 +1,176 @@
+#include "test.h"
+
+#include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/interaction.h>
+#include <game/server/doudizhu/presentation.h>
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+
+using namespace doudizhu;
+
+TEST(DouDizhuInteraction, BotLevelsAndDynamicIdentity)
+{
+	EXPECT_STREQ(BotIdentityName(EBotLevel::BASIC), "AI 新手");
+	EXPECT_STREQ(BotIdentityName(EBotLevel::ADVANCED), "AI 高手");
+	EXPECT_STREQ(BotIdentityName(EBotLevel::EXPERT), "AI 老千");
+	EXPECT_STREQ(BotLevelName(EBotLevel::EXPERT), "expert");
+	EXPECT_EQ(BotLevelFromInt(2, EBotLevel::BASIC), EBotLevel::EXPERT);
+	EXPECT_EQ(BotLevelFromInt(9, EBotLevel::ADVANCED), EBotLevel::ADVANCED);
+
+	EXPECT_EQ(ResolveBotLevel(0, 0), EBotLevel::BASIC);
+	EXPECT_EQ(ResolveBotLevel(1, 99), EBotLevel::ADVANCED);
+	EXPECT_EQ(ResolveBotLevel(2, 101), EBotLevel::EXPERT);
+	EXPECT_EQ(ResolveBotLevel(-1, 0), EBotLevel::BASIC);
+	EXPECT_EQ(ResolveBotLevel(-1, 1), EBotLevel::ADVANCED);
+	EXPECT_EQ(ResolveBotLevel(-1, 2), EBotLevel::EXPERT);
+
+	for(int Level = 0; Level < 3; Level++)
+	{
+		const CVisualIdentity Identity = ServerDrivenIdentity(0, static_cast<EBotLevel>(Level));
+		EXPECT_TRUE(Identity.m_Valid);
+		EXPECT_STREQ(Identity.m_aName, BotIdentityName(static_cast<EBotLevel>(Level)));
+		EXPECT_STREQ(Identity.m_aSkin, "default");
+		EXPECT_EQ(Identity.m_Country, -1);
+	}
+	EXPECT_FALSE(ServerDrivenIdentity(-1, EBotLevel::BASIC).m_Valid);
+	EXPECT_FALSE(ServerDrivenIdentity(3, EBotLevel::BASIC).m_Valid);
+}
+
+TEST(DouDizhuInteraction, SeatDrivenPredicateAndPrices)
+{
+	EXPECT_TRUE(IsSeatDriven(true, false, false));
+	EXPECT_TRUE(IsSeatDriven(false, true, false));
+	EXPECT_TRUE(IsSeatDriven(false, false, true));
+	EXPECT_FALSE(IsSeatDriven(false, false, false));
+
+	EXPECT_EQ(ItemPrice(EItemKind::EGG), EGG_PRICE);
+	EXPECT_EQ(ItemPrice(EItemKind::TOMATO), TOMATO_PRICE);
+	EXPECT_EQ(EGG_PRICE, 10);
+	EXPECT_EQ(TOMATO_PRICE, 25);
+	EXPECT_STREQ(ItemToken(EItemKind::EGG), "egg");
+	EXPECT_STREQ(ItemToken(EItemKind::TOMATO), "tomato");
+	EXPECT_STREQ(ItemEnglishName(EItemKind::EGG), "egg");
+	EXPECT_STREQ(ItemChineseName(EItemKind::TOMATO), "西红柿");
+
+	EItemKind Item = EItemKind::EGG;
+	const char *pTarget = nullptr;
+	EXPECT_TRUE(ParseItemCommand("ddz_item_egg seat", "ddz_item_", &Item, &pTarget));
+	EXPECT_EQ(Item, EItemKind::EGG);
+	EXPECT_STREQ(pTarget, "seat");
+	EXPECT_TRUE(ParseItemCommand("ddz_item_tomato watcher", "ddz_item_", &Item, &pTarget));
+	EXPECT_EQ(Item, EItemKind::TOMATO);
+	EXPECT_STREQ(pTarget, "watcher");
+	EXPECT_FALSE(ParseItemCommand("ddz_item_egg", "ddz_item_", &Item, &pTarget));
+	EXPECT_FALSE(ParseItemCommand("ddz_item_unknown seat", "ddz_item_", &Item, &pTarget));
+	EXPECT_FALSE(ParseItemCommand("egg seat", "ddz_item_", &Item, &pTarget));
+}
+
+TEST(DouDizhuInteraction, ItemTargetsRespectViewerRotationAndOverflow)
+{
+	CSpectatorVisual aSpectators[CVisualId::SPECTATORS_SHOWN];
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		aSpectators[Index].m_ClientId = 10 + Index;
+	}
+	float SeatX = 0.0f, SeatY = 0.0f;
+	CLayout::SeatOffset(1, &SeatX, &SeatY);
+	CItemTarget Target = ResolveItemTarget(-1, SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SEAT);
+	EXPECT_EQ(Target.m_Seat, 1);
+	EXPECT_EQ(Target.m_ClientId, -1);
+
+	float WatcherX = 0.0f, WatcherY = 0.0f;
+	CLayout::SpectatorOffset(2, &WatcherX, &WatcherY);
+	Target = ResolveItemTarget(-1, WatcherX, WatcherY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SPECTATOR);
+	EXPECT_EQ(Target.m_ClientId, 12);
+
+	// The overflow position is geometry only and must not resolve to a real watcher.
+	float OverflowX = 0.0f, OverflowY = 0.0f;
+	CLayout::SpectatorOffset(CVisualId::SPECTATOR_OVERFLOW, &OverflowX, &OverflowY);
+	Target = ResolveItemTarget(-1, OverflowX, OverflowY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
+
+	// A seated viewer cannot throw at a seat or watcher; its own avatar is the
+	// delegate toggle handled by the controller before this resolver is called.
+	Target = ResolveItemTarget(0, SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
+}
+
+TEST(DouDizhuInteraction, EffectsAndSearchSchedule)
+{
+	const vec2 Own = SeatEffectPosition(0, 0, 3);
+	const vec2 Opp = SeatEffectPosition(0, 1, 3);
+	EXPECT_FLOAT_EQ(Own.x, 0.0f);
+	EXPECT_FLOAT_EQ(Own.y, -38.0f);
+	EXPECT_NEAR(Opp.x, 180.0f, 0.01f);
+	EXPECT_NEAR(Opp.y, -260.0f - 38.0f, 0.01f);
+
+	const int Worlds = 2, Candidates = 4, Playouts = 2;
+	const int Total = SearchTotalUnits(Worlds, Candidates, Playouts);
+	ASSERT_EQ(Total, 16);
+	const int Deals = 2;
+	int aWorldCount[MAX_SEATS] = {};
+	for(int Index = 0; Index < Deals; Index++)
+	{
+		CSearchSchedule Schedule;
+		for(int Unit = 0; Unit < Total; Unit++)
+		{
+			ASSERT_TRUE(NextSearchUnit(Schedule, Worlds, Candidates, Playouts));
+			EXPECT_GE(Schedule.m_Candidate, 0);
+			EXPECT_LT(Schedule.m_Candidate, Candidates);
+			aWorldCount[Schedule.m_World]++;
+		}
+	}
+	EXPECT_EQ(aWorldCount[0], Deals * Candidates * Playouts);
+	EXPECT_EQ(aWorldCount[1], Deals * Candidates * Playouts);
+	// Every candidate must be visited once per world/playout stream.
+	CSearchSchedule Check;
+	int aPerCandidate[MAX_SEATS] = {};
+	for(int Unit = 0; Unit < Total; Unit++)
+	{
+		ASSERT_TRUE(NextSearchUnit(Check, Worlds, Candidates, Playouts));
+		aPerCandidate[Check.m_Candidate]++;
+	}
+	for(int Candidate = 0; Candidate < Candidates; Candidate++)
+		EXPECT_EQ(aPerCandidate[Candidate], Worlds * Playouts);
+	EXPECT_FALSE(NextSearchUnit(Check, Worlds, Candidates, Playouts));
+}
+
+TEST(DouDizhuInteraction, ItemModesAndTrajectory)
+{
+	EXPECT_STREQ(ItemVoteToken(EItemKind::EGG), "ddz_item_egg");
+	EXPECT_STREQ(ItemVoteToken(EItemKind::TOMATO), "ddz_item_tomato");
+	EXPECT_STREQ(ItemSkinName(EItemKind::EGG), "ddz1_item_egg");
+	EXPECT_STREQ(ItemSkinName(EItemKind::TOMATO), "ddz1_item_tomato");
+
+	CSpectatorVisual aSpectators[CVisualId::SPECTATORS_SHOWN];
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		aSpectators[Index].m_ClientId = 20 + Index;
+	float WatcherX = 0.0f, WatcherY = 0.0f;
+	CLayout::SpectatorOffset(1, &WatcherX, &WatcherY);
+	const CItemTarget SeatedTarget = ResolveSeatedItemTarget(WatcherX, WatcherY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(SeatedTarget.m_Kind, EItemTargetKind::SPECTATOR);
+	EXPECT_EQ(SeatedTarget.m_ClientId, 21);
+	float SeatX = 0.0f, SeatY = 0.0f;
+	CLayout::SeatOffset(1, &SeatX, &SeatY);
+	EXPECT_EQ(ResolveSeatedItemTarget(SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN).m_Kind, EItemTargetKind::NONE);
+
+	vec2 Start(0.0f, 0.0f), End(0.0f, 0.0f);
+	ASSERT_TRUE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 0.0f, 16.0f, &Start));
+	ASSERT_TRUE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 16.0f, 16.0f, &End));
+	EXPECT_FLOAT_EQ(Start.x, 0.0f);
+	EXPECT_NEAR(Start.y, -38.0f, 0.01f);
+	EXPECT_NEAR(End.x, 180.0f, 0.01f);
+	EXPECT_NEAR(End.y, -260.0f - 38.0f, 0.01f);
+	vec2 Mid;
+	ASSERT_TRUE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 8.0f, 16.0f, &Mid));
+	EXPECT_NEAR(Mid.x, 90.0f, 0.01f);
+	EXPECT_NEAR(Mid.y, -38.0f + (-298.0f + 38.0f) * 0.5f - 64.0f, 0.01f);
+	EXPECT_TRUE(ResolveItemTrajectory(0, 3, -1, 0, 1, -1, 8.0f, 16.0f, &Mid));
+	EXPECT_FALSE(ResolveItemTrajectory(0, 3, 0, -1, -1, -1, 0.0f, 16.0f, &Mid));
+	EXPECT_FALSE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 0.0f, 0.0f, &Mid));
+	EXPECT_FALSE(ResolveItemTrajectory(0, 3, 0, -1, 3, -1, 0.0f, 16.0f, &Mid));
+}

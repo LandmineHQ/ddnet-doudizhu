@@ -13,10 +13,10 @@ namespace doudizhu
 // per action the table can offer.
 //
 // 54 card faces (52 suited cards plus both jokers), the card back, the
-// transparent label skin, the empty button frame and 23 labelled buttons in
-// English plus their 23 Chinese counterparts. 103 entries, every name unique and
-// within MAX_SKIN_LENGTH.
-constexpr int RESOURCE_SKIN_COUNT = 103;
+// transparent label skin, the empty button frame, two shared throwable item
+// skins and 25 labelled buttons in English plus their 25 Chinese counterparts.
+// 109 entries, every name unique and within MAX_SKIN_LENGTH.
+constexpr int RESOURCE_SKIN_COUNT = 109;
 
 // Number of card faces at the head of the list: 52 suited cards, then the two
 // jokers. The resource room draws them as a block so the deck reads as a deck.
@@ -26,25 +26,33 @@ constexpr int RESOURCE_SUITED_CARDS = 52;
 // Number of labelled buttons at the tail of the list. The empty frame sits
 // right before them, so a client can show what a button looks like without a
 // label.
-constexpr int RESOURCE_LABELLED_BUTTONS = 23;
-// Index of the card back, the transparent label skin, the empty button frame
-// and the first labelled button. Kept as named constants because the projection
-// groups the grid by them and the tests assert the grouping.
+constexpr int RESOURCE_LABELLED_BUTTONS = 25;
+// Index of the card back, the transparent label skin, the empty button frame,
+// the two shared item skins and the first labelled button. Kept as named
+// constants because the projection groups the grid by them and the tests assert
+// the grouping.
 constexpr int RESOURCE_BACK_INDEX = RESOURCE_CARD_FACES;
 constexpr int RESOURCE_TRANSPARENT_INDEX = RESOURCE_BACK_INDEX + 1;
 constexpr int RESOURCE_EMPTY_BUTTON_INDEX = RESOURCE_TRANSPARENT_INDEX + 1;
-constexpr int RESOURCE_FIRST_LABELLED_BUTTON = RESOURCE_EMPTY_BUTTON_INDEX + 1;
+// Shared throwable item skins: egg and tomato. They are language neutral like
+// the cards and sit between the empty button frame and the labelled buttons.
+constexpr int RESOURCE_ITEM_COUNT = 2;
+constexpr int RESOURCE_ITEM_EGG_INDEX = RESOURCE_EMPTY_BUTTON_INDEX + 1;
+constexpr int RESOURCE_ITEM_TOMATO_INDEX = RESOURCE_ITEM_EGG_INDEX + 1;
+constexpr int RESOURCE_FIRST_LABELLED_BUTTON = RESOURCE_ITEM_TOMATO_INDEX + 1;
 constexpr int RESOURCE_FIRST_ZH_LABELLED_BUTTON = RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS;
 static_assert(RESOURCE_FIRST_ZH_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS == RESOURCE_SKIN_COUNT,
 	"one English and one Chinese labelled button per action");
+static_assert(RESOURCE_ITEM_EGG_INDEX == RESOURCE_EMPTY_BUTTON_INDEX + 1, "egg skin follows the empty button frame");
+static_assert(RESOURCE_ITEM_TOMATO_INDEX == RESOURCE_ITEM_EGG_INDEX + 1, "tomato skin follows the egg skin");
 
-// Number of skins a client loads in one room: the 57 language-neutral skins
-// (54 card faces, card back, transparent label skin, empty button frame) plus
-// the 23 labelled buttons of the viewer's language. The other language's 23
-// buttons stay published for clients that choose that language, but are not
-// projected or waited on for this viewer.
+// Number of skins a client loads in one room: the 59 language-neutral skins
+// (54 card faces, card back, transparent label skin, empty button frame, two
+// item skins) plus the 25 labelled buttons of the viewer's language. The other
+// language's 25 buttons stay published for clients that choose that language,
+// but are not projected or waited on for this viewer.
 constexpr int RESOURCE_LANGUAGE_SKIN_COUNT = RESOURCE_FIRST_LABELLED_BUTTON + RESOURCE_LABELLED_BUTTONS;
-static_assert(RESOURCE_LANGUAGE_SKIN_COUNT == 80, "54 cards + back + transparent + empty button + 23 localized buttons");
+static_assert(RESOURCE_LANGUAGE_SKIN_COUNT == 84, "54 cards + back + transparent + empty button + 2 item skins + 25 localized buttons");
 
 // Server ticks between two resource entries becoming visible. The whole list is
 // shown item by item instead of appearing at once, so a client that is still
@@ -65,7 +73,7 @@ constexpr int RESOURCE_ENTRY_FLIGHT_TICKS = 16;
 const char *ResourceSkinName(int Index);
 // Skin name visible to a viewer of Language at compact resource-room index
 // Index in [0, RESOURCE_LANGUAGE_SKIN_COUNT): the shared head followed by the
-// 23 labelled buttons of that language, or "" outside the range.
+// 25 labelled buttons of that language, or "" outside the range.
 const char *ResourceSkinNameForLanguage(ELanguage Language, int Index);
 // Index of a skin name in the list, or -1 when the name is not a resource.
 int ResourceSkinIndex(const char *pName);

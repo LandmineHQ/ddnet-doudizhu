@@ -1192,6 +1192,12 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 	{
 		AppendButton(Projection, Input, 0, CVisualId::TableLeave(), "Leave", CLayout::TABLE_LEAVE_X, CLayout::TABLE_LEAVE_Y);
 	}
+	if(ViewerSeat >= 0 && Input.m_DelegateButtonEnabled &&
+		static_cast<int>(Projection.m_Tees.size()) < MAX_VISUAL_TEES)
+	{
+		const char *pLabel = Input.m_pDelegateButtonLabel != nullptr ? Input.m_pDelegateButtonLabel : "Auto";
+		AppendButton(Projection, Input, 0, CVisualId::DelegateButton(), pLabel, CLayout::DELEGATE_BUTTON_X, CLayout::DELEGATE_BUTTON_Y);
+	}
 
 	// Buttons are only usable by a seated viewer. A spectator sees no button
 	// here; its leave button is added by BuildSpectatorButtons.
@@ -1972,6 +1978,13 @@ bool HitTestTableLeave(const CProjectionInput &Input, float TargetX, float Targe
 	return length(vec2(TargetX - CLayout::TABLE_LEAVE_X, TargetY - CLayout::TABLE_LEAVE_Y)) <= CLayout::BUTTON_HIT_RADIUS;
 }
 
+bool HitTestDelegateButton(const CProjectionInput &Input, float TargetX, float TargetY)
+{
+	if(!Input.m_DelegateButtonEnabled)
+		return false;
+	return length(vec2(TargetX - CLayout::DELEGATE_BUTTON_X, TargetY - CLayout::DELEGATE_BUTTON_Y)) <= CLayout::BUTTON_HIT_RADIUS;
+}
+
 bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float TargetY)
 {
 	if(!Input.m_SpectatorView)
@@ -1989,26 +2002,38 @@ const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal)
 	return pOriginal != nullptr && pOriginal[0] != '\0' ? pOriginal : "default";
 }
 
-CVisualIdentity ServerDrivenIdentity(int Seat)
+const char *BotIdentityName(EBotLevel Level)
 {
-	// The identity of a seat the server plays. It replaces any identity the seat
-	// had while a human held it, so a handoff reads as an AI player both at the
-	// table and in the lobby thumbnail.
-	//
+	switch(Level)
+	{
+	case EBotLevel::BASIC: return "AI 新手";
+	case EBotLevel::ADVANCED: return "AI 高手";
+	case EBotLevel::EXPERT: return "AI 老千";
+	default: return "AI 新手";
+	}
+}
+
+CVisualIdentity ServerDrivenIdentity(int Seat, EBotLevel Level)
+{
+	// The identity of a seat the server plays at the level that actually drives
+	// it. It replaces any identity the seat had while a human held it, so a
+	// handoff reads as an AI player both at the table and in the lobby thumbnail.
 	// The table itself is fixed at three seats; MAX_SEATS is only the storage
 	// capacity of the seat array, and only the real seats can be played by the
-	// server. A seat outside that range has no identity at all rather than an
-	// invented name.
+	// server. A seat outside that range has no identity at all.
 	CVisualIdentity Identity;
 	if(Seat < 0 || Seat >= TABLE_SEATS)
 		return Identity;
 	Identity.m_Valid = true;
-	char aName[MAX_NAME_LENGTH];
-	str_format(aName, sizeof(aName), "AI %c", 'A' + Seat);
-	str_copy(Identity.m_aName, aName, sizeof(Identity.m_aName));
+	str_copy(Identity.m_aName, BotIdentityName(Level), sizeof(Identity.m_aName));
 	str_copy(Identity.m_aSkin, "default", sizeof(Identity.m_aSkin));
 	Identity.m_Country = -1;
 	return Identity;
+}
+
+CVisualIdentity ServerDrivenIdentity(int Seat)
+{
+	return ServerDrivenIdentity(Seat, EBotLevel::BASIC);
 }
 
 int ProjectedCharacterFlags()

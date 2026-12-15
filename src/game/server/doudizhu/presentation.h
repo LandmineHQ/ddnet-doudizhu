@@ -1,6 +1,7 @@
 #ifndef GAME_SERVER_DOUDIZHU_PRESENTATION_H
 #define GAME_SERVER_DOUDIZHU_PRESENTATION_H
 
+#include "bot.h"
 #include "cards.h"
 #include "localization.h"
 #include "resources.h"
@@ -110,6 +111,11 @@ struct CVisualId
 	// The table's own LEAVE button. It is a separate object rather than a fifth
 	// phase button, because the four phase slots are all used by BIDDING.
 	static constexpr int TABLE_LEAVES = 1;
+	// The delegated-mode Auto/Resume button of a seated viewer. It borrows the
+	// first opponent-back slot: a seated viewer's own relative seat shows card
+	// faces, not opponent backs in slot OpponentBack(0, 0), while spectator and
+	// lobby views never show this button. That keeps COUNT unchanged.
+	static constexpr int DELEGATE_BUTTONS = 1;
 	// One lobby switch above every other seat, to turn a server driven seat
 	// into an empty one and back. The lobby indexes them by `Seat + 1`, so a
 	// three seat table needs three of them.
@@ -199,6 +205,7 @@ struct CVisualId
 		return OWN_CARDS + PLAYED_CARDS + BUTTONS + HINTS + BOTTOM_CARDS + SEAT_LABELS + TABLE_LEAVES + SEAT_TOGGLES + AVATARS + CHAT_HEADS +
 			SPECTATOR_SLOTS + RelativeSeat * MAX_OPPONENT_BACKS + Index;
 	}
+	static constexpr int DelegateButton() { return OpponentBack(0, 0); }
 
 	// The resource room replaces the whole table for the viewer inside it, so its
 	// entries borrow table slots instead of reserving a segment of their own. A
@@ -557,6 +564,10 @@ struct CProjectionInput
 	int m_BottomDeliveredTick = -1;
 	// True for a seated viewer, which gets the table's own LEAVE button.
 	bool m_TableLeaveEnabled = false;
+	// True for a human seated viewer, which gets the Auto/Resume delegate
+	// button. The label is the English button label token ("Auto" or "Resume").
+	bool m_DelegateButtonEnabled = false;
+	const char *m_pDelegateButtonLabel = "Auto";
 	// Per authoritative seat aim target: a seat index, or -1 for own cards.
 	const int *m_pLookTargetSeat = nullptr;
 	// Per authoritative seat continuous aim point (triangle-linear interpolation).
@@ -802,6 +813,10 @@ struct CLayout
 	// The table's own LEAVE button, clear of the hand and of the phase buttons.
 	static constexpr float TABLE_LEAVE_X = 300.0f;
 	static constexpr float TABLE_LEAVE_Y = 176.0f;
+	// Auto/Resume button above the local tee, between the phase button row and
+	// the centre. It clears the phase buttons (distance > 84) and the card hand.
+	static constexpr float DELEGATE_BUTTON_X = -96.0f;
+	static constexpr float DELEGATE_BUTTON_Y = -84.0f;
 	// The spectator LEAVE uses the lower right corner as well, so it can never
 	// cover the centre seat's card backs. It is the same point as the table
 	// LEAVE but a separate object and a separate input path.
@@ -1020,13 +1035,17 @@ int HitTestLobbyToggle(const CProjectionInput &Input, int SeatCount, float Targe
 // Table LEAVE hit test. Returns true when the target is on the independent
 // leave button of a seated viewer.
 bool HitTestTableLeave(const CProjectionInput &Input, float TargetX, float TargetY);
+// Delegate button hit test. Enabled only for a seated human viewer.
+bool HitTestDelegateButton(const CProjectionInput &Input, float TargetX, float TargetY);
 // Spectator LEAVE hit test. It is deliberately not part of the central button
 // row: the centre seat of a spectator view owns that space.
 bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float TargetY);
 
-// Identity of a seat the server drives. It replaces any human identity the seat
-// carried before a handoff, so the table and the lobby thumbnail show the AI
-// that actually plays the seat from then on.
+// Display identity of the seat the server drives at the given level. The
+// legacy overload without a level is kept for callers that only need a valid
+// neutral identity.
+const char *BotIdentityName(EBotLevel Level);
+CVisualIdentity ServerDrivenIdentity(int Seat, EBotLevel Level);
 CVisualIdentity ServerDrivenIdentity(int Seat);
 
 // A viewer's own tee is hidden while that viewer spectates the table: the body

@@ -35,6 +35,7 @@ def _base_files() -> dict[str, bytes]:
         f"{TOP}/data/announcement.txt": b"",
         f"{TOP}/data/autoexec_server.cfg": b"sv_gametype doudizhu\n",
         f"{TOP}/data/censorlist.txt": b"",
+        f"{TOP}/data/doudizhu_ai.bin": b"DDZNN01\x00",
         f"{TOP}/data/wordlist.txt": b"word\n" * 1100,
         f"{TOP}/data/maps/doudizhu.map": b"map data",
         f"{TOP}/data/maps7/doudizhu.map": b"map data",
@@ -145,6 +146,12 @@ class ServerPackageTest(unittest.TestCase):
         problems = self._check_zip(files)
         self.assertTrue(any("wordlist.txt" in problem for problem in problems))
 
+    def test_missing_ai_model_fails(self) -> None:
+        files = _base_files()
+        del files[f"{TOP}/data/doudizhu_ai.bin"]
+        problems = self._check_zip(files)
+        self.assertTrue(any("doudizhu_ai.bin" in problem for problem in problems))
+
     def test_missing_maps7_fails(self) -> None:
         files = _base_files()
         del files[f"{TOP}/data/maps7/"]
@@ -176,6 +183,7 @@ class ServerPackageTest(unittest.TestCase):
             "DDNet-20.3-linux_x86_64/data/announcement.txt": b"",
             "DDNet-20.3-linux_x86_64/data/autoexec_server.cfg": b"sv_gametype doudizhu\n",
             "DDNet-20.3-linux_x86_64/data/censorlist.txt": b"",
+            "DDNet-20.3-linux_x86_64/data/doudizhu_ai.bin": b"DDZNN01\x00",
             "DDNet-20.3-linux_x86_64/data/wordlist.txt": b"word\n" * 1100,
             "DDNet-20.3-linux_x86_64/data/maps/doudizhu.map": b"map data",
             "DDNet-20.3-linux_x86_64/data/maps7/doudizhu.map": b"map data",

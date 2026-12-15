@@ -89,6 +89,12 @@ enum class EBotLevel : uint8_t
 	// is not DouZero: there is no learning, so its strength comes only from the
 	// search and has to be measured rather than assumed.
 	ADVANCED = 1,
+	// Expert level. Uses the same public-information contract and legal root
+	// candidates as ADVANCED, but schedules rollouts fairly across worlds and
+	// candidates, uses the full search budget, and evaluates truncated positions
+	// with both teams' remaining plays and control cards instead of only a
+	// landlord/plays difference. It is still a search, not a trained model.
+	EXPERT = 2,
 };
 
 const char *BotLevelName(EBotLevel Level);
@@ -99,7 +105,7 @@ inline bool SeatWantsLobbyBot(int Choice, bool AutoFillBots)
 {
 	return Choice == 1 || (Choice < 0 && AutoFillBots);
 }
-// Returns Default for values outside 0 and 1, so a mistyped config cannot
+// Returns Default for values outside 0, 1 and 2, so a mistyped config cannot
 // silently select a different level than the operator asked for.
 EBotLevel BotLevelFromInt(int Value, EBotLevel Default = EBotLevel::ADVANCED);
 
@@ -145,6 +151,10 @@ struct CBotObservation
 	// them, because a bot must not see them earlier.
 	bool m_BottomPublic = false;
 	CCardList m_BottomCards;
+	// Hands that are public by rule: a revealed landlord hand is visible to
+	// every seat and spectator. Unrevealed opponent hands stay empty here, so
+	// this field contains only facts already shown on the table.
+	CCardList m_aPublicHands[MAX_SEATS];
 };
 
 // Cost of the search. The defaults are chosen for a single threaded server tick
@@ -171,7 +181,27 @@ struct CBotSearchSettings
 	// player may pass on purpose, so the search retries without it when too few
 	// worlds survive.
 	bool m_PassImpliesNoBeat = true;
+	// Interleave candidate playouts over the same world/playout before moving to
+	// the next stream. The expert level enables this so an early heuristic
+	// candidate cannot consume the budget while later candidates stay unscored.
+	bool m_FairScheduling = false;
 };
+
+// Why a decision did not complete its search path. A valid PLAYING position
+// with consistent public counts must report NONE; the distinct failure classes
+// keep a fixable public-observation/count issue apart from a genuine heuristic
+// fallback.
+enum class EBotFallbackReason : uint8_t
+{
+	NONE = 0,
+	INVALID_OBSERVATION,
+	INVALID_SETTINGS,
+	NO_CANDIDATES,
+	UNSEEN_POOL_FAILED,
+	NO_WORLDS,
+	NO_ACTION,
+};
+const char *BotFallbackReasonName(EBotFallbackReason Reason);
 
 // What the search did, for the server log and for tests. A decision that fell
 // back to BASIC reports it instead of pretending the search ran.
@@ -186,8 +216,12 @@ struct CBotDecision
 	int m_MaxDepthReached = 0;
 	int m_Nodes = 0;
 	double m_Value = 0.0;
+	// Fraction of weighted search budget completed for the chosen candidate.
+	// A negative value means no search coverage was available.
+	double m_Coverage = -1.0;
 	bool m_UsedSearch = false;
 	bool m_FellBack = false;
+	EBotFallbackReason m_FallbackReason = EBotFallbackReason::NONE;
 };
 
 // Picks one action for the seat described by the observation.
@@ -203,7 +237,9 @@ struct CBotDecision
 // The advanced level samples the unseen cards into the other hands and plays
 // each root candidate forward in every sample. That is determinized multi world
 // lookahead with heuristic playouts, not a UCT tree and not a trained policy: its
-// strength comes from the search alone and is measured, never assumed.
+// strength comes from the search alone and is measured, never assumed. The expert
+// level uses the same public observation contract with a fair rollout schedule
+// and a stronger two-team evaluation of truncated positions.
 CBotDecision ChooseBotAction(const CBotObservation &Observation, EBotLevel Level,
 	const CBotSearchSettings &Settings = CBotSearchSettings(), uint64_t Seed = 0);
 

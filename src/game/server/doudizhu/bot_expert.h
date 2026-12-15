@@ -1,0 +1,75 @@
+#ifndef GAME_SERVER_DOUDIZHU_BOT_EXPERT_H
+#define GAME_SERVER_DOUDIZHU_BOT_EXPERT_H
+
+#include "bot.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace doudizhu
+{
+// Structured expert policy. It uses only CBotObservation public facts,
+// reconstructs the public table state, samples plausible worlds from the
+// unseen pool with weighted public-action likelihoods, evaluates every legal
+// root action through strong cooperative rollouts, and solves small sampled
+// worlds exactly. BASIC and ADVANCED stay on their original engines.
+CBotDecision ChooseExpertAction(const CBotObservation &Observation,
+	const CBotSearchSettings &Settings, uint64_t Seed);
+
+// Test-only exact solver / sampler access. Production decisions never call
+// these; the query carries a complete small world explicitly so unit tests can
+// compare the exact minimax against an independent reference implementation.
+namespace expert_test
+{
+struct SExactQuery
+{
+	int m_SeatCount = 3;
+	int m_LandlordSeat = 0;
+	int m_ActingSeat = 0;
+	int m_aCounts[MAX_SEATS][RANK_COUNT] = {};
+	bool m_RoundOpen = true;
+	CPlay m_LastPlay;
+	int m_LastPlaySeat = -1;
+	int m_ConsecutivePasses = 0;
+};
+
+struct SRootValue
+{
+	bool m_Pass = false;
+	ECombination m_Combination = COMBO_INVALID;
+	int m_MainRank = -1;
+	int m_SequenceLength = 0;
+	int m_WingSize = 0;
+	int m_Cards = 0;
+	std::array<uint8_t, RANK_COUNT> m_aRemove{};
+	// +1 when the acting seat's camp wins, -1 when it loses, -2 when the node
+	// budget prevented an exact result.
+	int m_Value = -2;
+};
+
+struct SExactResult
+{
+	// Landlord-perspective and acting-seat-perspective values. For a complete
+	// zero-sum solution this equals the best root value for the acting side.
+	int m_LandlordValue = -2;
+	int m_ActorValue = -2;
+	std::vector<SRootValue> m_aRoots;
+};
+
+SExactResult SolveExact(const SExactQuery &Query, int NodeLimit = 500000);
+
+struct SWorldSample
+{
+	int m_aCounts[MAX_SEATS][RANK_COUNT] = {};
+	double m_Weight = 0.0;
+};
+
+// Returns the sampled worlds used by the expert for an observation. Exposed
+// only so tests can assert public-card conservation and bottom-card ownership.
+std::vector<SWorldSample> SampleWorlds(const CBotObservation &Observation,
+	const CBotSearchSettings &Settings, uint64_t Seed);
+} // namespace expert_test
+} // namespace doudizhu
+
+#endif

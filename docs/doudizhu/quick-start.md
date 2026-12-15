@@ -107,7 +107,7 @@ DDNet-Server.exe -f data/autoexec_server.cfg        # Windows 11 x64
 
 `autoexec_server.cfg` 会加载服务端的默认配置，其中已经包含斗地主房间和纹理地址的默认值。地图在包内的 `data/maps/` 与 `data/maps7/` 下，服务端按工作目录解析这些相对路径。
 
-服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。103 张牌面纹理属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
+服务端包只携带服务端运行所需的数据：`data/maps/`、`data/maps7/`、`data/autoexec_server.cfg`、`data/wordlist.txt`、`data/censorlist.txt`、`data/announcement.txt`，以及一个空的 `data/mapres/` 目录。空目录不是遗漏：DDNet 的存储层靠 `data/mapres` 是否存在来判断工作目录里的 `data/` 是不是数据目录，服务端并不读取其中的图片，所以包里只保留这个标记。109 张材质皮肤属于客户端资源，继续通过 Release 中的 `doudizhu-assets.zip` 与文档站上逐张发布的皮肤文件分发，不进入 Windows/Linux 服务端包，也不进入容器镜像。
 
 Windows 包自带运行期 DLL（libcurl、libpng、sqlite3、zlib、libwinpthread 等），不需要额外安装。
 
@@ -174,7 +174,7 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 客户端进入服务器后会经历五步，每一步都由点击推进，没有自动传送：
 
 1. **语言选择房间**：左侧中国球皮肤 `china`、名称「中文」，右侧美国球皮肤 `united_states`、名称 `English`，屏幕上方用 broadcast 提示点击选择；点一侧即确定语言。
-2. **材质房间**：按所选语言加载 80 个条目（52 张牌面、双王、卡背、透明皮肤、空白按钮与 23 个当前语言的标签按钮；103 张皮肤仍全部发布），点 LOAD 开始加载。
+2. **材质房间**：按所选语言加载 84 个条目（52 张牌面、双王、卡背、透明皮肤、空白按钮、2 张共享道具皮肤与 25 个当前语言的标签按钮；109 张皮肤仍全部发布），点 LOAD 开始加载。
 3. **验证房间**：屏幕上方用透明 tee 的名称显示一个四张牌组成的验证码，点出同样的四张牌后确认。
 4. **大厅**：三个座位可选，点 JOIN 上桌，点 Ready 准备。
 5. **牌局**：叫分、抢地主、明牌、出牌，结束后回到大厅。
@@ -189,7 +189,7 @@ cl_skin_community_download_url https://landminehq.github.io/ddnet-doudizhu/skins
 
 ## 六、界面语言
 
-模组自己产生的文字有两种版本：聊天提示、错误原因、状态行、座位身份牌、语言选择房间与材质/验证房间的固定标注。DDNet 0.6 协议不传 `cl_languagefile`，服务端读不到客户端界面语言；因此进服后先进入语言选择房间，由玩家自己点选：左侧中国球皮肤 `china`、名称「中文」，右侧美国球皮肤 `united_states`、名称 `English`。选择之后该客户端只加载该语言的 80 条皮肤清单。
+模组自己产生的文字有两种版本：聊天提示、错误原因、状态行、座位身份牌、语言选择房间与材质/验证房间的固定标注。DDNet 0.6 协议不传 `cl_languagefile`，服务端读不到客户端界面语言；因此进服后先进入语言选择房间，由玩家自己点选：左侧中国球皮肤 `china`、名称「中文」，右侧美国球皮肤 `united_states`、名称 `English`。选择之后该客户端只加载该语言的 84 条皮肤清单。
 
 该房间同时用 broadcast 提示选择语言；离开房间后 broadcast 立即清空。聊天指令 `/lang` 已删除，不再支持。
 
@@ -212,7 +212,7 @@ cmake -S . -B build -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTE
 cmake --build build --target game-server testrunner doudizhu_assets
 ```
 
-`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 103 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`（每语言房间只加载其中 80 张）。ZIP 是 Release 资产，站点不发布它。
+`game-server` 依赖 `doudizhu_map`，所以每次构建都会重新生成 `build/data/maps/doudizhu.map`；`doudizhu_assets` 再把地图与 109 张材质打成 `build/data/doudizhu-assets.zip`，并把皮肤逐张重写到 `docs/public/skins/`（每语言房间只加载其中 84 张）。ZIP 是 Release 资产，站点不发布它。
 
 Windows 上需要 MSVC，并且 Rust 使用原生 MSVC 目标；如果用 MinGW 交叉编译，必须显式传 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`，否则 cargo 产出 `.lib` 而链接器在找 `.a`。
 

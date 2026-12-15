@@ -1611,6 +1611,7 @@ set(EXPECTED_DATA
   countryflags/index.txt
   deadtee.png
   debug_font.png
+  doudizhu_ai.bin
   editor/audio_source.png
   editor/automap/basic_freeze.rules
   editor/automap/ddmax_freeze.rules
@@ -2074,7 +2075,7 @@ set(EXPECTED_DATA
   # tidy-alphabetical-end
 )
 
-set_glob(DATA GLOB_RECURSE "cfg;frag;json;map;otf;png;rules;ttc;ttf;txt;vert;wv" data ${EXPECTED_DATA})
+set_glob(DATA GLOB_RECURSE "bin;cfg;frag;json;map;otf;png;rules;ttc;ttf;txt;vert;wv" data ${EXPECTED_DATA})
 
 ########################################################################
 # COPY DATA AND SHARED LIBS
@@ -3145,19 +3146,27 @@ if(SERVER)
     ddracecommands.cpp
     doudizhu/bot.cpp
     doudizhu/bot.h
+    doudizhu/bot_expert.cpp
+    doudizhu/bot_expert.h
+    doudizhu/bot_nn.cpp
+    doudizhu/bot_nn.h
     doudizhu/cards.cpp
     doudizhu/cards.h
     doudizhu/display.cpp
     doudizhu/display.h
-    doudizhu/input.h
     doudizhu/hint.cpp
     doudizhu/hint.h
+    doudizhu/input.h
+    doudizhu/interaction.cpp
+    doudizhu/interaction.h
+    doudizhu/item_projectile.cpp
+    doudizhu/item_projectile.h
     doudizhu/localization.cpp
     doudizhu/localization.h
-    doudizhu/presentation.cpp
-    doudizhu/presentation.h
     doudizhu/points.cpp
     doudizhu/points.h
+    doudizhu/presentation.cpp
+    doudizhu/presentation.h
     doudizhu/ready.cpp
     doudizhu/ready.h
     doudizhu/readyheart_entity.cpp
@@ -3313,6 +3322,45 @@ if(SERVER)
   target_link_libraries(game-server ${LIBS_SERVER})
   list(APPEND TARGETS_OWN game-server)
   list(APPEND TARGETS_LINK game-server)
+
+  # Standalone, isolated bot benchmark. Reuses the server object libraries so it
+  # runs the same bot and rules code as the product server without starting a
+  # network listener or reading a map.
+  add_executable(doudizhu_bot_benchmark EXCLUDE_FROM_ALL
+    src/test/doudizhu_benchmark.cpp
+    src/test/doudizhu_benchmark.h
+    src/test/doudizhu_benchmark_driver/doudizhu_bot_benchmark.cpp
+    # tidy-alphabetical-start
+    $<TARGET_OBJECTS:engine-shared>
+    $<TARGET_OBJECTS:game-server-without-main>
+    $<TARGET_OBJECTS:game-shared>
+    $<TARGET_OBJECTS:rust-bridge-shared>
+    # tidy-alphabetical-end
+    ${DEPS}
+  )
+  target_link_libraries(doudizhu_bot_benchmark ${LIBS_SERVER})
+  list(APPEND TARGETS_OWN doudizhu_bot_benchmark)
+  list(APPEND TARGETS_LINK doudizhu_bot_benchmark)
+
+  # Native C-ABI simulation library used offline by tools/doudizhu_ai/*.py to
+  # drive the exact server rules and bots without starting a listener.
+  # EXCLUDE_FROM_ALL keeps normal server builds and release packages untouched.
+  add_library(doudizhu_sim SHARED EXCLUDE_FROM_ALL
+    tools/doudizhu_ai/sim_bridge.cpp
+    # tidy-alphabetical-start
+    $<TARGET_OBJECTS:engine-shared>
+    $<TARGET_OBJECTS:game-server-without-main>
+    $<TARGET_OBJECTS:game-shared>
+    $<TARGET_OBJECTS:rust-bridge-shared>
+    # tidy-alphabetical-end
+    ${DEPS}
+  )
+  target_link_libraries(doudizhu_sim ${LIBS_SERVER})
+  if(MINGW)
+    target_link_options(doudizhu_sim PRIVATE -static-libgcc -static-libstdc++)
+  endif()
+  list(APPEND TARGETS_OWN doudizhu_sim)
+  list(APPEND TARGETS_LINK doudizhu_sim)
 
   ########################################################################
   # DOU DIZHU MAP AND ASSET PACKAGE
@@ -3537,9 +3585,14 @@ if((GTEST_FOUND OR DOWNLOAD_GTEST) AND SERVER)
     csv_test.cpp
     datafile_test.cpp
     dbg_test.cpp
+    doudizhu_benchmark.cpp
+    doudizhu_benchmark.h
+    doudizhu_benchmark_test.cpp
     doudizhu_bot_test.cpp
     doudizhu_display_test.cpp
+    doudizhu_expert_test.cpp
     doudizhu_hint_test.cpp
+    doudizhu_interaction_test.cpp
     doudizhu_localization_test.cpp
     doudizhu_points_test.cpp
     doudizhu_presentation_test.cpp
@@ -3899,6 +3952,7 @@ if(NOT TARGET_OS STREQUAL "emscripten" AND TARGET game-server AND NOT TARGET gam
     data/announcement.txt
     data/autoexec_server.cfg
     data/censorlist.txt
+    data/doudizhu_ai.bin
     data/wordlist.txt
   )
 endif()

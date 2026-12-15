@@ -140,6 +140,8 @@ CBotObservation ObservationFromSession(const CTableSession &Session, int Seat)
 		Observation.m_aPlayCounts[Other] = Session.Seat(Other).m_PlayCount;
 		Observation.m_aDoubled[Other] = Session.Seat(Other).m_Doubled;
 		Observation.m_aRevealed[Other] = Session.Seat(Other).m_Revealed;
+		if(Session.Seat(Other).m_Revealed)
+			Observation.m_aPublicHands[Other] = Session.Seat(Other).m_Hand;
 	}
 	Observation.m_aHistory = Session.ActionHistory();
 	Observation.m_LastPlay = Session.LastPlay();
@@ -314,6 +316,48 @@ TEST(DouDizhuBot, BasicIsDeterministicForSameSeed)
 	EXPECT_TRUE(ActionEquals(First.m_Action, Second.m_Action));
 }
 
+TEST(DouDizhuBot, BasicAndAdvancedGoldenDecision)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	ReachPlaying(Session);
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+	const CBotObservation Observation = ObservationFromSession(Session, Seat);
+
+	const CBotDecision Basic = ChooseBotAction(Observation, EBotLevel::BASIC, CBotSearchSettings(), 0x1234);
+	const CBotDecision BasicAgain = ChooseBotAction(Observation, EBotLevel::BASIC, CBotSearchSettings(), 0x1234);
+	EXPECT_EQ(Basic.m_Action.m_Seat, BasicAgain.m_Action.m_Seat);
+	EXPECT_EQ(Basic.m_Action.m_Type, BasicAgain.m_Action.m_Type);
+	EXPECT_EQ(Basic.m_Action.m_Value, BasicAgain.m_Action.m_Value);
+	EXPECT_TRUE(SameCards(Basic.m_Action.m_Cards, BasicAgain.m_Action.m_Cards));
+	EXPECT_EQ(Basic.m_Nodes, BasicAgain.m_Nodes);
+	EXPECT_TRUE(IsLegalResponse(Observation, Basic.m_Action));
+	EXPECT_EQ(static_cast<int>(Basic.m_Action.m_Type), 6);
+	EXPECT_EQ(Basic.m_Action.m_Value, 0);
+	EXPECT_EQ(Basic.m_Action.m_Cards.size(), 5u);
+	EXPECT_EQ(Basic.m_Nodes, 0);
+	EXPECT_EQ(Basic.m_Worlds, 0);
+	EXPECT_EQ(Basic.m_Simulations, 0);
+
+	const CBotDecision Advanced = ChooseBotAction(Observation, EBotLevel::ADVANCED, LiteSettings(), 0xBEEF);
+	const CBotDecision AdvancedAgain = ChooseBotAction(Observation, EBotLevel::ADVANCED, LiteSettings(), 0xBEEF);
+	EXPECT_EQ(Advanced.m_Action.m_Seat, AdvancedAgain.m_Action.m_Seat);
+	EXPECT_EQ(Advanced.m_Action.m_Type, AdvancedAgain.m_Action.m_Type);
+	EXPECT_EQ(Advanced.m_Action.m_Value, AdvancedAgain.m_Action.m_Value);
+	EXPECT_TRUE(SameCards(Advanced.m_Action.m_Cards, AdvancedAgain.m_Action.m_Cards));
+	EXPECT_EQ(Advanced.m_Nodes, AdvancedAgain.m_Nodes);
+	EXPECT_EQ(Advanced.m_Worlds, AdvancedAgain.m_Worlds);
+	EXPECT_EQ(Advanced.m_Simulations, AdvancedAgain.m_Simulations);
+	EXPECT_TRUE(IsLegalResponse(Observation, Advanced.m_Action));
+	EXPECT_EQ(static_cast<int>(Advanced.m_Action.m_Type), 6);
+	EXPECT_EQ(Advanced.m_Action.m_Value, 0);
+	EXPECT_EQ(Advanced.m_Action.m_Cards.size(), 5u);
+	EXPECT_EQ(Advanced.m_Nodes, 192);
+	EXPECT_EQ(Advanced.m_Worlds, 4);
+	EXPECT_EQ(Advanced.m_Simulations, 16);
+}
+
 TEST(DouDizhuBot, BasicPlaysOutWhenItCanWinNow)
 {
 	CBotObservation Observation;
@@ -431,6 +475,63 @@ TEST(DouDizhuBot, AdvancedFallsBackOnInconsistentPublicCounts)
 	Observation.m_RoundOpen = true;
 
 	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::ADVANCED, LiteSettings(), 5);
+	EXPECT_TRUE(Decision.m_FellBack);
+	EXPECT_FALSE(Decision.m_UsedSearch);
+	EXPECT_EQ(Decision.m_Worlds, 0);
+}
+
+TEST(DouDizhuBot, ExpertSearchesAndReturnsLegalDeterministicAction)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	ReachPlaying(Session);
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+
+	const CBotObservation Observation = ObservationFromSession(Session, Seat);
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, LiteSettings(), 0xC0FFEE);
+	ASSERT_TRUE(Decision.m_UsedSearch) << "fallback=" << Decision.m_FellBack;
+	EXPECT_GT(Decision.m_Worlds, 1);
+	EXPECT_GT(Decision.m_Simulations, 0);
+	EXPECT_GT(Decision.m_Nodes, 0);
+	EXPECT_LE(Decision.m_Nodes, LiteSettings().m_NodeBudget);
+	EXPECT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+
+	const CBotDecision Again = ChooseBotAction(Observation, EBotLevel::EXPERT, LiteSettings(), 0xC0FFEE);
+	EXPECT_TRUE(ActionEquals(Decision.m_Action, Again.m_Action));
+}
+
+TEST(DouDizhuBot, ExpertRespectsNodeBudget)
+{
+	CTableSession Session;
+	ASSERT_TRUE(Session.Init(FastConfig(), s_aSeed));
+	ReachPlaying(Session);
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+
+	CBotSearchSettings Settings = LiteSettings();
+	Settings.m_NodeBudget = 100;
+	const CBotObservation Observation = ObservationFromSession(Session, Seat);
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 77);
+	EXPECT_LE(Decision.m_Nodes, 100);
+	EXPECT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+}
+
+TEST(DouDizhuBot, ExpertFallsBackOnInconsistentPublicCounts)
+{
+	CBotObservation Observation;
+	Observation.m_Seat = 0;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_LandlordSeat = 0;
+	Observation.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SEVEN, RANK_EIGHT,
+		RANK_NINE, RANK_TEN, RANK_JACK, RANK_QUEEN});
+	Observation.m_aHandCounts[0] = 10;
+	Observation.m_aHandCounts[1] = 20;
+	Observation.m_aHandCounts[2] = 20;
+	Observation.m_RoundOpen = true;
+
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, LiteSettings(), 5);
 	EXPECT_TRUE(Decision.m_FellBack);
 	EXPECT_FALSE(Decision.m_UsedSearch);
 	EXPECT_EQ(Decision.m_Worlds, 0);

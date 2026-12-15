@@ -207,6 +207,9 @@ BUTTON_LABELS = (
 	# A hint offers one play that can follow the previous one. It is a button of
 	# the table, so it needs a skin like every other action.
 	"hint",
+	# Delegated-mode toggle and throwable item menu entries.
+	"auto",
+	"resume",
 )
 
 # Chinese labels for the same 23 actions, rendered into `ddz1_button_zh_<label>`.
@@ -235,15 +238,21 @@ BUTTON_LABELS_ZH = {
 	"verify": "验证",
 	"confirm": "确认",
 	"hint": "提示",
+	"auto": "托管",
+	"resume": "恢复",
 }
 assert tuple(BUTTON_LABELS_ZH.keys()) == BUTTON_LABELS, "Chinese button labels must match BUTTON_LABELS"
 
-# The server's manifest is the source of truth: 54 card faces, the back, the fully
-# transparent label skin, the empty frame, one labelled button per label above in
-# English and one Chinese counterpart per label.
-RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + 2 * len(BUTTON_LABELS)
+# Shared language-neutral throwable item skins, in manifest order after the
+# empty button frame and before the labelled buttons.
+SHARED_ITEM_SKINS = ("ddz1_item_egg", "ddz1_item_tomato")
 
-assert RESOURCE_SKIN_COUNT == 103, "resources.h RESOURCE_SKIN_COUNT must match this list"
+# The server's manifest is the source of truth: 54 card faces, the back, the fully
+# transparent label skin, the empty frame, two shared item skins, one labelled
+# button per label above in English and one Chinese counterpart per label.
+RESOURCE_SKIN_COUNT = 54 + 1 + 1 + 1 + len(SHARED_ITEM_SKINS) + 2 * len(BUTTON_LABELS)
+
+assert RESOURCE_SKIN_COUNT == 109, "resources.h RESOURCE_SKIN_COUNT must match this list"
 
 
 def draw_button(label: str = "") -> Image.Image:
@@ -280,6 +289,24 @@ def draw_button_zh(text: str) -> Image.Image:
 	return img
 
 
+def draw_item(kind: str) -> Image.Image:
+	img = blank_atlas()
+	draw = ImageDraw.Draw(img)
+	cx, cy = BODY_W // 2, BODY_H // 2
+	if kind == "egg":
+		# White oval with a pale yellow yolk highlight and a shell-crack zigzag.
+		draw.ellipse((cx - 66, cy - 82, cx + 66, cy + 82), fill=(250, 246, 232, 255), outline=(120, 108, 88, 255), width=5)
+		draw.ellipse((cx - 30, cy - 58, cx + 6, cy - 22), fill=(255, 240, 180, 255))
+		draw.line([(cx - 54, cy - 12), (cx - 32, cy + 12), (cx - 8, cy - 8), (cx + 16, cy + 18), (cx + 42, cy - 6)], fill=(120, 108, 88, 255), width=4)
+		return img
+	# Tomato: red round fruit with a green star-shaped calyx on top.
+	draw.ellipse((cx - 76, cy - 68, cx + 76, cy + 84), fill=(206, 38, 34, 255), outline=(110, 18, 18, 255), width=5)
+	draw.polygon([(cx, cy - 84), (cx - 42, cy - 55), (cx - 22, cy - 26), (cx, cy - 48), (cx + 22, cy - 26), (cx + 42, cy - 55)],
+		fill=(44, 142, 54, 255), outline=(20, 78, 30, 255))
+	draw.line([(cx, cy - 86), (cx, cy - 58)], fill=(20, 78, 30, 255), width=6)
+	return img
+
+
 def write_skin(target_dir: Path, name: str, image: Image.Image) -> Path:
 	target_dir.mkdir(parents=True, exist_ok=True)
 	path = target_dir / f"{name}.png"
@@ -312,6 +339,8 @@ def main() -> int:
 	# the same 512x256 atlas with an empty alpha channel.
 	written.append(write_skin(target, "ddz1_transparent", blank_atlas()))
 	written.append(write_skin(target, "ddz1_button", draw_button()))
+	written.append(write_skin(target, "ddz1_item_egg", draw_item("egg")))
+	written.append(write_skin(target, "ddz1_item_tomato", draw_item("tomato")))
 	for label in BUTTON_LABELS:
 		written.append(write_skin(target, f"ddz1_button_{label}", draw_button(label)))
 	for label in BUTTON_LABELS:

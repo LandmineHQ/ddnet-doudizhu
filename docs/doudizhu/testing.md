@@ -13,11 +13,13 @@ cmake --build build --target game-server testrunner -j 8
 ./build/testrunner.exe --gtest_filter='*DouDizhu*' --gtest_brief=1
 ```
 
-覆盖范围：规则引擎的牌型判定与比较、session 状态机的合法/非法转移、投影的 id 槽位唯一性与对手牌组几何、身份标签与提示的字段、私聊节流节奏、AI 的动作合法性与两档不变量、明牌在旁观与各上桌视角下的可见性，以及语言层：地区到语言的映射、每条规则错误的中文对应、中英两版投影标注。
+覆盖范围：规则引擎的牌型判定与比较、session 状态机的合法/非法转移、投影的 id 槽位唯一性与对手牌组几何、身份标签与提示的字段、私聊节流节奏、AI 的动作合法性与三档不变量、明牌在旁观与各上桌视角下的可见性，以及语言层：地区到语言的映射、每条规则错误的中文对应、中英两版投影标注。
 
 输出形态为 gtest 的通过计数。具体数量会随用例增减变化，因此不在文档里写死；判断标准是 `FAILED` 为 0。
 
-最近一次在 Windows/MinGW 开发机上实际运行的结果是 139 个 DouDizhu 用例全部通过、退出码 0，另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+最近一次在 Windows/MinGW 开发机上实际运行的结果是 233 个 DouDizhu 用例全部通过、退出码 0，另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+
+本轮新增/修改的 AI 与基准用例针对这些边界：`doudizhu_expert_test.cpp` 中的独立参考 minimax（只调用 `rules.h::LegalResponses` 与真实 `CCardList`）与专家≤5张残局精确求解逐根动作对比、真实会话地主明牌后两个农民视角正常搜索（覆盖明牌手牌不再重复计入采样牌池）、公开底牌不落入农民且54张牌守恒的采样检查、固定完整合法世界的战术断言（一手出完、队友应放行、不压队友、对手1张避免低单）；`doudizhu_bot_test.cpp` 的 BASIC/ADVANCED 固定会话 golden 决策与节点数；`doudizhu_benchmark_test.cpp` 的跨手/跨部署覆盖率归一化与 `RecomputePairedSummary` 配对汇总。新增断言在 `doudizhu_expert_test.cpp` 中通过 `expert_test::SolveExact`/`SampleWorlds` 的测试专用接口读取完整小世界，不改变产品或把隐藏手牌放入 `CBotObservation`。
 
 本轮新增用例针对两处新行为：明牌后的地主手牌对旁观者与另外两个上桌视角都投影为牌面、地主本人不重复投影、未明牌手牌与发牌阶段仍只有牌背；以及两家对手牌组在 `OTHER_X = ±180`、`OPPONENT_STEP_X = 24`、每行 10 张两行时的组宽、中央净距、外缘不越毛毡、AI 开关仍在 360 瞄准半径内且不与牌体重叠。
 
@@ -30,7 +32,7 @@ python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_pack
 ```
 
 - `test_check_projection` 用合成投影行验证检查器本身的规则：三身份、相对座位、透明皮肤、提示长度上限、variance 与 landlord 一致性、三条资源提示与 LOAD 同行（`RESOURCE_HINT_Y = BUTTON_Y`）、以及中英两版标注与「超出5个」溢出文案。
-- `test_package_assets` 用临时目录构造一份缩小的合成清单（65 张最小合法 PNG，8 个按钮标签）验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各与合成清单项数相同、内容一致、过期文件各自清理、重复运行幂等。合成清单只为覆盖路径，与真实的 80 张清单无关，断言一律以清单长度而不是硬编码数字为准。
+- `test_package_assets` 用临时目录构造一份缩小的合成清单（65 张最小合法 PNG，8 个按钮标签）验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各与合成清单项数相同、内容一致、过期文件各自清理、重复运行幂等。合成清单只为覆盖路径，与真实的 109 张清单无关，断言一律以清单长度而不是硬编码数字为准。
 - `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 `normal` 与 `community` 双类型镜像：两类各自的标准/UHD 路径、community 图片从 `/community/` 前缀请求、同名皮肤在两个分类各留一份、只有 community 记录的目录也能镜像、重跑零下载、上游图片替换、community 副本丢失后恢复、目录删减只删对应图片、下载失败保留上一版镜像、坏 community PNG 与截断 PNG 在发布前拒收、大小写冲突（含 community 内）、`ddz1_*` 与手写文件不被删除、路径穿越与命名空间冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与未知类型的检出。没有任何测试访问外网。
 - `test_check_server_package` 在临时目录合成最小 ZIP 与 tar.xz，验证服务端包校验器：合法包通过，缺地图、缺 `data/mapres/` 标记、`mapres` 内出现图片、混入皮肤/字体/音频/根级精灵、混入客户端可执行文件、多个顶层目录、缺词表、缺 `maps7`、路径穿越、空归档与未知扩展名都失败。
 - `test_container_entrypoint` 用临时目录直接运行 `tools/doudizhu/container-entrypoint.sh`，验证容器入口：首次启动补齐模板、已有文件不被覆盖、删除后重启补回、新版本新增文件进入旧卷、卷内额外文件保留、空 `mapres` 重建、嵌套目录逐级创建、同名目录/符号链接/文件占目录/不可写目录均非零退出且不启动服务端、参数透传。Windows 开发机用 Git 自带的 `sh.exe` 运行，不可写目录用例在 Windows 上跳过。
@@ -61,7 +63,7 @@ python tools/doudizhu/check_server_package.py build/DDNet-20.3-win64.zip   # 或
 
 `ci.yml` 在 `Package the server` 之后、上传 artifact 与构建镜像之前运行这个检查，所以泄露客户端资源的包不会进入 Release，也不会成为镜像的基础。它同样检查唯一顶层目录、重复成员与路径穿越。
 
-本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，当前 392,852 字节、81 个成员（1 张地图 + 80 张材质，大小随地图 quads 变化）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
+本地实测（Windows，`CLIENT=OFF`）：服务端包从 52,089,716 字节、986 个归档条目降到 13,397,368 字节、57 个条目；`doudizhu-assets.zip` 不受影响，当前 392,852 字节、81 个成员（1 张地图 + 109 张材质，大小随地图 quads 变化）。解压该包后在包目录启动服务端，日志出现 `storage: added path '$DATADIR' ('data')`、`Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`Found ... maps for maplist`，三个 AI 座位自动入座，说明空的 `data/mapres/` 足以让服务端识别数据目录并加载地图。
 
 ### 容器数据卷
 
@@ -140,7 +142,7 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **真实鼠标与手感**：所有输入路径都由合成输入或单元测试覆盖，没有真人逐像素点击的验收记录。
 - **容器镜像**：本机没有 Docker/Podman，没有 `docker pull` 过任何已发布的镜像，也没有在本机运行过容器。镜像本身在 GitHub runner 上构建并烟测：`ci.yml` 的 `Build the container image` job 用 CI 产出的 Linux 包构建镜像，再启动容器读取启动日志。run `49066963380` 的该 job 全部 11 步成功，日志含 `server: Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`server: version 20.3 on linux amd64`、`server: Found 20 maps for maplist`，容器状态为 `running exit=0`。运行基座是 `ubuntu:26.04`，与构建 runner 的 glibc 一致（二进制要求 `GLIBC_2.43`/`2.39`，Debian 12 的基座在动态加载阶段即失败）；Dockerfile 里的 `ldd` 步骤负责在构建期暴露缺库。
 - **128 客户端满载**：没有做过满载延迟与稳定性测试。
-- **AI 强度对比**：没有与 DouZero、AP-MCTS 或人类高手做过对比；自对弈基准只对比本仓库的两档。
+- **AI 强度对比**：没有与 DouZero、AP-MCTS 或人类高手做过对比；自对弈基准对比本仓库的档位组合。历史 800 发牌/2400 手（旧结构/旧决策种子流）的 E/A 结果见 [ai.md](ai.md) 第九节；本轮 expert-v2 开发流（修复后 200 配对 deal，`--paired-only`）E 104 对 A 94、p=0.260435，未达到“明显更强”的预设门槛，因此未跑确认种子、单座 B/A 对照与 Release p95/p99/max 延迟；完整产物与失败实验在工作区 `bohrium/bot-benchmark/expert-v2/report.md`。基准可用 `doudizhu_bot_benchmark --paired-only --deals N --threads 4 --seed S --out ... --summary ...` 复现，预算为服务端缺省 `worlds=12/playouts=2/depth=24/candidates=10/nodes=12000`。
 - **跨平台一致性**：Linux 构建只在 CI 里完整跑过，本地只在 Windows/MinGW 上完整跑过。
 - **真实的多人客户端观感**：旁观者在结算后是否真的回到大厅、旁观与同桌看到的明牌是否与心跳同步、两家牌组与地图座垫挪开后实际是否不再相接，都需要真人多客户端确认。服务端侧的单测与投影检查已实际运行，但它们只能证明投影输入与几何，不能代替肉眼验收；`ddz1_transparent` 的透明效果、资源提示位置等旧项同样仍无逐像素验收。
 - **旁观结算回大厅的集成路径**：控制器 `Tick()` 的 `SETTLEMENT -> LOBBY` 分支会把仍在旁观同一局的客户端送回大厅并写日志，但本轮没有针对该分支的控制器集成测试，只有代码路径与日志字段；因此上面那条仍待人工确认。

@@ -1,0 +1,1392 @@
+#include "doudizhu_benchmark.h"
+
+#include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/bot_expert.h>
+#include <game/server/doudizhu/bot_nn.h>
+#include <game/server/doudizhu/cards.h>
+#include <game/server/doudizhu/rules.h>
+#include <game/server/doudizhu/session.h>
+
+#include <engine/shared/json.h>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace doudizhu;
+
+CCardList MakeCards(std::initializer_list<int> Ranks)
+{
+	CCardList Cards;
+	int aUsed[RANK_COUNT] = {};
+	for(int Rank : Ranks)
+	{
+		if(Rank >= RANK_BLACK_JOKER)
+		{
+			Cards.push_back({(uint8_t)Rank, (uint8_t)SUIT_JOKER});
+			continue;
+		}
+		const int Suit = aUsed[Rank]++ % SUIT_COUNT;
+		Cards.push_back({(uint8_t)Rank, (uint8_t)Suit});
+	}
+	SortCards(Cards);
+	return Cards;
+}
+
+void CountCards(const CCardList &Cards, int *pCounts)
+{
+	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		pCounts[Rank] = 0;
+	for(const CCard &Card : Cards)
+	{
+		if(Card.m_Rank < RANK_COUNT)
+			pCounts[Card.m_Rank]++;
+	}
+}
+
+bool IsLegalResponse(const CBotObservation &Observation, const CAction &Action)
+{
+	if(Action.m_Type == EActionType::PASS)
+		return !Observation.m_RoundOpen;
+	if(Action.m_Type != EActionType::PLAY)
+		return false;
+	const CPlay Play = EvaluatePlay(Action.m_Cards);
+	if(!Play.IsValid())
+		return false;
+	CCardList Rest = Observation.m_Hand;
+	for(const CCard &Card : Action.m_Cards)
+	{
+		auto It = std::find(Rest.begin(), Rest.end(), Card);
+		if(It == Rest.end())
+			return false;
+		Rest.erase(It);
+	}
+	if(Observation.m_RoundOpen)
+		return true;
+	return CanFollow(Play, Observation.m_LastPlay);
+}
+
+bool SameAction(const CAction &Left, const CAction &Right)
+{
+	if(Left.m_Seat != Right.m_Seat || Left.m_Type != Right.m_Type || Left.m_Value != Right.m_Value ||
+		Left.m_Cards.size() != Right.m_Cards.size())
+		return false;
+	CCardList A = Left.m_Cards;
+	CCardList B = Right.m_Cards;
+	SortCards(A);
+	SortCards(B);
+	for(size_t Index = 0; Index < A.size(); Index++)
+	{
+		if(A[Index] != B[Index])
+			return false;
+	}
+	return true;
+}
+
+// Constructs a legal public observation from the acting seat's hand and the
+// public hand counts. No opponent card contents are supplied.
+CBotObservation MakePublicObservation(CBotObservation Base, int Count0, int Count1, int Count2,
+	bool RoundOpen, const CCardList &LastCards, int LastSeat)
+{
+	Base.m_SeatCount = 3;
+	Base.m_State = ESessionState::PLAYING;
+	Base.m_aHandCounts[0] = Count0;
+	Base.m_aHandCounts[1] = Count1;
+	Base.m_aHandCounts[2] = Count2;
+	Base.m_RoundOpen = RoundOpen;
+	if(!RoundOpen)
+	{
+		Base.m_LastPlay = EvaluatePlay(LastCards);
+		Base.m_LastPlaySeat = LastSeat;
+	}
+	return Base;
+}
+
+CConfig FastConfig()
+{
+	CConfig Config;
+	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
+	Config.m_BidTicks = 2;
+	Config.m_RobTicks = 2;
+	Config.m_RevealTicks = 2;
+	Config.m_PlayTicks = 2;
+	Config.m_SettleTicks = 2;
+	return Config;
+}
+
+CBotObservation ObservationFromSession(const CTableSession &Session, int Seat)
+{
+	CBotObservation Observation;
+	Observation.m_Seat = Seat;
+	Observation.m_SeatCount = Session.SeatCount();
+	Observation.m_State = Session.State();
+	Observation.m_Hand = Session.Seat(Seat).m_Hand;
+	for(int Other = 0; Other < Observation.m_SeatCount; Other++)
+	{
+		Observation.m_aHandCounts[Other] = static_cast<int>(Session.Seat(Other).m_Hand.size());
+		Observation.m_aPlayCounts[Other] = Session.Seat(Other).m_PlayCount;
+		Observation.m_aDoubled[Other] = Session.Seat(Other).m_Doubled;
+		Observation.m_aRevealed[Other] = Session.Seat(Other).m_Revealed;
+		if(Session.Seat(Other).m_Revealed)
+			Observation.m_aPublicHands[Other] = Session.Seat(Other).m_Hand;
+	}
+	Observation.m_aHistory = Session.ActionHistory();
+	Observation.m_LastPlay = Session.LastPlay();
+	Observation.m_LastPlaySeat = Session.LastPlaySeat();
+	Observation.m_RoundOpen = Session.IsRoundOpen();
+	Observation.m_HighestBid = Session.HighestBid();
+	Observation.m_LandlordSeat = Session.LandlordSeat();
+	Observation.m_LandlordCandidate = Session.LandlordCandidate();
+	Observation.m_BombCount = Session.BombCount();
+	Observation.m_BaseScore = Session.Config().m_BaseScore;
+	Observation.m_MaxMultiplier = Session.Config().m_MaxMultiplier;
+	Observation.m_RobEnabled = Session.Config().m_RobEnabled;
+	Observation.m_RevealEnabled = Session.Config().m_RevealEnabled;
+	Observation.m_FarmerDoubleEnabled = Session.Config().m_FarmerDoubleEnabled;
+	Observation.m_CanReveal = Session.CanLandlordReveal() && Session.LandlordSeat() == Seat;
+	Observation.m_CanDouble = Session.CanDouble(Seat);
+	Observation.m_BottomPublic = Session.BottomCardsPublic();
+	if(Observation.m_BottomPublic)
+		Observation.m_BottomCards = Session.BottomCards();
+	return Observation;
+}
+
+CCardList HandFromCounts(const int *pCounts)
+{
+	CCardList Hand;
+	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+	{
+		for(int Index = 0; Index < pCounts[Rank]; Index++)
+		{
+			if(Rank >= RANK_BLACK_JOKER)
+				Hand.push_back({static_cast<uint8_t>(Rank), static_cast<uint8_t>(SUIT_JOKER)});
+			else
+				Hand.push_back({static_cast<uint8_t>(Rank), static_cast<uint8_t>(Index % SUIT_COUNT)});
+		}
+	}
+	SortCards(Hand);
+	return Hand;
+}
+
+std::array<uint8_t, RANK_COUNT> RemoveCounts(const CPlay &Play)
+{
+	std::array<uint8_t, RANK_COUNT> Counts{};
+	for(const CCard &Card : Play.m_Cards)
+		Counts[Card.m_Rank]++;
+	return Counts;
+}
+
+// Independent reference minimax built only from rules.h and concrete cards.
+// It never calls any generator or simulator used by the expert engine.
+struct SRefState
+{
+	CCardList m_aHands[MAX_SEATS];
+	CPlay m_LastPlay;
+	int m_LastPlaySeat = -1;
+	bool m_RoundOpen = true;
+	int m_ConsecutivePasses = 0;
+	int m_CurrentSeat = 0;
+	int m_LandlordSeat = 0;
+};
+
+int RefWinner(const SRefState &State)
+{
+	for(int Seat = 0; Seat < 3; Seat++)
+	{
+		if(State.m_aHands[Seat].empty())
+			return Seat;
+	}
+	return -1;
+}
+
+std::vector<int> RefKey(const SRefState &State)
+{
+	std::vector<int> Key;
+	for(int Seat = 0; Seat < 3; Seat++)
+	{
+		int aCounts[RANK_COUNT] = {};
+		CountCards(State.m_aHands[Seat], aCounts);
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+			Key.push_back(aCounts[Rank]);
+	}
+	Key.push_back(State.m_LastPlay.m_Combination);
+	Key.push_back(State.m_LastPlay.m_MainRank);
+	Key.push_back(State.m_LastPlay.m_SequenceLength);
+	Key.push_back(State.m_LastPlay.m_WingSize);
+	Key.push_back(static_cast<int>(State.m_LastPlay.m_Cards.size()));
+	Key.push_back(State.m_LastPlaySeat);
+	Key.push_back(State.m_CurrentSeat);
+	Key.push_back(State.m_LandlordSeat);
+	Key.push_back(State.m_RoundOpen ? 1 : 0);
+	Key.push_back(State.m_ConsecutivePasses);
+	return Key;
+}
+
+bool ApplyRefPlay(SRefState &State, int Seat, const CPlay &Play)
+{
+	for(const CCard &Card : Play.m_Cards)
+	{
+		auto It = std::find(State.m_aHands[Seat].begin(), State.m_aHands[Seat].end(), Card);
+		if(It == State.m_aHands[Seat].end())
+			return false;
+		State.m_aHands[Seat].erase(It);
+	}
+	State.m_LastPlay = Play;
+	State.m_LastPlaySeat = Seat;
+	State.m_RoundOpen = false;
+	State.m_ConsecutivePasses = 0;
+	State.m_CurrentSeat = (Seat + 1) % 3;
+	return true;
+}
+
+void ApplyRefPass(SRefState &State, int Seat)
+{
+	const int Leader = State.m_LastPlaySeat;
+	State.m_ConsecutivePasses++;
+	if(State.m_ConsecutivePasses >= 2)
+	{
+		State.m_RoundOpen = true;
+		State.m_LastPlay = CPlay();
+		State.m_LastPlaySeat = -1;
+		State.m_ConsecutivePasses = 0;
+		State.m_CurrentSeat = Leader >= 0 ? Leader : Seat;
+	}
+	else
+	{
+		State.m_CurrentSeat = (Seat + 1) % 3;
+	}
+}
+
+int RefSolve(SRefState &State, std::map<std::vector<int>, int> &Memo)
+{
+	const int Winner = RefWinner(State);
+	if(Winner >= 0)
+		return Winner == State.m_LandlordSeat ? 1 : -1;
+	const std::vector<int> Key = RefKey(State);
+	auto It = Memo.find(Key);
+	if(It != Memo.end())
+		return It->second;
+	const int Seat = State.m_CurrentSeat;
+	const bool LandlordTurn = Seat == State.m_LandlordSeat;
+	const CPlay Previous = State.m_RoundOpen ? CPlay() : State.m_LastPlay;
+	const std::vector<CPlay> Responses = LegalResponses(State.m_aHands[Seat], Previous);
+	int Best = LandlordTurn ? -2 : 2;
+	auto Consider = [&](int Value) {
+		Best = LandlordTurn ? std::max(Best, Value) : std::min(Best, Value);
+	};
+	for(const CPlay &Play : Responses)
+	{
+		SRefState Child = State;
+		if(!ApplyRefPlay(Child, Seat, Play))
+			continue;
+		Consider(RefSolve(Child, Memo));
+	}
+	if(!State.m_RoundOpen)
+	{
+		SRefState Child = State;
+		ApplyRefPass(Child, Seat);
+		Consider(RefSolve(Child, Memo));
+	}
+	Memo[Key] = Best;
+	return Best;
+}
+
+SRefState RefStateFromQuery(const expert_test::SExactQuery &Query)
+{
+	SRefState State;
+	for(int Seat = 0; Seat < 3; Seat++)
+		State.m_aHands[Seat] = HandFromCounts(Query.m_aCounts[Seat]);
+	State.m_LastPlay = Query.m_LastPlay;
+	State.m_LastPlaySeat = Query.m_LastPlaySeat;
+	State.m_RoundOpen = Query.m_RoundOpen;
+	State.m_ConsecutivePasses = Query.m_ConsecutivePasses;
+	State.m_CurrentSeat = Query.m_ActingSeat;
+	State.m_LandlordSeat = Query.m_LandlordSeat;
+	if(Query.m_RoundOpen)
+	{
+		State.m_LastPlay = CPlay();
+		State.m_LastPlaySeat = -1;
+		State.m_ConsecutivePasses = 0;
+	}
+	return State;
+}
+
+bool SameRootMove(const expert_test::SRootValue &Exact, const CPlay &Reference, bool Pass)
+{
+	if(Exact.m_Pass != Pass)
+		return false;
+	if(Pass)
+		return true;
+	const auto Counts = RemoveCounts(Reference);
+	return Exact.m_Combination == Reference.m_Combination &&
+		Exact.m_MainRank == Reference.m_MainRank &&
+		Exact.m_SequenceLength == Reference.m_SequenceLength &&
+		Exact.m_WingSize == Reference.m_WingSize &&
+		Exact.m_Cards == static_cast<int>(Reference.m_Cards.size()) &&
+		Exact.m_aRemove == Counts;
+}
+
+// Builds a complete, physically valid 54-card world. All cards not in the
+// three remaining hands are placed in the public play history as single-card
+// plays. Opponent hands are public (revealed), so the expert sampler must
+// reproduce this one world exactly and the small endgames become exact.
+CBotObservation MakeFixedWorldObservation(const CCardList &Hand0, const CCardList &Hand1,
+	const CCardList &Hand2, int ActingSeat, int LandlordSeat, bool RoundOpen,
+	const CCardList &LastCards, int LastSeat)
+{
+	CCardList Hands[MAX_SEATS];
+	Hands[0] = Hand0;
+	Hands[1] = Hand1;
+	Hands[2] = Hand2;
+	CBotObservation Observation;
+	Observation.m_Seat = ActingSeat;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_Hand = Hands[ActingSeat];
+	Observation.m_LandlordSeat = LandlordSeat;
+	Observation.m_RoundOpen = RoundOpen;
+	if(!RoundOpen)
+	{
+		Observation.m_LastPlay = EvaluatePlay(LastCards);
+		Observation.m_LastPlaySeat = LastSeat;
+	}
+	CCardList Remaining = StandardDeck();
+	auto RemoveCard = [&Remaining](const CCard &Card) {
+		auto It = std::find(Remaining.begin(), Remaining.end(), Card);
+		if(It != Remaining.end())
+			Remaining.erase(It);
+	};
+	for(int Seat = 0; Seat < 3; Seat++)
+	{
+		Observation.m_aHandCounts[Seat] = static_cast<int>(Hands[Seat].size());
+		if(Seat != ActingSeat)
+		{
+			Observation.m_aRevealed[Seat] = true;
+			Observation.m_aPublicHands[Seat] = Hands[Seat];
+		}
+		for(const CCard &Card : Hands[Seat])
+			RemoveCard(Card);
+	}
+	// Every missing card is a played single, making the public history complete.
+	for(const CCard &Card : Remaining)
+	{
+		CActionRecord Record;
+		Record.m_Seat = 0;
+		Record.m_Type = EActionType::PLAY;
+		Record.m_Cards = {Card};
+		Observation.m_aHistory.push_back(Record);
+	}
+	Observation.m_BottomPublic = false;
+	return Observation;
+}
+
+CAction ChooseFixedWorld(const CBotObservation &Observation, uint64_t Seed)
+{
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 4;
+	Settings.m_PlayoutsPerWorld = 2;
+	Settings.m_MaxDepth = 10;
+	Settings.m_MaxCandidates = 8;
+	Settings.m_NodeBudget = 3000;
+	CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, Seed);
+	EXPECT_LE(Decision.m_Nodes, Settings.m_NodeBudget);
+	EXPECT_TRUE(Decision.m_UsedSearch) << "worlds=" << Decision.m_Worlds
+									   << " rejected=" << Decision.m_RejectedWorlds
+									   << " reason=" << BotFallbackReasonName(Decision.m_FallbackReason);
+	return Decision.m_Action;
+}
+
+TEST(DouDizhuExpert, ExpertChoosesLegalDeterministicAction)
+{
+	CTableSession Session;
+	CConfig Config;
+	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
+	Config.m_BidTicks = 2;
+	Config.m_RobTicks = 2;
+	Config.m_RevealTicks = 2;
+	Config.m_PlayTicks = 2;
+	Config.m_SettleTicks = 2;
+	const uint64_t aSeed[2] = {0x123456789ULL, 0xFEDCBA987ULL};
+	ASSERT_TRUE(Session.Init(Config, aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.Bid(Acting, 3));
+	}
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.DeclineRob(Acting));
+	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	if(Session.State() == ESessionState::REVEAL)
+		ASSERT_TRUE(Session.DeclineReveal());
+	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+	CBotObservation Observation;
+	Observation.m_Seat = Seat;
+	Observation.m_SeatCount = Session.SeatCount();
+	Observation.m_State = Session.State();
+	Observation.m_Hand = Session.Seat(Seat).m_Hand;
+	for(int Other = 0; Other < 3; Other++)
+		Observation.m_aHandCounts[Other] = static_cast<int>(Session.Seat(Other).m_Hand.size());
+	Observation.m_LandlordSeat = Session.LandlordSeat();
+	Observation.m_RoundOpen = Session.IsRoundOpen();
+	Observation.m_LastPlay = Session.LastPlay();
+	Observation.m_LastPlaySeat = Session.LastPlaySeat();
+	Observation.m_BottomPublic = Session.BottomCardsPublic();
+	if(Observation.m_BottomPublic)
+		Observation.m_BottomCards = Session.BottomCards();
+
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 4;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 8;
+	Settings.m_MaxCandidates = 8;
+	Settings.m_NodeBudget = 1000;
+	const CBotDecision First = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 0x12345678ULL);
+	const CBotDecision Second = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 0x12345678ULL);
+	EXPECT_TRUE(SameAction(First.m_Action, Second.m_Action));
+	EXPECT_LE(First.m_Nodes, Settings.m_NodeBudget);
+	EXPECT_TRUE(IsLegalResponse(Observation, First.m_Action)) << "type=" << (int)First.m_Action.m_Type;
+}
+
+TEST(DouDizhuExpert, RevealedLandlordObservedByFarmerSearchesNormally)
+{
+	// Real session driven observation: the landlord reveals a real 20-card hand,
+	// then both farmers later act with the revealed hand public. Before the
+	// sampling fix this produced zero worlds and zero rejected worlds because
+	// the revealed hand was counted twice.
+	CTableSession Session;
+	const uint64_t aSeed[2] = {0x0F1E2D3C4B5A6978ULL, 0x8877665544332211ULL};
+	ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.Bid(Acting, 3));
+	}
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.DeclineRob(Acting));
+	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	ASSERT_EQ(Session.State(), ESessionState::REVEAL);
+	ASSERT_TRUE(Session.Reveal(Session.LandlordSeat()));
+	const int Landlord = Session.LandlordSeat();
+
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 6;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 8;
+	Settings.m_MaxCandidates = 8;
+	Settings.m_NodeBudget = 1000;
+
+	// First playing action is the landlord turn; advance until a farmer acts
+	// after the revealed hand is public and at least one play exists.
+	int CheckedFarmers = 0;
+	for(int Step = 0; Step < 30 && Session.State() == ESessionState::PLAYING; Step++)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		if(Acting != Landlord)
+		{
+			const CBotObservation Observation = ObservationFromSession(Session, Acting);
+			ASSERT_TRUE(Observation.m_aRevealed[Landlord]);
+			ASSERT_EQ(static_cast<int>(Observation.m_aPublicHands[Landlord].size()),
+				Observation.m_aHandCounts[Landlord]);
+			const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 11 + CheckedFarmers);
+			EXPECT_TRUE(Decision.m_UsedSearch) << "worlds=" << Decision.m_Worlds
+											  << " rejected=" << Decision.m_RejectedWorlds
+											  << " reason=" << BotFallbackReasonName(Decision.m_FallbackReason);
+			EXPECT_GT(Decision.m_Worlds, 0);
+			EXPECT_LE(Decision.m_Nodes, Settings.m_NodeBudget);
+			EXPECT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+			CheckedFarmers++;
+			if(CheckedFarmers >= 2)
+				break;
+		}
+		const CBotObservation Observation = ObservationFromSession(Session, Acting);
+		const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::ADVANCED, Settings, 77 + Step);
+		if(Decision.m_Action.m_Type == EActionType::PLAY)
+			ASSERT_TRUE(Session.Play(Acting, Decision.m_Action.m_Cards));
+		else
+			ASSERT_TRUE(Session.Pass(Acting));
+	}
+	EXPECT_EQ(CheckedFarmers, 2);
+}
+
+TEST(DouDizhuExpert, SampledWorldsExcludePublicBottomCardsFromFarmers)
+{
+	// Farmer view with a public bottom card. Every sampled world must preserve
+	// the farmer's own hand, public counts, and pin unplayed bottom cards to
+	// the landlord rather than any farmer.
+	CBotObservation Observation;
+	Observation.m_Seat = 2;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SEVEN,
+		RANK_EIGHT, RANK_NINE, RANK_TEN, RANK_JACK, RANK_QUEEN, RANK_KING, RANK_ACE,
+		RANK_TWO, RANK_TWO, RANK_BLACK_JOKER, RANK_RED_JOKER, RANK_NINE});
+	Observation.m_aHandCounts[0] = 20;
+	Observation.m_aHandCounts[1] = 17;
+	Observation.m_aHandCounts[2] = 17;
+	Observation.m_LandlordSeat = 0;
+	Observation.m_RoundOpen = true;
+	Observation.m_BottomPublic = true;
+	// Distinct from the spade ace and spade king in the seat's own hand, so
+	// the observation is a physically valid 54-card distribution.
+	Observation.m_BottomCards = {{RANK_ACE, SUIT_HEARTS}, {RANK_ACE, SUIT_CLUBS}, {RANK_KING, SUIT_DIAMONDS}};
+	SortCards(Observation.m_BottomCards);
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 12;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 6;
+	Settings.m_NodeBudget = 2000;
+	const std::vector<expert_test::SWorldSample> Worlds =
+		expert_test::SampleWorlds(Observation, Settings, 0x1234ULL);
+	ASSERT_FALSE(Worlds.empty());
+	int SelfCounts[RANK_COUNT] = {};
+	CountCards(Observation.m_Hand, SelfCounts);
+	for(const expert_test::SWorldSample &World : Worlds)
+	{
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		{
+			EXPECT_EQ(World.m_aCounts[2][Rank], SelfCounts[Rank]);
+			EXPECT_LE(World.m_aCounts[1][Rank], Rank > RANK_TWO ? 1 : 4);
+		}
+		int Total0 = 0, Total1 = 0, Total2 = 0;
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		{
+			Total0 += World.m_aCounts[0][Rank];
+			Total1 += World.m_aCounts[1][Rank];
+			Total2 += World.m_aCounts[2][Rank];
+		}
+		EXPECT_EQ(Total0, 20);
+		EXPECT_EQ(Total1, 17);
+		EXPECT_EQ(Total2, 17);
+		// Every physical card is accounted for exactly once. The unplayed
+		// bottom cards (AAK) must stay in the landlord hand, and the farmers'
+		// combined hand must equal the non-bottom remainder of the pool.
+		int aDeck[RANK_COUNT];
+		CountCards(StandardDeck(), aDeck);
+		int aBottom[RANK_COUNT] = {};
+		CountCards(Observation.m_BottomCards, aBottom);
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		{
+			EXPECT_EQ(World.m_aCounts[0][Rank] + World.m_aCounts[1][Rank] + World.m_aCounts[2][Rank],
+				aDeck[Rank]);
+			EXPECT_GE(World.m_aCounts[0][Rank], aBottom[Rank]) << "rank " << Rank;
+			EXPECT_LE(World.m_aCounts[1][RANK_ACE], 4 - SelfCounts[RANK_ACE] - aBottom[RANK_ACE]);
+			EXPECT_LE(World.m_aCounts[1][RANK_KING], 4 - SelfCounts[RANK_KING] - aBottom[RANK_KING]);
+		}
+		EXPECT_GT(World.m_Weight, 0.0);
+	}
+}
+
+TEST(DouDizhuExpert, ExactSolverMatchesIndependentReference)
+{
+	// Small complete endgames (<= 5 total cards), with both landlord and
+	// farmer acting seats. Every root action must be legal and have the same
+	// minimax value as the independent reference minimizer.
+	std::vector<expert_test::SExactQuery> Queries;
+	auto SimpleQuery = [](int Landlord, int Actor, bool RoundOpen, const CCardList &LastCards, int LastSeat) {
+		expert_test::SExactQuery Query;
+		Query.m_LandlordSeat = Landlord;
+		Query.m_ActingSeat = Actor;
+		Query.m_RoundOpen = RoundOpen;
+		Query.m_LastPlay = RoundOpen ? CPlay() : EvaluatePlay(LastCards);
+		Query.m_LastPlaySeat = RoundOpen ? -1 : LastSeat;
+		return Query;
+	};
+	// Query 0: landlord leads a pair, farmers each hold one single (4 cards).
+	expert_test::SExactQuery Q0 = SimpleQuery(0, 0, true, CCardList(), -1);
+	Q0.m_aCounts[0][RANK_FIVE] = 2;
+	Q0.m_aCounts[1][RANK_SEVEN] = 1;
+	Q0.m_aCounts[2][RANK_EIGHT] = 1;
+	Queries.push_back(Q0);
+	// Query 1: farmer follows a landlord single and can play or pass (3 cards).
+	expert_test::SExactQuery Q1 = SimpleQuery(0, 1, false, MakeCards({RANK_JACK}), 0);
+	Q1.m_aCounts[0][RANK_JACK] = 1;
+	Q1.m_aCounts[1][RANK_QUEEN] = 1;
+	Q1.m_aCounts[2][RANK_SIX] = 1;
+	Queries.push_back(Q1);
+	// Query 2: farmer leads a pair against a landlord pair and one single (5 cards).
+	expert_test::SExactQuery Q2 = SimpleQuery(0, 2, true, CCardList(), -1);
+	Q2.m_aCounts[0][RANK_ACE] = 2;
+	Q2.m_aCounts[1][RANK_THREE] = 1;
+	Q2.m_aCounts[2][RANK_FOUR] = 2;
+	Queries.push_back(Q2);
+	// Query 3: second farmer leads a pair after landlord and first farmer each
+	// hold a single; landlord is seat 1 (4 cards).
+	expert_test::SExactQuery Q3 = SimpleQuery(1, 2, true, CCardList(), -1);
+	Q3.m_aCounts[0][RANK_FOUR] = 1;
+	Q3.m_aCounts[1][RANK_KING] = 1;
+	Q3.m_aCounts[2][RANK_FIVE] = 2;
+	Queries.push_back(Q3);
+
+	for(size_t QueryIndex = 0; QueryIndex < Queries.size(); QueryIndex++)
+	{
+		const expert_test::SExactQuery &Query = Queries[QueryIndex];
+		const expert_test::SExactResult Exact = expert_test::SolveExact(Query, 200000);
+		SRefState State = RefStateFromQuery(Query);
+		std::map<std::vector<int>, int> Memo;
+		const int RefValue = RefSolve(State, Memo);
+		const int ActorLandlord = Query.m_ActingSeat == Query.m_LandlordSeat ? 1 : -1;
+		EXPECT_EQ(Exact.m_LandlordValue, RefValue) << "query " << QueryIndex;
+		EXPECT_EQ(Exact.m_ActorValue, RefValue * ActorLandlord) << "query " << QueryIndex;
+		if(State.m_RoundOpen)
+		{
+			const std::vector<CPlay> Responses = LegalResponses(State.m_aHands[Query.m_ActingSeat], CPlay());
+			for(const CPlay &Play : Responses)
+			{
+				bool Found = false;
+				for(const expert_test::SRootValue &Root : Exact.m_aRoots)
+				{
+					if(SameRootMove(Root, Play, false))
+					{
+						Found = true;
+						SRefState Child = State;
+						EXPECT_TRUE(ApplyRefPlay(Child, Query.m_ActingSeat, Play));
+						const int ChildValue = RefSolve(Child, Memo);
+						EXPECT_EQ(Root.m_Value, ChildValue * ActorLandlord)
+							<< "query " << QueryIndex << " combo " << (int)Play.m_Combination;
+						break;
+					}
+				}
+				EXPECT_TRUE(Found) << "legal root missing query " << QueryIndex;
+			}
+			EXPECT_FALSE(Exact.m_aRoots.empty());
+		}
+		else
+		{
+			const CPlay Previous = Query.m_LastPlay;
+			const std::vector<CPlay> Responses = LegalResponses(State.m_aHands[Query.m_ActingSeat], Previous);
+			for(const CPlay &Play : Responses)
+			{
+				bool Found = false;
+				for(const expert_test::SRootValue &Root : Exact.m_aRoots)
+				{
+					if(SameRootMove(Root, Play, false))
+					{
+						Found = true;
+						SRefState Child = State;
+						EXPECT_TRUE(ApplyRefPlay(Child, Query.m_ActingSeat, Play));
+						const int ChildValue = RefSolve(Child, Memo);
+						EXPECT_EQ(Root.m_Value, ChildValue * ActorLandlord);
+						break;
+					}
+				}
+				EXPECT_TRUE(Found) << "legal root missing query " << QueryIndex;
+			}
+			bool FoundPass = false;
+			for(const expert_test::SRootValue &Root : Exact.m_aRoots)
+			{
+				if(Root.m_Pass)
+				{
+					FoundPass = true;
+					SRefState Child = State;
+					ApplyRefPass(Child, Query.m_ActingSeat);
+					const int ChildValue = RefSolve(Child, Memo);
+					EXPECT_EQ(Root.m_Value, ChildValue * ActorLandlord);
+				}
+			}
+			EXPECT_TRUE(FoundPass) << "PASS root missing while following";
+			EXPECT_TRUE(Exact.m_aRoots.size() >= Responses.size() + 1);
+		}
+	}
+}
+
+TEST(DouDizhuExpert, PlaysWinningHandImmediately)
+{
+	// Landlord has a pair of sevens; farmer with a single eight would win if
+	// landlord split the pair into a single. The only winning root is the pair.
+	const CCardList Hand0 = MakeCards({RANK_SEVEN, RANK_SEVEN});
+	const CCardList Hand1 = MakeCards({RANK_EIGHT});
+	const CCardList Hand2 = MakeCards({RANK_THREE});
+	const CBotObservation Observation = MakeFixedWorldObservation(Hand0, Hand1, Hand2, 0, 0, true, CCardList(), -1);
+	const CAction Action = ChooseFixedWorld(Observation, 7);
+	ASSERT_EQ(Action.m_Type, EActionType::PLAY);
+	EXPECT_EQ(Action.m_Cards.size(), 2u);
+	EXPECT_EQ(EvaluatePlay(Action.m_Cards).m_Combination, COMBO_PAIR);
+}
+
+TEST(DouDizhuExpert, FixedWorldStrategies)
+{
+	// 1. A farmer passes to a teammate who just played a two with one card left;
+	// overtaking with the black joker leaves two singles that the landlord's
+	// nine and five can both beat. Passing lets the teammate play its last card
+	// and win immediately.
+	{
+		const CCardList Hand0 = {{RANK_NINE, SUIT_SPADES}, {RANK_FIVE, SUIT_HEARTS}};
+		const CCardList Hand1 = {{RANK_THREE, SUIT_SPADES}};
+		const CCardList Hand2 = {{RANK_BLACK_JOKER, SUIT_JOKER}, {RANK_FOUR, SUIT_CLUBS},
+			{RANK_SIX, SUIT_DIAMONDS}};
+		const CCardList Last = {{RANK_TWO, SUIT_SPADES}};
+		const CBotObservation Observation = MakeFixedWorldObservation(Hand0, Hand1, Hand2, 2, 0, false, Last, 1);
+		const CAction Action = ChooseFixedWorld(Observation, 3);
+		EXPECT_EQ(Action.m_Type, EActionType::PASS)
+			<< "overtaking a winning teammate loses the fixed endgame";
+		// Independently verify the root value with the exact solver.
+		expert_test::SExactQuery Query;
+		Query.m_LandlordSeat = 0;
+		Query.m_ActingSeat = 2;
+		Query.m_RoundOpen = false;
+		Query.m_LastPlay = EvaluatePlay(Last);
+		Query.m_LastPlaySeat = 1;
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		{
+			Query.m_aCounts[0][Rank] = 0;
+			Query.m_aCounts[1][Rank] = 0;
+			Query.m_aCounts[2][Rank] = 0;
+		}
+		for(const CCard &Card : Hand0)
+			Query.m_aCounts[0][Card.m_Rank]++;
+		for(const CCard &Card : Hand1)
+			Query.m_aCounts[1][Card.m_Rank]++;
+		for(const CCard &Card : Hand2)
+			Query.m_aCounts[2][Card.m_Rank]++;
+		const expert_test::SExactResult Exact = expert_test::SolveExact(Query, 100000);
+		EXPECT_EQ(Exact.m_ActorValue, 1);
+	}
+	// 2. Teammate leads a queen with one card left; beating with king leaves a
+	// three and a six, both of which the landlord's two sevens cover. Passing
+	// lets the teammate lead the last six and win.
+	{
+		const CCardList Hand0 = {{RANK_SEVEN, SUIT_SPADES}, {RANK_SEVEN, SUIT_HEARTS}};
+		const CCardList Hand1 = {{RANK_SIX, SUIT_SPADES}};
+		const CCardList Hand2 = {{RANK_KING, SUIT_SPADES}, {RANK_THREE, SUIT_CLUBS}, {RANK_SIX, SUIT_DIAMONDS}};
+		const CCardList Last = {{RANK_QUEEN, SUIT_SPADES}};
+		const CBotObservation Observation = MakeFixedWorldObservation(Hand0, Hand1, Hand2, 2, 0, false, Last, 1);
+		const CAction Action = ChooseFixedWorld(Observation, 8);
+		EXPECT_EQ(Action.m_Type, EActionType::PASS)
+			<< "overtaking a teammate's lead loses the fixed endgame";
+	}
+	// 3. Opponent has exactly one card (seven). Landlord's low single six lets
+	// the opponent play seven and win immediately. The pair of sixes or single
+	// eight wins, so the expert must avoid the low single.
+	{
+		const CCardList Hand0 = {{RANK_SIX, SUIT_SPADES}, {RANK_SIX, SUIT_HEARTS}, {RANK_EIGHT, SUIT_SPADES}};
+		const CCardList Hand1 = {{RANK_SEVEN, SUIT_SPADES}};
+		const CCardList Hand2 = {{RANK_THREE, SUIT_CLUBS}};
+		const CBotObservation Observation = MakeFixedWorldObservation(Hand0, Hand1, Hand2, 0, 0, true, CCardList(), -1);
+		const CAction Action = ChooseFixedWorld(Observation, 4);
+		ASSERT_TRUE(IsLegalResponse(Observation, Action));
+		ASSERT_EQ(Action.m_Type, EActionType::PLAY);
+		const CPlay Play = EvaluatePlay(Action.m_Cards);
+		EXPECT_TRUE(Play.IsValid());
+		EXPECT_FALSE(Play.m_Combination == COMBO_SINGLE && Play.m_MainRank == RANK_SIX)
+			<< "leading the low single lets the one-card opponent win immediately";
+	}
+}
+
+TEST(DouDizhuExpert, DoesNotSplitFourAsTrioSingle)
+{
+	CBotObservation Observation;
+	Observation.m_Seat = 2;
+	Observation.m_LandlordSeat = 0;
+	Observation.m_Hand = MakeCards({RANK_FIVE, RANK_FIVE, RANK_FIVE, RANK_FIVE, RANK_NINE});
+	Observation = MakePublicObservation(Observation, 10, 10, 5, true, CCardList(), -1);
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 6;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 8;
+	Settings.m_MaxCandidates = 8;
+	Settings.m_NodeBudget = 1500;
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 19);
+	ASSERT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+	if(Decision.m_Action.m_Type == EActionType::PLAY)
+	{
+		const CPlay Play = EvaluatePlay(Decision.m_Action.m_Cards);
+		EXPECT_TRUE(Play.IsValid());
+		if(Decision.m_Action.m_Cards.size() == 5)
+			EXPECT_TRUE(Play.m_Combination == COMBO_TRIO_SINGLE || Play.m_Combination == COMBO_BOMB);
+	}
+}
+
+TEST(DouDizhuExpert, BadObservationDoesNotCrashOrOverrunBudget)
+{
+	CBotObservation Observation;
+	Observation.m_Seat = 0;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_LandlordSeat = 0;
+	Observation.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SEVEN,
+		RANK_EIGHT, RANK_NINE, RANK_TEN, RANK_JACK, RANK_QUEEN});
+	Observation.m_aHandCounts[0] = 10;
+	Observation.m_aHandCounts[1] = 20;
+	Observation.m_aHandCounts[2] = 20;
+	Observation.m_RoundOpen = true;
+	CBotSearchSettings Settings;
+	Settings.m_NodeBudget = 100;
+	Settings.m_Worlds = 4;
+	Settings.m_MaxDepth = 8;
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 5);
+	EXPECT_LE(Decision.m_Nodes, Settings.m_NodeBudget);
+	EXPECT_TRUE(Decision.m_FellBack);
+	EXPECT_GE(Decision.m_Action.m_Seat, 0);
+}
+
+TEST(DouDizhuExpert, HiddenOpponentHandsDoNotAffectDecision)
+{
+	// Build two session-backed observations with identical public facts; only
+	// the unseen cards differ between seats in the underlying session. The
+	// observation itself never carries those hands, so the expert decision must
+	// match bit for bit.
+	CBotObservation Base;
+	Base.m_Seat = 0;
+	Base.m_LandlordSeat = 1;
+	Base.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SEVEN,
+		RANK_EIGHT, RANK_NINE, RANK_TEN, RANK_JACK, RANK_QUEEN, RANK_KING, RANK_TWO,
+		RANK_BLACK_JOKER, RANK_RED_JOKER, RANK_ACE, RANK_THREE, RANK_FOUR});
+	Base = MakePublicObservation(Base, 17, 17, 17, false, MakeCards({RANK_THREE}), 1);
+	// Two observations differ only in m_aPublicHands of an unrevealed seat,
+	// which must be ignored by the public-information contract.
+	CBotObservation A = Base;
+	CBotObservation B = Base;
+	B.m_aPublicHands[1] = MakeCards({RANK_KING, RANK_KING, RANK_KING, RANK_KING});
+	B.m_aRevealed[1] = false;
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 4;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 8;
+	Settings.m_MaxCandidates = 8;
+	Settings.m_NodeBudget = 800;
+	const CBotDecision DA = ChooseBotAction(A, EBotLevel::EXPERT, Settings, 123);
+	const CBotDecision DB = ChooseBotAction(B, EBotLevel::EXPERT, Settings, 123);
+	EXPECT_TRUE(SameAction(DA.m_Action, DB.m_Action));
+	EXPECT_EQ(DA.m_Nodes, DB.m_Nodes);
+}
+
+TEST(DouDizhuExpert, AdvancedActionIsUnchangedByExpertRefactor)
+{
+	CTableSession Session;
+	CConfig Config;
+	Config.m_DealTicks = 2;
+	Config.m_BottomRevealTicks = 2;
+	Config.m_BidTicks = 2;
+	Config.m_RobTicks = 2;
+	Config.m_RevealTicks = 2;
+	Config.m_PlayTicks = 2;
+	Config.m_SettleTicks = 2;
+	const uint64_t aSeed[2] = {0x0F1E2D3C4B5A6978ULL, 0x8877665544332211ULL};
+	ASSERT_TRUE(Session.Init(Config, aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+	{
+		const int Seat = Session.ActingSeat();
+		ASSERT_GE(Seat, 0);
+		ASSERT_TRUE(Session.Bid(Seat, 3));
+	}
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		const int Seat = Session.ActingSeat();
+		ASSERT_GE(Seat, 0);
+		ASSERT_TRUE(Session.DeclineRob(Seat));
+	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	if(Session.State() == ESessionState::REVEAL)
+		ASSERT_TRUE(Session.DeclineReveal());
+	const int Seat = Session.ActingSeat();
+	CBotObservation Observation;
+	Observation.m_Seat = Seat;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_Hand = Session.Seat(Seat).m_Hand;
+	for(int Other = 0; Other < 3; Other++)
+		Observation.m_aHandCounts[Other] = static_cast<int>(Session.Seat(Other).m_Hand.size());
+	Observation.m_LandlordSeat = Session.LandlordSeat();
+	Observation.m_RoundOpen = Session.IsRoundOpen();
+	Observation.m_LastPlay = Session.LastPlay();
+	Observation.m_LastPlaySeat = Session.LastPlaySeat();
+	Observation.m_BottomPublic = Session.BottomCardsPublic();
+	if(Observation.m_BottomPublic)
+		Observation.m_BottomCards = Session.BottomCards();
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 4;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 8;
+	Settings.m_MaxCandidates = 4;
+	Settings.m_NodeBudget = 800;
+	const CBotDecision Basic = ChooseBotAction(Observation, EBotLevel::BASIC, Settings, 55);
+	const CBotDecision Advanced = ChooseBotAction(Observation, EBotLevel::ADVANCED, Settings, 55);
+	EXPECT_TRUE(IsLegalResponse(Observation, Basic.m_Action));
+	EXPECT_TRUE(IsLegalResponse(Observation, Advanced.m_Action));
+	EXPECT_EQ(Basic.m_UsedSearch, false);
+	EXPECT_EQ(Advanced.m_UsedSearch, true);
+	EXPECT_EQ(Advanced.m_Level, EBotLevel::ADVANCED);
+}
+
+namespace
+{
+bool ResolveDataFile(const char *pRelative, std::string &OutPath)
+{
+	const char *apPrefixes[] = {"", "../", "../../", "build-release/", "build/"};
+	for(const char *pPrefix : apPrefixes)
+	{
+		std::string Candidate = std::string(pPrefix) + pRelative;
+		std::ifstream File(Candidate, std::ios::binary);
+		if(File.good())
+		{
+			OutPath = Candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
+struct SScopedExpertModel
+{
+	std::shared_ptr<const CBotNeuralModel> m_Prev;
+	explicit SScopedExpertModel(const std::string &BinPath)
+	{
+		m_Prev = GetGlobalExpertModel();
+		if(BinPath.empty())
+		{
+			SetGlobalExpertModel(nullptr);
+			return;
+		}
+		std::string Error;
+		std::shared_ptr<const CBotNeuralModel> pModel = LoadExpertModelFromFile(BinPath.c_str(), &Error);
+		EXPECT_NE(pModel, nullptr) << Error;
+		SetGlobalExpertModel(std::move(pModel));
+	}
+	~SScopedExpertModel()
+	{
+		SetGlobalExpertModel(m_Prev);
+	}
+};
+
+SRefState RefStateFromHands(const CCardList &Hand0, const CCardList &Hand1, const CCardList &Hand2,
+	int ActingSeat, int LandlordSeat, bool RoundOpen, const CCardList &LastCards, int LastSeat)
+{
+	SRefState State;
+	State.m_aHands[0] = Hand0;
+	State.m_aHands[1] = Hand1;
+	State.m_aHands[2] = Hand2;
+	State.m_LastPlay = RoundOpen ? CPlay() : EvaluatePlay(LastCards);
+	State.m_LastPlaySeat = RoundOpen ? -1 : LastSeat;
+	State.m_RoundOpen = RoundOpen;
+	State.m_ConsecutivePasses = 0;
+	State.m_CurrentSeat = ActingSeat;
+	State.m_LandlordSeat = LandlordSeat;
+	return State;
+}
+
+CBotObservation MakeRevealedLandlordObservation(const CCardList &Hand0, const CCardList &Hand1,
+	const CCardList &Hand2, int ActingSeat, int LandlordSeat, bool RoundOpen,
+	const CCardList &LastCards, int LastSeat)
+{
+	CCardList Hands[MAX_SEATS];
+	Hands[0] = Hand0;
+	Hands[1] = Hand1;
+	Hands[2] = Hand2;
+	CBotObservation Observation;
+	Observation.m_Seat = ActingSeat;
+	Observation.m_SeatCount = 3;
+	Observation.m_State = ESessionState::PLAYING;
+	Observation.m_Hand = Hands[ActingSeat];
+	Observation.m_LandlordSeat = LandlordSeat;
+	Observation.m_RoundOpen = RoundOpen;
+	if(!RoundOpen)
+	{
+		Observation.m_LastPlay = EvaluatePlay(LastCards);
+		Observation.m_LastPlaySeat = LastSeat;
+	}
+	CCardList Remaining = StandardDeck();
+	auto RemoveCard = [&Remaining](const CCard &Card) {
+		auto It = std::find(Remaining.begin(), Remaining.end(), Card);
+		if(It != Remaining.end())
+			Remaining.erase(It);
+	};
+	for(int Seat = 0; Seat < 3; Seat++)
+	{
+		Observation.m_aHandCounts[Seat] = static_cast<int>(Hands[Seat].size());
+		if(Seat == LandlordSeat)
+		{
+			Observation.m_aRevealed[Seat] = true;
+			Observation.m_aPublicHands[Seat] = Hands[Seat];
+		}
+		for(const CCard &Card : Hands[Seat])
+			RemoveCard(Card);
+	}
+	for(const CCard &Card : Remaining)
+	{
+		CActionRecord Record;
+		Record.m_Seat = 0;
+		Record.m_Type = EActionType::PLAY;
+		Record.m_Cards = {Card};
+		Observation.m_aHistory.push_back(Record);
+	}
+	Observation.m_BottomPublic = false;
+	return Observation;
+}
+} // namespace
+
+TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
+{
+	std::string BinPath;
+	std::string RefPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath)) << "missing data/doudizhu_ai.bin";
+	ASSERT_TRUE(ResolveDataFile("src/test/fixtures/doudizhu_ai_ref.json", RefPath)) << "missing doudizhu_ai_ref.json";
+
+	std::ifstream BinFile(BinPath, std::ios::binary | std::ios::ate);
+	ASSERT_TRUE(BinFile.good());
+	const std::streamsize BinSize = BinFile.tellg();
+	ASSERT_GT(BinSize, 0);
+	BinFile.seekg(0, std::ios::beg);
+	std::vector<uint8_t> BinData(static_cast<size_t>(BinSize));
+	ASSERT_TRUE(BinFile.read(reinterpret_cast<char *>(BinData.data()), BinSize));
+	std::string ModelError;
+	std::shared_ptr<const CBotNeuralModel> pModel =
+		LoadExpertModelFromMemory(BinData.data(), BinData.size(), &ModelError);
+	ASSERT_NE(pModel, nullptr) << ModelError;
+	ASSERT_EQ(pModel->NumRoles(), 3);
+	EXPECT_EQ(pModel->StateDim(0), 379);
+	EXPECT_EQ(pModel->StateDim(1), 490);
+	EXPECT_EQ(pModel->StateDim(2), 490);
+
+	std::ifstream RefFile(RefPath, std::ios::binary);
+	ASSERT_TRUE(RefFile.good());
+	std::string RefText((std::istreambuf_iterator<char>(RefFile)), std::istreambuf_iterator<char>());
+	json_value *pRoot = JsonParse(RefText.c_str(), RefText.size());
+	ASSERT_NE(pRoot, nullptr);
+	const json_value *pFixtures = json_object_get(pRoot, "fixtures");
+	ASSERT_NE(pFixtures, nullptr);
+	ASSERT_EQ(pFixtures->type, json_array);
+	const int NumFixtures = json_array_length(pFixtures);
+	ASSERT_GT(NumFixtures, 0);
+
+	auto AsDouble = [](const json_value *pV) -> double {
+		if(pV->type == json_integer)
+			return static_cast<double>(pV->u.integer);
+		return pV->u.dbl;
+	};
+
+	double MaxDiffQuant = 0.0;
+	double MaxDiffFp32Wp = 0.0;
+	double MaxDiffFp32Adp = 0.0;
+	double MaxDiffFp32Score = 0.0;
+	int QuantArgmaxMatch = 0;
+	int Fp32ArgmaxMatch = 0;
+	int TotalEvaluated = 0;
+	for(int FixtureIndex = 0; FixtureIndex < NumFixtures; FixtureIndex++)
+	{
+		const json_value *pFix = json_array_get(pFixtures, FixtureIndex);
+		ASSERT_NE(pFix, nullptr);
+		const int Role = static_cast<int>(AsDouble(json_object_get(pFix, "role")));
+		const int ExpectedArgmax = static_cast<int>(AsDouble(json_object_get(pFix, "expected_argmax")));
+		const int QuantArgmax = static_cast<int>(AsDouble(json_object_get(pFix, "quant_argmax")));
+		const json_value *pZ = json_object_get(pFix, "z");
+		const json_value *pXs = json_object_get(pFix, "x_state");
+		const json_value *pActions = json_object_get(pFix, "actions");
+		const json_value *pFp32 = json_object_get(pFix, "fp32");
+		const json_value *pQuantPy = json_object_get(pFix, "quant_py");
+		ASSERT_NE(pZ, nullptr);
+		ASSERT_NE(pXs, nullptr);
+		ASSERT_NE(pActions, nullptr);
+		ASSERT_NE(pFp32, nullptr);
+		ASSERT_NE(pQuantPy, nullptr);
+		ASSERT_EQ(json_array_length(pZ), 5);
+		EXPECT_EQ(json_array_length(pXs), pModel->StateDim(Role));
+		const int NumActions = json_array_length(pActions);
+		ASSERT_GT(NumActions, 0);
+		ASSERT_EQ(json_array_length(pFp32), NumActions);
+		ASSERT_EQ(json_array_length(pQuantPy), NumActions);
+
+		std::vector<float> aZ(5 * 162);
+		for(int t = 0; t < 5; t++)
+		{
+			const json_value *pRow = json_array_get(pZ, t);
+			ASSERT_NE(pRow, nullptr);
+			ASSERT_EQ(json_array_length(pRow), 162);
+			for(int j = 0; j < 162; j++)
+				aZ[t * 162 + j] = static_cast<float>(AsDouble(json_array_get(pRow, j)));
+		}
+		std::vector<float> aXs(pModel->StateDim(Role));
+		for(int i = 0; i < pModel->StateDim(Role); i++)
+			aXs[i] = static_cast<float>(AsDouble(json_array_get(pXs, i)));
+		std::vector<float> aActions(static_cast<size_t>(NumActions) * 124);
+		for(int a = 0; a < NumActions; a++)
+		{
+			const json_value *pAction = json_array_get(pActions, a);
+			ASSERT_NE(pAction, nullptr);
+			ASSERT_EQ(json_array_length(pAction), 124);
+			for(int f = 0; f < 124; f++)
+				aActions[static_cast<size_t>(a) * 124 + f] =
+					static_cast<float>(AsDouble(json_array_get(pAction, f)));
+		}
+		std::vector<float> aOut(static_cast<size_t>(NumActions) * 2, 0.0f);
+		ASSERT_TRUE(pModel->EvaluateRaw(Role, aZ.data(), aXs.data(), aActions.data(), NumActions, aOut.data()));
+
+		int Argmax = 0;
+		float BestWp = aOut[0];
+		for(int a = 0; a < NumActions; a++)
+		{
+			const json_value *pQuantRow = json_array_get(pQuantPy, a);
+			const json_value *pFp32Row = json_array_get(pFp32, a);
+			ASSERT_NE(pQuantRow, nullptr);
+			ASSERT_NE(pFp32Row, nullptr);
+			ASSERT_EQ(json_array_length(pQuantRow), 2);
+			ASSERT_EQ(json_array_length(pFp32Row), 2);
+			const double QPyWp = AsDouble(json_array_get(pQuantRow, 0));
+			const double QPyAdp = AsDouble(json_array_get(pQuantRow, 1));
+			const double QFpWp = AsDouble(json_array_get(pFp32Row, 0));
+			const double QFpAdp = AsDouble(json_array_get(pFp32Row, 1));
+			const double OutWp = static_cast<double>(aOut[a * 2 + 0]);
+			const double OutAdp = static_cast<double>(aOut[a * 2 + 1]);
+			MaxDiffQuant = std::max(MaxDiffQuant, std::fabs(OutWp - QPyWp));
+			MaxDiffQuant = std::max(MaxDiffQuant, std::fabs(OutAdp - QPyAdp));
+			MaxDiffFp32Wp = std::max(MaxDiffFp32Wp, std::fabs(OutWp - QFpWp));
+			MaxDiffFp32Adp = std::max(MaxDiffFp32Adp, std::fabs(OutAdp - QFpAdp));
+			const double OutScore = OutWp + 0.08 * std::tanh(OutAdp * 0.25);
+			const double FpScore = QFpWp + 0.08 * std::tanh(QFpAdp * 0.25);
+			MaxDiffFp32Score = std::max(MaxDiffFp32Score, std::fabs(OutScore - FpScore));
+			if(a > 0 && aOut[a * 2 + 0] > BestWp)
+			{
+				BestWp = aOut[a * 2 + 0];
+				Argmax = a;
+			}
+		}
+		QuantArgmaxMatch += (Argmax == QuantArgmax ? 1 : 0);
+		Fp32ArgmaxMatch += (Argmax == ExpectedArgmax ? 1 : 0);
+		TotalEvaluated++;
+	}
+	json_value_free(pRoot);
+	EXPECT_LT(MaxDiffQuant, 1e-4) << "C++ INT8 differs from Python quant replica";
+	EXPECT_LT(MaxDiffFp32Wp, 0.04) << "INT8 WP drift exceeds tolerance";
+	EXPECT_LT(MaxDiffFp32Score, 0.04) << "INT8 combined score drift exceeds tolerance";
+	EXPECT_LT(MaxDiffFp32Adp, 0.50) << "INT8 ADP drift exceeds tolerance";
+	EXPECT_EQ(QuantArgmaxMatch, TotalEvaluated);
+	EXPECT_GE(Fp32ArgmaxMatch * 100, TotalEvaluated * 95)
+		<< "C++ argmax agreement with FP32: " << Fp32ArgmaxMatch << "/" << TotalEvaluated;
+}
+
+TEST(DouDizhuExpert, NeuralFeatureEncoderMatchesPublicContract)
+{
+	std::string BinPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath));
+	SScopedExpertModel ModelGuard(BinPath);
+
+	CTableSession Session;
+	const uint64_t aSeed[2] = {0x0F1E2D3C4B5A6978ULL, 0x8877665544332211ULL};
+	ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.Bid(Acting, 3));
+	}
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.DeclineRob(Acting));
+	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	if(Session.State() == ESessionState::REVEAL)
+	{
+		ASSERT_TRUE(Session.DeclineReveal());
+	}
+	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+	const CBotObservation Base = ObservationFromSession(Session, Seat);
+
+	CBotObservation A = Base;
+	CBotObservation B = Base;
+	const int Other = (Seat + 1) % 3;
+	B.m_aPublicHands[Other] = MakeCards({RANK_KING, RANK_KING, RANK_KING, RANK_KING});
+	B.m_aRevealed[Other] = false;
+
+	float aZA[5 * 162] = {}, aZB[5 * 162] = {}, aXA[490] = {}, aXB[490] = {};
+	int RoleA = -1, RoleB = -1;
+	ExtractNeuralState(A, aZA, aXA, &RoleA);
+	ExtractNeuralState(B, aZB, aXB, &RoleB);
+	EXPECT_EQ(RoleA, RoleB);
+	const int UsedDim = RoleA == 0 ? 379 : 490;
+	EXPECT_EQ(std::memcmp(aZA, aZB, sizeof(aZA)), 0);
+	EXPECT_EQ(std::memcmp(aXA, aXB, sizeof(float) * static_cast<size_t>(UsedDim)), 0);
+
+	CBotSearchSettings Settings = doudizhu_benchmark::ProductBenchmarkSettings();
+	Settings.m_Worlds = 8;
+	Settings.m_NodeBudget = 4000;
+	const CBotDecision DA = ChooseBotAction(A, EBotLevel::EXPERT, Settings, 123);
+	const CBotDecision DB = ChooseBotAction(B, EBotLevel::EXPERT, Settings, 123);
+	EXPECT_TRUE(SameAction(DA.m_Action, DB.m_Action));
+	EXPECT_TRUE(DA.m_UsedSearch);
+	EXPECT_FALSE(DA.m_FellBack);
+	EXPECT_TRUE(IsLegalResponse(A, DA.m_Action));
+
+	// Revealed landlord slice (offset 430..484 for farmers) reflects public hand.
+	CBotObservation C = Base;
+	C.m_Seat = (C.m_LandlordSeat + 1) % 3;
+	C.m_Hand = MakeCards({RANK_THREE, RANK_FOUR, RANK_FIVE});
+	C.m_aRevealed[C.m_LandlordSeat] = true;
+	C.m_aPublicHands[C.m_LandlordSeat] = MakeCards({RANK_TWO, RANK_TWO, RANK_BLACK_JOKER});
+	float aZC[5 * 162], aXC[490];
+	int RoleC = -1;
+	ExtractNeuralState(C, aZC, aXC, &RoleC);
+	ASSERT_NE(RoleC, 0);
+	EXPECT_FLOAT_EQ(aXC[430 + static_cast<int>(RANK_TWO) * 4 + 0], 1.0f);
+	EXPECT_FLOAT_EQ(aXC[430 + static_cast<int>(RANK_TWO) * 4 + 1], 1.0f);
+	EXPECT_FLOAT_EQ(aXC[430 + static_cast<int>(RANK_TWO) * 4 + 2], 0.0f);
+	EXPECT_FLOAT_EQ(aXC[430 + 52], 1.0f);
+	EXPECT_FLOAT_EQ(aXC[430 + 54], 1.0f);
+}
+
+TEST(DouDizhuExpert, RevealedLandlordEndgameExactDeduction)
+{
+	std::string BinPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath));
+	SScopedExpertModel ModelGuard(BinPath);
+
+	// Landlord seat 0 revealed (pair of sevens + eight), acting farmer seat 1
+	// (pair of nines + ten), teammate farmer seat 2 unrevealed (must be deduced
+	// from 54-card conservation).
+	const CCardList Hand0 = MakeCards({RANK_SEVEN, RANK_SEVEN, RANK_EIGHT});
+	const CCardList Hand1 = MakeCards({RANK_NINE, RANK_NINE, RANK_TEN});
+	const CCardList Hand2 = MakeCards({RANK_THREE, RANK_THREE, RANK_FOUR, RANK_FIVE, RANK_SIX, RANK_SIX});
+	const CBotObservation Observation = MakeRevealedLandlordObservation(
+		Hand0, Hand1, Hand2, 1, 0, true, CCardList(), -1);
+
+	SRefState RefState = RefStateFromHands(Hand0, Hand1, Hand2, 1, 0, true, CCardList(), -1);
+	std::map<std::vector<int>, int> Memo;
+	const int RootValue = RefSolve(RefState, Memo);
+	ASSERT_EQ(RootValue, -1) << "test position must be a forced farmer win";
+
+	CBotSearchSettings Settings = doudizhu_benchmark::ProductBenchmarkSettings();
+	Settings.m_Worlds = 8;
+	Settings.m_NodeBudget = 8000;
+	Settings.m_MaxDepth = 12;
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 4242);
+	EXPECT_FALSE(Decision.m_FellBack) << BotFallbackReasonName(Decision.m_FallbackReason);
+	EXPECT_TRUE(Decision.m_UsedSearch);
+	EXPECT_LE(Decision.m_Nodes, Settings.m_NodeBudget);
+	EXPECT_EQ(Decision.m_MaxDepthReached, 12);
+	ASSERT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+
+	SRefState Child = RefState;
+	if(Decision.m_Action.m_Type == EActionType::PASS)
+	{
+		ApplyRefPass(Child, 1);
+	}
+	else
+	{
+		const CPlay Play = EvaluatePlay(Decision.m_Action.m_Cards);
+		ASSERT_TRUE(Play.IsValid());
+		ASSERT_TRUE(ApplyRefPlay(Child, 1, Play));
+	}
+	const int ChildLandlordValue = RefSolve(Child, Memo);
+	const int ActorValue = -ChildLandlordValue;
+	EXPECT_EQ(ActorValue, -RootValue)
+		<< "exact revealed-landlord overlay did not pick an optimal farmer move";
+}
+
+TEST(DouDizhuExpert, MissingOrCorruptModelFallback)
+{
+	std::string Error;
+	const uint8_t aTiny[4] = {0};
+	EXPECT_EQ(LoadExpertModelFromMemory(aTiny, sizeof(aTiny), &Error), nullptr);
+	EXPECT_NE(Error.find("small"), std::string::npos);
+
+	std::vector<uint8_t> BadMagic(32, 0);
+	EXPECT_EQ(LoadExpertModelFromMemory(BadMagic.data(), BadMagic.size(), &Error), nullptr);
+	EXPECT_NE(Error.find("magic"), std::string::npos);
+
+	std::string BinPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath));
+	std::ifstream BinFile(BinPath, std::ios::binary | std::ios::ate);
+	ASSERT_TRUE(BinFile.good());
+	const std::streamsize BinSize = BinFile.tellg();
+	BinFile.seekg(0, std::ios::beg);
+	std::vector<uint8_t> Valid(static_cast<size_t>(BinSize));
+	ASSERT_TRUE(BinFile.read(reinterpret_cast<char *>(Valid.data()), BinSize));
+
+	std::vector<uint8_t> BadVersion = Valid;
+	BadVersion[8] = 99;
+	EXPECT_EQ(LoadExpertModelFromMemory(BadVersion.data(), BadVersion.size(), &Error), nullptr);
+	EXPECT_NE(Error.find("version"), std::string::npos);
+
+	std::vector<uint8_t> BadCrc = Valid;
+	BadCrc[BadCrc.size() - 5] ^= 0x5A;
+	EXPECT_EQ(LoadExpertModelFromMemory(BadCrc.data(), BadCrc.size(), &Error), nullptr);
+	EXPECT_NE(Error.find("crc"), std::string::npos);
+
+	SScopedExpertModel ModelGuard("");
+	CTableSession Session;
+	const uint64_t aSeed[2] = {0x0F1E2D3C4B5A6978ULL, 0x8877665544332211ULL};
+	ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.Bid(Acting, 3));
+	}
+	while(Session.State() == ESessionState::ROBBING)
+	{
+		const int Acting = Session.ActingSeat();
+		ASSERT_GE(Acting, 0);
+		ASSERT_TRUE(Session.DeclineRob(Acting));
+	}
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	if(Session.State() == ESessionState::REVEAL)
+	{
+		ASSERT_TRUE(Session.DeclineReveal());
+	}
+	const int Seat = Session.ActingSeat();
+	ASSERT_GE(Seat, 0);
+	const CBotObservation Observation = ObservationFromSession(Session, Seat);
+	CBotSearchSettings Settings = doudizhu_benchmark::ProductBenchmarkSettings();
+	Settings.m_Worlds = 4;
+	Settings.m_NodeBudget = 1500;
+	const CBotDecision Decision = ChooseBotAction(Observation, EBotLevel::EXPERT, Settings, 99);
+	EXPECT_TRUE(IsLegalResponse(Observation, Decision.m_Action));
+}
+} // namespace

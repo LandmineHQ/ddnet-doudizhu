@@ -32,6 +32,7 @@ REQUIRED_DATA_FILES = (
     "data/announcement.txt",
     "data/autoexec_server.cfg",
     "data/censorlist.txt",
+    "data/doudizhu_ai.bin",
     "data/wordlist.txt",
     "data/maps/doudizhu.map",
 )

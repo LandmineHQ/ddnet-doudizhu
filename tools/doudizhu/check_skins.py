@@ -22,7 +22,10 @@ def manifest(source: Path) -> list[str]:
 		raise SystemExit(f"no s_apButtonLabels in {source}")
 	labels = re.findall(r'"([a-z0-9_]+)"', block.group(1))
 	names = [f"ddz1_{rank}{suit}" for suit in SUIT_KEYS for rank in RANK_KEYS]
+	items = re.search(r"s_apSharedItemNames\[\]\s*=\s*\{(.*?)\};", text, re.S)
+	item_names = re.findall(r'"([a-z0-9_]+)"', items.group(1)) if items else []
 	names += ["ddz1_jb", "ddz1_jr", "ddz1_back", "ddz1_transparent", "ddz1_button"]
+	names += item_names
 	names += [f"ddz1_button_{label}" for label in labels]
 	names += [f"ddz1_button_zh_{label}" for label in labels]
 	return names

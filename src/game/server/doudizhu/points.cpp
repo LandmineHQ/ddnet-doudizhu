@@ -357,6 +357,11 @@ bool WriteSettlementImpl(IDbConnection *pConnection, const CPointsWriteRequest *
 		return false;
 	}
 	pResult->m_NormalCommitted = true;
+	if(pRequest->m_Item.m_Item && pResult->m_aValid[0])
+	{
+		pResult->m_ItemCommitted = true;
+		pResult->m_ItemPoints = pResult->m_aPoints[0];
+	}
 	return true;
 }
 } // namespace
@@ -375,6 +380,9 @@ void CPoints::Reset()
 		m_aClients[Client] = CClientState{};
 	for(int Index = 0; Index < MAX_PENDING_WRITES; Index++)
 		m_aWrites[Index] = CPendingWrite{};
+	for(int Index = 0; Index < MAX_ITEM_RESULTS; Index++)
+		m_aItemResults[Index] = CItemPurchaseResult{};
+	m_ItemResultCount = 0;
 	m_MessageCount = 0;
 }
 
@@ -393,6 +401,14 @@ int64_t CPoints::Score(int ClientId) const
 		return 0;
 	const CClientState &State = m_aClients[ClientId];
 	return State.m_Loaded ? State.m_Points : 0;
+}
+
+bool CPoints::IsLoaded(int ClientId) const
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return false;
+	const CClientState &State = m_aClients[ClientId];
+	return State.m_Bound && State.m_Loaded && State.m_aName[0] != '\0';
 }
 
 const char *CPoints::BoundName(int ClientId) const
@@ -626,6 +642,50 @@ bool CPoints::SubmitSettlement(const CPointsSettlement &Settlement, int NowTick)
 		if(Pending.m_Active && str_comp(Pending.m_Settlement.m_aHandId, Settlement.m_aHandId) == 0)
 			return true;
 	}
+	return QueueWrite(Settlement, CItemPurchaseMetadata{}, NowTick);
+}
+
+bool CPoints::SubmitItemPurchase(int ClientId, int Generation, const char *pKey, int ItemKind, int Price,
+	int TargetSeat, int TargetClient, const char *pTargetName, int NowTick)
+{
+	if(!IsLoaded(ClientId) || pKey == nullptr || pKey[0] == '\0' || pTargetName == nullptr || pTargetName[0] == '\0' ||
+		Price <= 0)
+		return false;
+	const char *pName = BoundName(ClientId);
+	if(pName == nullptr || pName[0] == '\0')
+		return false;
+	for(int Index = 0; Index < MAX_PENDING_WRITES; Index++)
+	{
+		const CPendingWrite &Pending = m_aWrites[Index];
+		if(Pending.m_Active && str_comp(Pending.m_Settlement.m_aHandId, pKey) == 0)
+		{
+			// A replayed key is not a new purchase. The caller keeps showing
+			// the busy/pending state rather than firing a second deduction.
+			log_warn("doudizhu", "item purchase key already queued; client_id=%d key=%s", ClientId, pKey);
+			return false;
+		}
+	}
+	CPointsSettlement Settlement;
+	str_copy(Settlement.m_aHandId, pKey, sizeof(Settlement.m_aHandId));
+	Settlement.m_Count = 1;
+	str_copy(Settlement.m_aEntries[0].m_aName, pName, sizeof(Settlement.m_aEntries[0].m_aName));
+	Settlement.m_aEntries[0].m_Delta = -Price;
+	CItemPurchaseMetadata Item;
+	Item.m_Item = true;
+	Item.m_ClientId = ClientId;
+	Item.m_Generation = Generation;
+	Item.m_ItemKind = ItemKind;
+	Item.m_Price = Price;
+	Item.m_TargetSeat = TargetSeat;
+	Item.m_TargetClient = TargetClient;
+	str_copy(Item.m_aTargetName, pTargetName, sizeof(Item.m_aTargetName));
+	str_copy(Item.m_aBuyerName, pName, sizeof(Item.m_aBuyerName));
+	str_copy(Item.m_aKey, pKey, sizeof(Item.m_aKey));
+	return QueueWrite(Settlement, Item, NowTick);
+}
+
+bool CPoints::QueueWrite(const CPointsSettlement &Settlement, const CItemPurchaseMetadata &Item, int NowTick)
+{
 	for(int Index = 0; Index < MAX_PENDING_WRITES; Index++)
 	{
 		CPendingWrite &Pending = m_aWrites[Index];
@@ -634,18 +694,59 @@ bool CPoints::SubmitSettlement(const CPointsSettlement &Settlement, int NowTick)
 		Pending = CPendingWrite{};
 		Pending.m_Active = true;
 		Pending.m_Settlement = Settlement;
+		Pending.m_Item = Item;
 		Pending.m_Attempts = 1;
 		Pending.m_NextAttemptTick = NowTick;
-		Pending.m_pResult = std::make_shared<CPointsWriteResult>();
-		str_copy(Pending.m_pResult->m_aHandId, Settlement.m_aHandId);
-		auto pRequest = std::make_unique<CPointsWriteRequest>(Pending.m_pResult);
-		pRequest->m_Settlement = Settlement;
-		if(m_pPool != nullptr)
-			m_pPool->ExecuteWrite(&CPoints::WriteSettlement, std::move(pRequest), "ddz settle points");
+		StartWrite(Pending, Item.m_Item ? "ddz item purchase" : "ddz settle points");
 		return true;
 	}
-	log_error("doudizhu", "points write queue full; hand=%s", Settlement.m_aHandId);
+	log_error("doudizhu", "points write queue full; key=%s", Settlement.m_aHandId);
 	return false;
+}
+
+void CPoints::StartWrite(CPendingWrite &Pending, const char *pDebugName)
+{
+	Pending.m_pResult = std::make_shared<CPointsWriteResult>();
+	str_copy(Pending.m_pResult->m_aHandId, Pending.m_Settlement.m_aHandId);
+	Pending.m_pResult->m_Item = Pending.m_Item;
+	auto pRequest = std::make_unique<CPointsWriteRequest>(Pending.m_pResult);
+	pRequest->m_Settlement = Pending.m_Settlement;
+	pRequest->m_Item = Pending.m_Item;
+	if(m_pPool != nullptr)
+		m_pPool->ExecuteWrite(&CPoints::WriteSettlement, std::move(pRequest), pDebugName);
+}
+
+void CPoints::PushItemResult(const CItemPurchaseResult &Result)
+{
+	if(m_ItemResultCount >= MAX_ITEM_RESULTS)
+	{
+		// Keep the newest purchases. The controller has at most one pending
+		// purchase per client, so a full queue only happens when many clients
+		// submit at once and none of the results have been consumed yet.
+		for(int Index = 1; Index < m_ItemResultCount; Index++)
+			m_aItemResults[Index - 1] = m_aItemResults[Index];
+		m_ItemResultCount--;
+	}
+	m_aItemResults[m_ItemResultCount++] = Result;
+	if(Result.m_Failed)
+		log_warn("doudizhu", "item purchase failed; client_id=%d key=%s price=%d error=%s", Result.m_ClientId,
+			Result.m_aKey, Result.m_Price, Result.m_aError[0] != '\0' ? Result.m_aError : "unknown");
+	else
+		log_info("doudizhu", "item purchase committed; client_id=%d key=%s kind=%d price=%d target=%s points=%lld",
+			Result.m_ClientId, Result.m_aKey, Result.m_ItemKind, Result.m_Price, Result.m_aTargetName,
+			static_cast<long long>(Result.m_Points));
+}
+
+bool CPoints::TakeItemResult(CItemPurchaseResult *pOut)
+{
+	if(pOut == nullptr || m_ItemResultCount <= 0)
+		return false;
+	*pOut = m_aItemResults[0];
+	for(int Index = 1; Index < m_ItemResultCount; Index++)
+		m_aItemResults[Index - 1] = m_aItemResults[Index];
+	m_ItemResultCount--;
+	m_aItemResults[m_ItemResultCount] = CItemPurchaseResult{};
+	return true;
 }
 
 int CPoints::PendingSettlements() const
@@ -670,12 +771,7 @@ void CPoints::ProcessWrites(int NowTick)
 			if(!Pending.m_RetryScheduled || NowTick < Pending.m_NextAttemptTick)
 				continue;
 			Pending.m_RetryScheduled = false;
-			Pending.m_pResult = std::make_shared<CPointsWriteResult>();
-			str_copy(Pending.m_pResult->m_aHandId, Pending.m_Settlement.m_aHandId);
-			auto pRequest = std::make_unique<CPointsWriteRequest>(Pending.m_pResult);
-			pRequest->m_Settlement = Pending.m_Settlement;
-			if(m_pPool != nullptr)
-				m_pPool->ExecuteWrite(&CPoints::WriteSettlement, std::move(pRequest), "ddz settle points retry");
+			StartWrite(Pending, Pending.m_Item.m_Item ? "ddz item purchase retry" : "ddz settle points retry");
 			continue;
 		}
 		if(!Pending.m_pResult->m_Completed)
@@ -684,6 +780,22 @@ void CPoints::ProcessWrites(int NowTick)
 		if(Result.m_NormalCommitted)
 		{
 			ApplySettlementToCache(Pending.m_Settlement, Result);
+			if(Pending.m_Item.m_Item)
+			{
+				CItemPurchaseResult Outcome;
+				Outcome.m_Committed = Result.m_ItemCommitted;
+				Outcome.m_ClientId = Pending.m_Item.m_ClientId;
+				Outcome.m_Generation = Pending.m_Item.m_Generation;
+				Outcome.m_ItemKind = Pending.m_Item.m_ItemKind;
+				Outcome.m_Price = Pending.m_Item.m_Price;
+				Outcome.m_TargetSeat = Pending.m_Item.m_TargetSeat;
+				Outcome.m_TargetClient = Pending.m_Item.m_TargetClient;
+				str_copy(Outcome.m_aTargetName, Pending.m_Item.m_aTargetName, sizeof(Outcome.m_aTargetName));
+				str_copy(Outcome.m_aBuyerName, Pending.m_Item.m_aBuyerName, sizeof(Outcome.m_aBuyerName));
+				str_copy(Outcome.m_aKey, Pending.m_Item.m_aKey, sizeof(Outcome.m_aKey));
+				Outcome.m_Points = Result.m_ItemPoints;
+				PushItemResult(Outcome);
+			}
 			Pending = CPendingWrite{};
 			continue;
 		}
@@ -697,6 +809,23 @@ void CPoints::ProcessWrites(int NowTick)
 			// hand twice, and the operator has to inspect the ledger instead.
 			log_error("doudizhu", "points settlement abandoned after %d attempts; hand=%s backup kept",
 				Pending.m_Attempts, Pending.m_Settlement.m_aHandId);
+			if(Pending.m_Item.m_Item)
+			{
+				CItemPurchaseResult Outcome;
+				Outcome.m_Failed = true;
+				Outcome.m_ClientId = Pending.m_Item.m_ClientId;
+				Outcome.m_Generation = Pending.m_Item.m_Generation;
+				Outcome.m_ItemKind = Pending.m_Item.m_ItemKind;
+				Outcome.m_Price = Pending.m_Item.m_Price;
+				Outcome.m_TargetSeat = Pending.m_Item.m_TargetSeat;
+				Outcome.m_TargetClient = Pending.m_Item.m_TargetClient;
+				str_copy(Outcome.m_aTargetName, Pending.m_Item.m_aTargetName, sizeof(Outcome.m_aTargetName));
+				str_copy(Outcome.m_aBuyerName, Pending.m_Item.m_aBuyerName, sizeof(Outcome.m_aBuyerName));
+				str_copy(Outcome.m_aKey, Pending.m_Item.m_aKey, sizeof(Outcome.m_aKey));
+				str_copy(Outcome.m_aError, Result.m_aError[0] != '\0' ? Result.m_aError : "unknown",
+					sizeof(Outcome.m_aError));
+				PushItemResult(Outcome);
+			}
 			Pending = CPendingWrite{};
 			continue;
 		}

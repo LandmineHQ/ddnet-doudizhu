@@ -52,6 +52,7 @@ RUN set -eux; \
     test -d /opt/ddnet/server-data-template/mapres; \
     test -f /opt/ddnet/server-data-template/maps/doudizhu.map; \
     test -f /opt/ddnet/server-data-template/wordlist.txt; \
+    test -f /opt/ddnet/server-data-template/doudizhu_ai.bin; \
     test -L "${package_dir}/data"; \
     test "$(readlink "${package_dir}/data")" = /opt/ddnet/data
 
