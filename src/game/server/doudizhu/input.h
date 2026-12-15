@@ -13,6 +13,13 @@
 // advancing while the gate is closed, and comparing the first packet after the
 // change against the value from before it would replay every press the client
 // made in between as one burst.
+//
+// Chat, menu and scoreboard focus use the same gate: while any UI has focus the
+// controller keeps the gate armed and does not feed the raw UI packets to
+// Observe(), so closing the chat with Enter (or clicking inside it) cannot leak
+// a synthetic press into the table button under the cursor. The first gameplay
+// packet after UI exit only re-bases the counter (when already released) or
+// waits for a release, so normal clicks work again immediately afterwards.
 class CInputClickGate
 {
 	bool m_RequireRelease = false;

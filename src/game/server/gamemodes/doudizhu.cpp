@@ -132,7 +132,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta15 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta16 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +144,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta15 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta16 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -269,6 +269,7 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 	{
 		m_aLastInput[Client] = {};
 		m_aLastLoggedAfk[Client] = -1;
+		m_aUiFocusHeld[Client] = false;
 		m_aTestProjectionLastTick[Client + 1] = -1;
 		m_aFlow[Client] = EClientFlow::LOBBY;
 		m_aRegion[Client] = doudizhu::ERegion::LOBBY;
@@ -372,6 +373,7 @@ void CGameControllerDouDizhu::OnReset()
 	{
 		m_aLastInput[Client] = {};
 		m_aFireHeld[Client] = false;
+		m_aUiFocusHeld[Client] = false;
 		m_aRoomFireFilter[Client].Reset();
 		m_aInputClickGate[Client].Reset();
 		m_aInputHoldGate[Client].Reset();
@@ -1949,6 +1951,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	// over from the previous connection would fire a click on the first frame.
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
+	m_aUiFocusHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
 	m_aRoomFireFilter[ClientId].Reset();
 	// Nothing was reported for this connection yet, so its first state is logged.
@@ -2132,6 +2135,7 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 	// the first frame of the next hand.
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
+	m_aUiFocusHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
 	m_aRoomFireFilter[ClientId].Reset();
 	// Nothing was reported for this connection yet, so its first state is logged.
@@ -3797,8 +3801,15 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
-		m_aInputClickGate[ClientId].Observe(*pInput);
-		m_aInputHoldGate[ClientId].Observe(*pInput);
+		if(!m_aUiFocusHeld[ClientId])
+		{
+			// Keep the gates armed for the whole UI session and do not feed the
+			// raw focused packets to Observe(): a click or the Enter key used to
+			// close chat must not leak out as a table click when focus returns.
+			m_aInputClickGate[ClientId].RequireRelease();
+			m_aInputHoldGate[ClientId].RequireRelease();
+			m_aUiFocusHeld[ClientId] = true;
+		}
 		m_aRoomFireFilter[ClientId].Reset();
 		// A jump that starts while the interface has focus is not a table action,
 		// but it is still a visible move of the watcher behind the interface.
@@ -3810,6 +3821,7 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 		m_aLastInput[ClientId] = *pInput;
 		return true;
 	}
+	m_aUiFocusHeld[ClientId] = false;
 
 	const CNetObj_PlayerInput Previous = m_aLastInput[ClientId];
 	// Movement changes are rare, so only a change is logged. This is the packet
@@ -5536,6 +5548,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	// button that is still held down does not count as a new press.
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
+	m_aUiFocusHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
 	m_aRoomFireFilter[ClientId].Reset();
 	m_aLastLoggedAfk[ClientId] = -1;
@@ -6293,12 +6306,20 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
-		m_aInputClickGate[ClientId].Observe(*pInput);
-		m_aInputHoldGate[ClientId].Observe(*pInput);
+		if(!m_aUiFocusHeld[ClientId])
+		{
+			// Keep the gates armed through the whole UI session; the first packet
+			// after focus returns only re-bases or waits for a release, so closing
+			// chat with Enter cannot press the button under the cursor.
+			m_aInputClickGate[ClientId].RequireRelease();
+			m_aInputHoldGate[ClientId].RequireRelease();
+			m_aUiFocusHeld[ClientId] = true;
+		}
 		ClearMovementInput(pInput);
 		m_aLastInput[ClientId] = *pInput;
 		return true;
 	}
+	m_aUiFocusHeld[ClientId] = false;
 
 	const CNetObj_PlayerInput Previous = m_aLastInput[ClientId];
 	// The gates drop a button that is still held from before a view change; the

@@ -2264,7 +2264,7 @@ TEST(DouDizhuPresentation, BottomCardsFlyToTheLandlord)
 // The table's own LEAVE is a separate object, not a fifth phase button: BIDDING
 // uses all four phase slots. It sits away from the hand, the buttons and the
 // hint, so a press can only mean one thing.
-TEST(DouDizhuPresentation, DelegateButtonIsSeatedOnlyAndClearOfPhaseButtons)
+TEST(DouDizhuPresentation, DelegateButtonSitsAboveLeaveAndClearOfPlayArea)
 {
 	CTableSession Session;
 	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
@@ -2289,8 +2289,34 @@ TEST(DouDizhuPresentation, DelegateButtonIsSeatedOnlyAndClearOfPhaseButtons)
 	EXPECT_FALSE(HitTestDelegateButton(Test.m_Input, CLayout::DELEGATE_BUTTON_X,
 		CLayout::DELEGATE_BUTTON_Y + CLayout::BUTTON_HIT_RADIUS + 8.0f));
 
-	// The delegate button must not overlap the phase buttons, LEAVE, the hint
-	// or the viewer's identity plate.
+	// Placed directly above LEAVE in the same right-hand column: same x, lower y,
+	// with the two hit circles separated by more than a diameter.
+	EXPECT_FLOAT_EQ(CLayout::DELEGATE_BUTTON_X, CLayout::TABLE_LEAVE_X);
+	EXPECT_LT(CLayout::DELEGATE_BUTTON_Y, CLayout::TABLE_LEAVE_Y);
+	EXPECT_GT(CLayout::TABLE_LEAVE_Y - CLayout::DELEGATE_BUTTON_Y, 2.0f * CLayout::BUTTON_HIT_RADIUS);
+
+	// The old location on the shared table play row (y = TABLE_CENTER_Y) covered
+	// played cards; it must now stay clear of that row.
+	EXPECT_GT(std::fabs(CLayout::DELEGATE_BUTTON_Y - CLayout::TABLE_CENTER_Y), CLayout::BUTTON_HIT_RADIUS);
+	// Clear of the commit hint line at HINT_X/HINT_Y = (300, 90) and the phase row.
+	const float HintDistance = std::sqrt((CLayout::HINT_X - CLayout::DELEGATE_BUTTON_X) * (CLayout::HINT_X - CLayout::DELEGATE_BUTTON_X) +
+		(CLayout::HINT_Y - CLayout::DELEGATE_BUTTON_Y) * (CLayout::HINT_Y - CLayout::DELEGATE_BUTTON_Y));
+	EXPECT_GT(HintDistance, 2.0f * CLayout::BUTTON_HIT_RADIUS);
+
+	// Clear of every hand card position, both plain and selected (lifted).
+	for(int Index = 0; Index < MAX_HAND_CARDS; Index++)
+	{
+		for(const bool Selected : {false, true})
+		{
+			float CardX = 0.0f, CardY = 0.0f;
+			CLayout::HandCardOffset(Index, Selected, &CardX, &CardY);
+			EXPECT_GT(CardSquareDistance(CardX, CardY, CLayout::DELEGATE_BUTTON_X, CLayout::DELEGATE_BUTTON_Y),
+				CLayout::BUTTON_HIT_RADIUS) << "card " << Index << (Selected ? " selected" : "");
+		}
+	}
+
+	// The delegate button must not overlap the phase buttons, LEAVE, the hint,
+	// the play row or the viewer's identity plate.
 	for(int Button = 0; Button < CVisualId::BUTTONS; Button++)
 	{
 		float ButtonX = 0.0f, ButtonY = 0.0f;
@@ -2302,6 +2328,9 @@ TEST(DouDizhuPresentation, DelegateButtonIsSeatedOnlyAndClearOfPhaseButtons)
 	const float LeaveDistance = std::sqrt((CLayout::TABLE_LEAVE_X - CLayout::DELEGATE_BUTTON_X) * (CLayout::TABLE_LEAVE_X - CLayout::DELEGATE_BUTTON_X) +
 		(CLayout::TABLE_LEAVE_Y - CLayout::DELEGATE_BUTTON_Y) * (CLayout::TABLE_LEAVE_Y - CLayout::DELEGATE_BUTTON_Y));
 	EXPECT_GT(LeaveDistance, 2.0f * CLayout::BUTTON_HIT_RADIUS);
+	const float SelfLabelDistance = std::sqrt((CLayout::SELF_SEAT_LABEL_X - CLayout::DELEGATE_BUTTON_X) * (CLayout::SELF_SEAT_LABEL_X - CLayout::DELEGATE_BUTTON_X) +
+		(CLayout::SELF_SEAT_LABEL_Y - CLayout::DELEGATE_BUTTON_Y) * (CLayout::SELF_SEAT_LABEL_Y - CLayout::DELEGATE_BUTTON_Y));
+	EXPECT_GT(SelfLabelDistance, 2.0f * CLayout::BUTTON_HIT_RADIUS);
 	EXPECT_LT(std::sqrt(CLayout::DELEGATE_BUTTON_X * CLayout::DELEGATE_BUTTON_X + CLayout::DELEGATE_BUTTON_Y * CLayout::DELEGATE_BUTTON_Y), 360.0f);
 
 	// Resume label follows the same slot and switches the skin.
@@ -2435,6 +2464,74 @@ TEST(DouDizhuPresentation, InputClickGateDropsAnInterruptedGesture)
 	One.m_Fire = 1;
 	EXPECT_TRUE(Fresh.Pressed(Zero, One));
 	EXPECT_FALSE(Fresh.Pressed(One, One));
+}
+
+// Chat, menu and scoreboard focus keep the click gate armed instead of feeding
+// UI packets into Observe(): closing chat with Enter must not press the button
+// under the cursor, while a real click right after UI exit still works.
+TEST(DouDizhuPresentation, InputClickGateRejectsChatCloseUntilRelease)
+{
+	CInputClickGate Gate;
+	CNetObj_PlayerInput Prev = {};
+	// UI gains focus; every focused packet re-arms the gate and is not observed.
+	Gate.RequireRelease();
+	Gate.RequireRelease();
+
+	// Closing chat with Enter sends the unchanged even counter (4) while the
+	// cached neutralized packet carried 0. Re-basing on this frame drops it.
+	CNetObj_PlayerInput Closed = {};
+	Closed.m_Fire = 4;
+	Gate.Observe(Closed);
+	EXPECT_FALSE(Gate.Pressed(Prev, Closed));
+
+	// A click that happened inside the chat session (counter changed to 6) also
+	// cannot become a press when the chat closes.
+	CInputClickGate Changed;
+	Changed.RequireRelease();
+	CNetObj_PlayerInput InsideUi = {};
+	InsideUi.m_Fire = 2;
+	Changed.RequireRelease();
+	CNetObj_PlayerInput Exit = {};
+	Exit.m_Fire = 6;
+	Changed.Observe(Exit);
+	EXPECT_FALSE(Changed.Pressed(Prev, Exit));
+
+	// After the exit frame, a genuine click is recognized again.
+	CNetObj_PlayerInput Click = {};
+	Click.m_Fire = 7;
+	Changed.Observe(Click);
+	EXPECT_TRUE(Changed.Pressed(Exit, Click));
+
+	// A button still held across UI exit stays dropped until it is released.
+	CInputClickGate HeldGate;
+	HeldGate.RequireRelease();
+	CNetObj_PlayerInput Held = {};
+	Held.m_Fire = 3;
+	HeldGate.Observe(Held);
+	EXPECT_FALSE(HeldGate.Pressed(Prev, Held));
+	CNetObj_PlayerInput Released = {};
+	Released.m_Fire = 4;
+	HeldGate.Observe(Released);
+	EXPECT_FALSE(HeldGate.Pressed(Held, Released));
+	CNetObj_PlayerInput NextClick = {};
+	NextClick.m_Fire = 5;
+	HeldGate.Observe(NextClick);
+	EXPECT_TRUE(HeldGate.Pressed(Released, NextClick));
+
+	// Jump uses the hold gate with the same UI-focus behaviour.
+	CInputHoldGate HoldGate;
+	HoldGate.RequireRelease();
+	CNetObj_PlayerInput HeldJump = {};
+	HeldJump.m_Jump = 1;
+	HoldGate.Observe(HeldJump);
+	EXPECT_FALSE(HoldGate.Pressed(Prev, HeldJump));
+	CNetObj_PlayerInput ReleasedJump = {};
+	HoldGate.Observe(ReleasedJump);
+	EXPECT_FALSE(HoldGate.Pressed(HeldJump, ReleasedJump));
+	CNetObj_PlayerInput ClickJump = {};
+	ClickJump.m_Jump = 1;
+	HoldGate.Observe(ClickJump);
+	EXPECT_TRUE(HoldGate.Pressed(ReleasedJump, ClickJump));
 }
 
 // The keys that are booleans instead of counters need the same treatment: a jump

@@ -314,6 +314,17 @@ def table_rows(seat: int) -> list[dict[str, str]]:
             y=oy + cp.TABLE_LEAVE_Y,
             skin="ddz1_button_leave",
         ),
+        # Optional Auto/Resume delegate button above LEAVE in the same column.
+        row(
+            role="button",
+            id=29,
+            slot=26,
+            cardIndex=0,
+            seat=-1,
+            x=ox + cp.DELEGATE_BUTTON_X,
+            y=oy + cp.DELEGATE_BUTTON_Y,
+            skin="ddz1_button_auto",
+        ),
     ]
 
 
@@ -1842,6 +1853,38 @@ class CheckerTest(unittest.TestCase):
         checker = self.checker()
         checker.check_table(0, 0)
         self.assertTrue(any("although that seat revealed its hand" in message for message in checker.failures))
+
+    def test_table_delegate_button_above_leave_passes(self) -> None:
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = table_rows(0)
+        delegate = next(entry for entry in rows if entry["skin"] == "ddz1_button_auto")
+        self.assertAlmostEqual(float(delegate["x"]), ox + cp.TABLE_LEAVE_X)
+        self.assertAlmostEqual(float(delegate["y"]), oy + cp.DELEGATE_BUTTON_Y)
+        self.assertLess(float(delegate["y"]), oy + cp.TABLE_LEAVE_Y)
+        self.assertGreater(cp.TABLE_LEAVE_Y - cp.DELEGATE_BUTTON_Y, 2.0 * cp.BUTTON_HIT_RADIUS)
+        self.assertGreater(abs(cp.DELEGATE_BUTTON_Y - cp.TABLE_CENTER_Y), cp.BUTTON_HIT_RADIUS)
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertEqual(checker.failures, [], checker.failures)
+
+    def test_table_delegate_button_in_play_row_fails(self) -> None:
+        ox, oy = cp.REGION_ORIGIN["table"]
+        rows = table_rows(0)
+        delegate = next(entry for entry in rows if entry["skin"] == "ddz1_button_auto")
+        delegate["x"], delegate["y"] = str(ox + (-96.0)), str(oy + (-84.0))
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertTrue(any("delegate button at" in message for message in checker.failures))
+
+    def test_table_delegate_button_missing_is_a_note(self) -> None:
+        rows = [entry for entry in table_rows(0) if entry["skin"] != "ddz1_button_auto"]
+        write_dump(self.dir, "projection-viewer0-client0", rows)
+        checker = self.checker()
+        checker.check_table(0, 0)
+        self.assertEqual(checker.failures, [], checker.failures)
+        self.assertTrue(any("no Auto/Resume delegate button" in note for note in checker.notes))
 
     # ---- played card slide ------------------------------------------------
     def played_row(self, relative: int, x: float, y: float) -> dict[str, str]:

@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta15`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta16`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -135,7 +135,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 ## 六之二、三档 AI、托管与道具
 
 - 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。`BASIC` 用启发式前瞻，`ADVANCED` 用公开信息确定化多世界搜索（两档行为由 `BasicAndAdvancedGoldenDecision` 冻结）。`EXPERT` 加载随服务端分发的 `data/doudizhu_ai.bin`（`DDZNN01` v2，约 3.76 MB，CRC32 校验，纯 C++17 零外部 ML 运行时依赖）：出牌阶段使用 3 角色因子化 `DDZ-Net`（LSTM + 残差主干 + `[WP, ADP]` 双输出）叠加精确残局覆盖（明牌总牌数 ≤14 由 54 张守恒推导精确求解，未明牌总牌数 ≤9 多世界精确求解融合），叫分/抢地主/明牌/加倍四个阶段使用学习型残差 MLP 头加风控护栏（`WP_BONUS=0.8`、抢地主 `ΔEV>0.30`、明牌 `ΔEV>0.80 && WP≥0.65`、加倍 `ΔEV>0.50 && WP≥0.58`）；模型缺失/校验失败/v1 时自动回退内置纯 C++17 搜索与启发式。三档均严格只读 `CBotObservation` 公开字段，绝不访问未公开的他人手牌。离线训练/蒸馏/RL/反事实数据生成与导出工具在 `tools/doudizhu_ai/`，DouZero Apache-2.0 署名在 `license.txt`。
-- 托管：`m_aSeatDelegate` 保留真人 `client id`、手牌、座位、`m_aSeatOwnerName` 与积分；`IsSeatDriven` 驱动 `DriveBotSeat`。真人在座时显示独立 `Auto`/`Resume` 按钮（逻辑槽借用 `OpponentBack(0,0)`，不增 `CVisualId::COUNT`，坐标 `(-96,-84)`），F3 `ddz_delegate` 为备用入口；托管时阶段按钮隐藏但手牌可见，不把真人名字改成 AI 名。`OnReset`/`TryJoinTable`/`ReleaseSeatToLobby`/`HandOffSeat`/`OnPlayerDisconnect`/`ResetClientFlow` 清 delegate。
+- 托管：`m_aSeatDelegate` 保留真人 `client id`、手牌、座位、`m_aSeatOwnerName` 与积分；`IsSeatDriven` 驱动 `DriveBotSeat`。真人在座时显示独立 `Auto`/`Resume` 按钮（逻辑槽借用 `OpponentBack(0,0)`，不增 `CVisualId::COUNT`，坐标 `(300,0)`，位于离开按钮 `(300,176)` 正上方同一列、避开 `y=-100` 公共出牌行与手牌/提示/阶段按钮），F3 `ddz_delegate` 为备用入口；托管时阶段按钮隐藏但手牌可见，不把真人名字改成 AI 名。`OnReset`/`TryJoinTable`/`ReleaseSeatToLobby`/`HandOffSeat`/`OnPlayerDisconnect`/`ResetClientFlow` 清 delegate。
+- UI 焦点输入门控：`HasUiFocus`（`PLAYERFLAG_CHATTING`/`IN_MENU`/`SCOREBOARD`）进入时控制器对 `m_aInputClickGate` 与 `m_aInputHoldGate` 调用 `RequireRelease()`（`m_aUiFocusHeld` 仅在进入边沿触发一次），焦点期间不把原始 UI 包喂给 `Observe()`；因此聊天栏回车发送/关闭、菜单或计分板退出不会把 UI 期间的 Fire 计数或回车键误判为桌边按钮点击，退出后首个已松开包只重定基（re-base），随后正常点击立即生效。具体实现见 `HandleLobbyInput` 与 `HandleDirectInput`。
 - 原生粒子/状态：只用事件型 `CreatePlayerSpawn`（上桌）、`CreateDeath`（下桌，ClientId 传原真人）、`CreateBirthdayEffect`（托管开启）、`CreateFinishEffect`（恢复）、`CreateHammerHit`（命中），每个真实 viewer 建 `CClientMask` 并按自身 flow 的 `TABLE_ORIGIN` 或 `LOBBY_ORIGIN` 算坐标；禁止 `CreateExplosion`（会遍历角色并可能 `TakeDamage`）。
 - 道具：鸡蛋 10 豆、西红柿 25 豆，可重复使用、允许扣成负数、无最低余额门槛。旁观者可点有效桌上三座或前五真实旁观头像；上桌玩家可点旁观头像（自己的 Auto/Resume 优先）；空座、超出前五的 overflow 与无效目标不能购买。购买只在 FirePressed 边沿提交，每客户端同一时刻最多一个 pending；未 loaded 或队列满拒绝。
 - 投掷物：`CItemProjectileEntity` 继承 `CPickup`（`POWERUP_HEALTH`、`PICKUPFLAG_NO_PREDICT`、`Type()` 非 `POWERUP_FREEZE`），纯展示，不碰撞、不参与物理、不触发 `TakeDamage`/爆炸；以独立 `SnapNewId` 发 `ClientInfo/PlayerInfo/Character/DDNetCharacter`，皮肤 `ddz1_item_egg`/`ddz1_item_tomato`，按 viewer 的座位/旁观弧坐标做线性+正弦弧轨迹。

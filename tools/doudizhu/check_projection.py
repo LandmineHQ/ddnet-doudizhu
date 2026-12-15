@@ -73,6 +73,18 @@ TABLE_CENTER_Y = -100.0
 TABLE_CARD_STEP_X = 34.0
 TABLE_LEAVE_X = 300.0
 TABLE_LEAVE_Y = 176.0
+# Auto/Resume button of a seated human viewer: above LEAVE in the same column,
+# clear of the shared play row (y = -100), hand (y >= 200) and hint (300, 90).
+DELEGATE_BUTTON_X = 300.0
+DELEGATE_BUTTON_Y = 0.0
+BUTTON_HIT_RADIUS = 42.0
+HAND_FIRST_X = -((10 - 1) * 36.0) * 0.5
+HAND_Y = 200.0
+HAND_STEP_X = 36.0
+HAND_ROW_STEP_Y = 56.0
+HAND_HIT_HALF_WIDTH = 32.0
+HAND_HIT_HALF_HEIGHT = 32.0
+HAND_SELECTED_LIFT = 26.0
 # Opponent fan geometry, CLayout::OPPONENT_*: two rows of ten cards at a 24 unit
 # step. A full fan reaches 140 units to each side of its seat, so the seats sit at
 # 180 and the two fans keep 80 units of clear felt in the middle.
@@ -1857,6 +1869,26 @@ class Checker:
                 stage,
                 f"table LEAVE at ({table_leave[0]['x']},{table_leave[0]['y']}), expected ({ox + TABLE_LEAVE_X:g},{oy + TABLE_LEAVE_Y:g})",
             )
+
+        # The optional Auto/Resume delegate button of a seated human viewer sits
+        # above LEAVE in the same right-hand column, outside the play row.
+        delegate_skins = button_skins("auto") + button_skins("resume")
+        delegates = [row for row in rows if row["role"] == ROLE_BUTTON and row["skin"] in delegate_skins]
+        if not delegates:
+            self.note(f"{stage}: no Auto/Resume delegate button in this snapshot")
+        elif len(delegates) > 1:
+            self.fail(stage, f"{len(delegates)} Auto/Resume delegate buttons, expected at most 1")
+        else:
+            row = delegates[0]
+            if abs(num(row, "x") - (ox + DELEGATE_BUTTON_X)) > 1.5 or abs(num(row, "y") - (oy + DELEGATE_BUTTON_Y)) > 1.5:
+                self.fail(
+                    stage,
+                    f"delegate button at ({row['x']},{row['y']}), expected ({ox + DELEGATE_BUTTON_X:g},{oy + DELEGATE_BUTTON_Y:g})",
+                )
+            if abs(num(row, "x") - (ox + TABLE_LEAVE_X)) > 1.5 or oy + DELEGATE_BUTTON_Y >= oy + TABLE_LEAVE_Y:
+                self.fail(stage, "delegate button is not directly above table LEAVE")
+            if abs(num(row, "y") - (oy + TABLE_CENTER_Y)) <= BUTTON_HIT_RADIUS:
+                self.fail(stage, "delegate button overlaps the shared table play row")
 
         self.require_some_named_person(stage, rows)
 

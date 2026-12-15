@@ -271,6 +271,10 @@ private:
 	CInputClickGate m_aInputClickGate[MAX_CLIENTS];
 	// The same guard for the boolean confirm key.
 	CInputHoldGate m_aInputHoldGate[MAX_CLIENTS];
+	// True while chat, menu or scoreboard focus suppresses table input. Entering
+	// UI focus re-arms both gates once and suppresses Observe() until focus
+	// returns, so UI clicks or the Enter key used to close chat are dropped.
+	bool m_aUiFocusHeld[MAX_CLIENTS] = {};
 	// Network id per logical projection slot for the viewer being built.
 	int m_aVisualId[doudizhu::CVisualId::COUNT] = {};
 	// Per viewer, the projected ids that represent people in the last snapshot

@@ -813,10 +813,12 @@ struct CLayout
 	// The table's own LEAVE button, clear of the hand and of the phase buttons.
 	static constexpr float TABLE_LEAVE_X = 300.0f;
 	static constexpr float TABLE_LEAVE_Y = 176.0f;
-	// Auto/Resume button above the local tee, between the phase button row and
-	// the centre. It clears the phase buttons (distance > 84) and the card hand.
-	static constexpr float DELEGATE_BUTTON_X = -96.0f;
-	static constexpr float DELEGATE_BUTTON_Y = -84.0f;
+	// Auto/Resume button directly above the table LEAVE button in the same
+	// right-hand column. It sits outside the shared table play row (y = -100)
+	// and clear of the hand (y >= 200), the phase buttons, the hint line at
+	// (300, 90) and the 360 unit aiming radius.
+	static constexpr float DELEGATE_BUTTON_X = 300.0f;
+	static constexpr float DELEGATE_BUTTON_Y = 0.0f;
 	// The spectator LEAVE uses the lower right corner as well, so it can never
 	// cover the centre seat's card backs. It is the same point as the table
 	// LEAVE but a separate object and a separate input path.
