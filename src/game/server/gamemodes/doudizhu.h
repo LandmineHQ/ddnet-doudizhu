@@ -65,10 +65,12 @@ public:
 	// respawned: the controller moves it to the lobby itself.
 	bool OnPlayerKill(CPlayer *pPlayer, int Weapon) override;
 
-	// Snapshot suppression hooks. Returning false means this controller takes
-	// over the projection of that object for this viewer. The two walkable rooms
-	// are the exception: a peer standing in the same room keeps its stock objects,
-	// so people can see each other while they load skins or wait in the lobby.
+	// Snapshot hooks. SnapPlayer always forwards the stock player object so every
+	// real player, including a client still in the card code room, stays in the
+	// scoreboard. Projected objects carry TEAM_BLUE so they enter neither its
+	// player list nor its spectator list. SnapCharacter still suppresses foreign
+	// characters outside the viewer's walkable room, so other people at a table
+	// are represented only by the projected avatars.
 	bool SnapPlayer(int SnappingClient, CPlayer *pPlayer) const override;
 	bool SnapCharacter(int SnappingClient, CCharacter *pCharacter) const override;
 	// True when ClientId really stands in the walkable room Flow describes: a
@@ -112,9 +114,10 @@ public:
 	const char *MotdForClient(int ClientId) const override;
 	const char *WelcomeForClient(int ClientId) const override;
 
-	// Routes chat of a real client through a per receiver stand-in, because the
-	// real player objects of the table are suppressed in every foreign snapshot
-	// and a message with a suppressed author would be dropped by the client.
+	// Routes chat of a real client through a per receiver stand-in when a
+	// receiver does not snap the real speaker. Real players now keep their stock
+	// player object, so this normally declines and the stock broadcast serves
+	// every receiver; the hook stays for any receiver that suppresses a speaker.
 	// Returns true when the message was queued and must not be broadcast by the
 	// stock path.
 	bool RouteChat(int ChatterClientId, int Team, const char *pText, int VersionFlags) override;
@@ -572,6 +575,12 @@ private:
 	bool TryPressRoomButton(int ClientId, const vec2 &ViewerRelativeTarget);
 	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection);
 	void UpdateVisualIds(int ViewerClientId);
+	// Last fire counter the client's character accepted, or the last raw player
+	// input while no live character exists yet.
+	int CharacterInputFire(int ClientId) const;
+	// Re-bases the room fire filter on CharacterInputFire() and closes a held
+	// odd state forward by one release step.
+	void RebaseRoomFireFilter(int ClientId);
 	void UpdateFreezeWindows(int ServerTick);
 	void EndDrag(int ClientId);
 	void ToggleSeatBot(int ViewerSeat, int TargetSeat);

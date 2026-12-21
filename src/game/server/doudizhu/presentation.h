@@ -88,10 +88,11 @@ constexpr int BOTTOM_CARD_FLIGHT_TICKS = 16;
 // the receiving client, which is 128 for a current client but 16 or 64 for an
 // old one. The caller maps every slot to an unused id per viewer.
 //
-// A projected object may reuse the id of a real client only when that client's
-// own player object is suppressed for this viewer. The controller decides that
-// per viewer; BuildVisualIdMap takes the resulting set of ids that must stay
-// free.
+// A projected object must never reuse the id of an ingame real client: every
+// real player keeps its stock player object in every snapshot, so a duplicate
+// ClientInfo or PlayerInfo would replace that person's own entry. The controller
+// reserves every occupied client id and maps only the slots the current view can
+// project.
 struct CVisualId
 {
 	// Length of each fixed segment. The order is the allocation priority: when a
@@ -124,13 +125,13 @@ struct CVisualId
 	// a spectator watches. The table is fixed at three seats, so three avatars are
 	// enough even though MAX_SEATS reserves storage for four.
 	static constexpr int AVATARS = TABLE_SEATS;
-	// Stand-ins for the chat of clients whose real player object is suppressed
-	// for this viewer, and for the server authored private messages, which belong
-	// to no connection at all. Both kinds share this one segment and the same
-	// queue: a slot carries one identity at a time, so the author of a line has to
-	// own an id of the snapshot like any other speaker. No projection of the
-	// table, the lobby, the verification room or the resource room uses these
-	// slots, which is what keeps the identity off every card and avatar.
+	// Stand-ins for server authored private messages and for any speaker whose
+	// real player object is not snapped for this viewer. All kinds share this one
+	// segment and the same queue: a slot carries one identity at a time, so the
+	// author of a line has to own an id of the snapshot like any other speaker. No
+	// projection of the table, the lobby, the verification room or the resource
+	// room uses these slots, which is what keeps the identity off every card and
+	// avatar.
 	//
 	// A small pool is enough: it is reused after a message has been delivered and
 	// the identity had time to reach the client.
@@ -311,12 +312,12 @@ struct CVisualId
 	static constexpr int SpectatorLeaveButton() { return Button(1); }
 };
 
-// Highest logical slot the resource room view needs a mapped client id for: its
-// 80 borrowed grid entries, the room button, the three hint lines and the four
-// chat stand-in slots. The walkable rooms forward the real player objects of the
-// peers standing in them, so the ids those players keep have to stay out of this
-// range; the limit is derived from the slot functions instead of written down, so
-// a change of the layout can never silently invalidate it.
+// Highest logical slot the resource room view needs a mapped id for: its 84
+// borrowed grid entries, the room button, the three hint lines and the four
+// chat stand-in slots. The per-view allowed set maps only these slots, while
+// every ingame real client id stays reserved for the stock player object. The
+// limit is derived from the slot functions instead of written down, so a change
+// of the layout can never silently invalidate it.
 //
 // These live outside CVisualId on purpose: a constexpr member function cannot be
 // called in a constant expression while its own class is still incomplete, which
@@ -360,27 +361,48 @@ constexpr int RESOURCE_REQUIRED_SLOTS = MaxResourceViewSlot() + 1;
 constexpr int LOBBY_REQUIRED_SLOTS = MaxLobbyViewSlot() + 1;
 static_assert(RESOURCE_REQUIRED_SLOTS <= CVisualId::COUNT, "the resource room slots must fit CVisualId");
 static_assert(LOBBY_REQUIRED_SLOTS <= CVisualId::COUNT, "the lobby slots must fit CVisualId");
-// Number of other real players of the same walkable room whose stock player and
-// character objects can be forwarded to one viewer. One id belongs to the viewer
-// itself and the rest of the required range to the projection, so a peer list
-// longer than this would cost a card, a button or a chat slot.
+// Maximum number of other real players of the same walkable room whose
+// characters can be forwarded to one viewer. The cap keeps the visible peer set
+// identical for every viewer of the room. Projected objects now reserve every
+// ingame real client id and map only the current view's slots, so this cap only
+// limits character visibility; the arithmetic stays derived from the slot layout
+// so the documented room budgets remain pinned.
 constexpr int MAX_RESOURCE_ROOM_PEERS = MAX_CLIENTS - 1 - RESOURCE_REQUIRED_SLOTS;
 constexpr int MAX_LOBBY_ROOM_PEERS = MAX_CLIENTS - 1 - LOBBY_REQUIRED_SLOTS;
 static_assert(MAX_RESOURCE_ROOM_PEERS > 0, "the resource room must have room for peers");
 static_assert(MAX_LOBBY_ROOM_PEERS > 0, "the lobby must have room for peers");
 
+// Which kind of view a viewer is looking at, for the per-view slot set.
+enum class EVisualView : uint8_t
+{
+	SEATED = 0,
+	SPECTATOR,
+	LOBBY,
+	RESOURCE,
+	VERIFICATION,
+	LANGUAGE,
+};
+
+// Fills pAllowed, which must hold CVisualId::COUNT entries, with true for every
+// logical slot the given view can project. Unused table slots stay false so they
+// do not consume client ids that belong to real players in the scoreboard.
+void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bool *pAllowed);
+
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
-// logical slot. Ids in pReserved are skipped: that is the viewer itself and any
-// object that is still sent through the stock path for this viewer. Everything
-// else is available, because the controller suppresses the player objects of the
-// other clients for this viewer.
+// allowed logical slot, in ascending slot order. Slots with pAllowed false or
+// left after the free ids run out are set to -1. Ids in pReserved and
+// ViewerClientId itself are skipped: every ingame real client keeps its stock
+// player object under its own id.
+void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap);
+
+// Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
+// logical slot. Ids in pReserved are skipped. This is the all-slots wrapper over
+// BuildVisualIdMapForSlots, kept for callers that do not restrict the view.
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap);
 
 // True when OtherClientId is among the MaxPeers lowest eligible ids of the room,
-// not counting ViewerClientId itself. The viewer's own id map and the stock
-// player/character snapshots both call this one rule on the same eligibility set,
-// so a forwarded peer always keeps its real id and a peer beyond the budget is
-// suppressed on both paths instead of being written twice under two ids.
+// not counting ViewerClientId itself. SnapCharacter forwards exactly those
+// peers' characters, so every viewer of a room sees the same visible subset.
 bool IsRoomPeerVisible(const bool *pEligible, int ViewerClientId, int OtherClientId, int MaxPeers);
 
 // Display identity of one seat, copied from the real player or generated for a
@@ -962,8 +984,8 @@ void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput
 	int ServerTick, CEmoticonRoutes *pOut);
 
 // Decides how one sender's emoticon reaches one receiver, given the sender's
-// and receiver's flows and whether the stock path would snap the sender's real
-// player object for the receiver.
+// and receiver's flows and whether the receiver snaps the sender's real
+// character (a player object alone draws no tee).
 //
 // A spectator is checked before the receiver == sender echo: a spectator's own
 // real tee is hidden behind an invisible transparent skin at the table centre,

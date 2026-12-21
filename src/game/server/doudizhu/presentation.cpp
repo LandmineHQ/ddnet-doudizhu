@@ -283,10 +283,8 @@ CVisualIdentity SystemAuthorIdentity(ELanguage Language)
 }
 
 // True when OtherClientId is among the MaxPeers lowest eligible ids of the room,
-// not counting ViewerClientId itself. The walkable rooms forward the real player
-// objects of their peers, so the peer list and the slot budget have to be decided
-// by one rule: UpdateVisualIds reserves the id of every visible peer, and
-// SnapPlayer / SnapCharacter send exactly those peers through the stock path.
+// not counting ViewerClientId itself. SnapCharacter forwards the real character
+// of exactly those peers, so every viewer of a room sees the same visible subset.
 bool IsRoomPeerVisible(const bool *pEligible, int ViewerClientId, int OtherClientId, int MaxPeers)
 {
 	if(pEligible == nullptr || MaxPeers <= 0)
@@ -311,21 +309,141 @@ bool IsRoomPeerVisible(const bool *pEligible, int ViewerClientId, int OtherClien
 	return true;
 }
 
+void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bool *pAllowed)
+{
+	if(pAllowed == nullptr)
+		return;
+	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+		pAllowed[Slot] = false;
+	if(SeatCount < 0)
+		SeatCount = 0;
+	if(SeatCount > TABLE_SEATS)
+		SeatCount = TABLE_SEATS;
+	const auto AllowChatHeads = [pAllowed]() {
+		for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
+			pAllowed[CVisualId::ChatHead(Head)] = true;
+	};
+	switch(View)
+	{
+	case EVisualView::SEATED:
+		for(int Index = 0; Index < CVisualId::OWN_CARDS; Index++)
+			pAllowed[CVisualId::OwnCard(Index)] = true;
+		for(int Index = 0; Index < CVisualId::PLAYED_CARDS; Index++)
+			pAllowed[CVisualId::PlayedCard(Index)] = true;
+		for(int Button = 0; Button < CVisualId::BUTTONS; Button++)
+			pAllowed[CVisualId::Button(Button)] = true;
+		pAllowed[CVisualId::Hint()] = true;
+		for(int Index = 0; Index < CVisualId::BOTTOM_CARDS; Index++)
+			pAllowed[CVisualId::BottomCard(Index)] = true;
+		for(int Relative = 1; Relative <= CVisualId::SEAT_LABELS; Relative++)
+			pAllowed[CVisualId::SeatLabel(Relative)] = true;
+		pAllowed[CVisualId::SelfSeatLabel()] = true;
+		pAllowed[CVisualId::TableLeave()] = true;
+		// The viewer's own seat avatar is the real player object, so only the
+		// opponent avatars need a projected slot. Without a valid viewer seat
+		// every avatar is projected, matching the public table fallback.
+		for(int Seat = 0; Seat < SeatCount; Seat++)
+		{
+			if(ViewerSeat < 0 || ViewerSeat >= TABLE_SEATS || Seat != ViewerSeat)
+				pAllowed[CVisualId::Avatar(Seat)] = true;
+		}
+		AllowChatHeads();
+		for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
+			pAllowed[CVisualId::Spectator(Index)] = true;
+		pAllowed[CVisualId::DelegateButton()] = true;
+		for(int Relative = ViewerSeat >= 0 && ViewerSeat < TABLE_SEATS ? 1 : 0; Relative < SeatCount; Relative++)
+		{
+			for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
+				pAllowed[CVisualId::OpponentBack(Relative, Index)] = true;
+		}
+		break;
+	case EVisualView::SPECTATOR:
+		for(int Index = 0; Index < CVisualId::PLAYED_CARDS; Index++)
+			pAllowed[CVisualId::PlayedCard(Index)] = true;
+		pAllowed[CVisualId::SpectatorLeaveButton()] = true;
+		for(int Index = 0; Index < CVisualId::BOTTOM_CARDS; Index++)
+			pAllowed[CVisualId::BottomCard(Index)] = true;
+		for(int Relative = 1; Relative <= CVisualId::SEAT_LABELS; Relative++)
+			pAllowed[CVisualId::SeatLabel(Relative)] = true;
+		pAllowed[CVisualId::SelfSeatLabel()] = true;
+		for(int Seat = 0; Seat < SeatCount; Seat++)
+			pAllowed[CVisualId::Avatar(Seat)] = true;
+		AllowChatHeads();
+		for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
+			pAllowed[CVisualId::Spectator(Index)] = true;
+		for(int Relative = 0; Relative < SeatCount; Relative++)
+		{
+			for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
+				pAllowed[CVisualId::OpponentBack(Relative, Index)] = true;
+		}
+		break;
+	case EVisualView::LOBBY:
+		for(int Seat = 0; Seat < SeatCount; Seat++)
+			pAllowed[CVisualId::Avatar(Seat)] = true;
+		pAllowed[CVisualId::LobbyJoinButton()] = true;
+		pAllowed[CVisualId::LobbySpectateButton()] = true;
+		for(int Relative = 1; Relative <= SeatCount; Relative++)
+			pAllowed[CVisualId::SeatToggle(Relative)] = true;
+		AllowChatHeads();
+		break;
+	case EVisualView::RESOURCE:
+		for(int Index = 0; Index < CVisualId::RESOURCE_ENTRIES; Index++)
+		{
+			const int Slot = CVisualId::ResourceSlot(Index);
+			if(Slot >= 0 && Slot < CVisualId::COUNT)
+				pAllowed[Slot] = true;
+		}
+		for(int Hint = 0; Hint < CVisualId::RESOURCE_HINTS; Hint++)
+			pAllowed[CVisualId::ResourceHint(Hint)] = true;
+		pAllowed[CVisualId::ResourceLoadButton()] = true;
+		AllowChatHeads();
+		break;
+	case EVisualView::VERIFICATION:
+		for(int Index = 0; Index < VERIFICATION_CANDIDATE_COUNT; Index++)
+			pAllowed[CVisualId::VerificationCandidate(Index)] = true;
+		for(int Index = 0; Index < VERIFICATION_CODE_LENGTH; Index++)
+			pAllowed[CVisualId::VerificationCodeCard(Index)] = true;
+		pAllowed[CVisualId::VerificationConfirm()] = true;
+		pAllowed[CVisualId::VerificationPrompt()] = true;
+		pAllowed[CVisualId::VerificationStatus(0)] = true;
+		pAllowed[CVisualId::VerificationStatus(1)] = true;
+		pAllowed[CVisualId::VerificationObjective()] = true;
+		AllowChatHeads();
+		break;
+	case EVisualView::LANGUAGE:
+		for(int Index = 0; Index < CVisualId::LANGUAGE_OPTIONS; Index++)
+			pAllowed[CVisualId::LanguageOption(Index)] = true;
+		AllowChatHeads();
+		break;
+	}
+}
+
+void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap)
+{
+	if(pOutMap == nullptr)
+		return;
+	int Next = 0;
+	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+	{
+		if(pAllowed != nullptr && !pAllowed[Slot])
+		{
+			pOutMap[Slot] = -1;
+			continue;
+		}
+		while(Next < MAX_CLIENTS && (Next == ViewerClientId || (pReserved != nullptr && pReserved[Next])))
+			Next++;
+		if(Next >= MAX_CLIENTS)
+		{
+			pOutMap[Slot] = -1;
+			continue;
+		}
+		pOutMap[Slot] = Next++;
+	}
+}
+
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)
 {
-	int Next = 0;
-	for(int Id = 0; Id < MAX_CLIENTS && Next < CVisualId::COUNT; Id++)
-	{
-		const bool Reserved = Id == ViewerClientId || (pReserved != nullptr && pReserved[Id]);
-		if(Reserved)
-			continue;
-		pOutMap[Next++] = Id;
-	}
-	// Running out of ids is possible on a nearly full server. The slots are
-	// ordered by importance, so the ones left unassigned are the opponent card
-	// backs, which BuildProjection then leaves out.
-	for(; Next < CVisualId::COUNT; Next++)
-		pOutMap[Next] = -1;
+	BuildVisualIdMapForSlots(pReserved, nullptr, ViewerClientId, pOutMap);
 }
 
 int RelativeSeat(int Seat, int ViewerSeat, int SeatCount)

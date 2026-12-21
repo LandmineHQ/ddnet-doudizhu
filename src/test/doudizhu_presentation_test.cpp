@@ -393,13 +393,16 @@ TEST(DouDizhuPresentation, RevealedHandIsPublicToEveryViewer)
 	const int LandlordHand = static_cast<int>(Session.Seat(Landlord).m_Hand.size());
 	ASSERT_GT(LandlordHand, 0);
 
-	// A spectator reads the public hand of the landlord and nothing else. Its id
-	// budget is the tight one: a spectator suppresses no foreign player object, so
-	// every connected client keeps its id and the tail of the last fan is the
-	// documented loss. Only a card that actually got an id may be missing.
+	// A spectator reads the public hand of the landlord and nothing else. Every
+	// real client keeps its id in the scoreboard, so the spectator maps only its
+	// allowed slots and the tail of the last fan is the documented loss. Only a
+	// card that actually got an id may be missing.
 	{
 		CTestInput Test;
 		Test.m_Input.m_VisibleHandCards = 0;
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SPECTATOR, -1, 3, aAllowed);
+		BuildVisualIdMapForSlots(aAllowed, nullptr, -1, Test.m_Input.m_aVisualId);
 		const CProjection Projection = BuildProjection(Session, -1, Test.m_Input);
 		int ExpectedFaces = 0;
 		for(int Index = 0; Index < LandlordHand; Index++)
@@ -427,11 +430,8 @@ TEST(DouDizhuPresentation, RevealedHandIsPublicToEveryViewer)
 
 	// Every seated view: the landlord hand is public, both farmers stay hidden.
 	//
-	// A seated viewer reserves only its own client id, because every foreign player
-	// object is suppressed for it; the projection then owns all 127 remaining ids.
-	// The default CTestInput mirrors a demo instead, which keeps every real client
-	// id free and so drops the tail of the slot order. The map is therefore rebuilt
-	// the way UpdateVisualIds builds it, which is what the table actually runs.
+	// Every real client keeps its id in the scoreboard, so a seated viewer maps
+	// only the slots its own view projects and skips all occupied client ids.
 	for(const int Viewer : {0, 1, 2})
 	{
 		CTestInput Test;
@@ -439,7 +439,10 @@ TEST(DouDizhuPresentation, RevealedHandIsPublicToEveryViewer)
 		Test.m_Input.m_VisibleHandCards = 6;
 		Test.m_Input.m_ViewerClientId = Viewer;
 		bool aOccupied[MAX_CLIENTS] = {};
-		BuildVisualIdMap(aOccupied, Viewer, Test.m_Input.m_aVisualId);
+		aOccupied[0] = aOccupied[1] = aOccupied[2] = true;
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SEATED, Viewer, 3, aAllowed);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId);
 		Test.m_Input.m_aAvatarId[0] = Viewer;
 		for(int Relative = 1; Relative < 3; Relative++)
 		{
@@ -1221,11 +1224,8 @@ TEST(DouDizhuPresentation, BotSeatIsProjectedAsAvatar)
 }
 
 // The slot map must never hand a projected object the id of a client that is
-// actually in the game, and never the id of the viewer itself. A collision would
-// replace a real tee with a card on the viewing client.
-//
-// A normal client only reserves its own id: every foreign player object is
-// suppressed for it, so 127 slots exactly fit the 127 remaining ids.
+// actually in the game, and never the id of the viewer itself. Every real client
+// keeps its stock player object for the scoreboard, so all of its ids are reserved.
 TEST(DouDizhuPresentation, VisualIdMapSkipsOccupiedAndViewer)
 {
 	bool aOccupied[MAX_CLIENTS] = {};
@@ -3994,6 +3994,76 @@ TEST(DouDizhuInput, RoomFireFilterSuppressesUiClicksWithoutGhostShots)
 	}
 }
 
+// Opening the scoreboard (Tab) or any UI focus re-bases the fire filter on the
+// counter the character already accepted instead of clearing it to zero. Clearing
+// it would make CountInput wrap from an even value through odd presses and swing
+// the hammer.
+TEST(DouDizhuInput, RoomFireFilterContinuesFromAcceptedCounter)
+{
+	// An even accepted counter stays unchanged; an odd held counter is closed
+	// forward by one release step without producing a press.
+	{
+		CRoomFireFilter Filter;
+		Filter.ContinueFrom(2);
+		EXPECT_EQ(Filter.Value(), 2);
+		EXPECT_EQ(CountInput(2, Filter.Value()).m_Presses, 0);
+		Filter.ContinueFrom(3);
+		EXPECT_EQ(Filter.Value(), 4);
+		EXPECT_EQ(CountInput(3, Filter.Value()).m_Presses, 0);
+		EXPECT_EQ(CountInput(3, Filter.Value()).m_Releases, 1);
+	}
+	// Wrapping at the top of the counter mask is a release only.
+	{
+		CRoomFireFilter Filter;
+		Filter.ContinueFrom(63);
+		EXPECT_EQ(Filter.Value(), 0);
+		EXPECT_EQ(CountInput(63, Filter.Value()).m_Presses, 0);
+		EXPECT_EQ(CountInput(63, Filter.Value()).m_Releases, 1);
+	}
+	// The full Tab scenario: a world click left the accepted counter at 2, then
+	// the UI gains focus and the raw counter changes to 6. None of these packets
+	// may produce a press.
+	{
+		CRoomFireFilter Filter;
+		Filter.Reset();
+		Filter.UpdatePress(true, true);
+		EXPECT_EQ(Filter.Value(), 1);
+		Filter.UpdatePress(false, false);
+		EXPECT_EQ(Filter.Value(), 2);
+		Filter.ContinueFrom(2);
+		// Focused raw packets never advance the filter; even a raw mismatch is
+		// re-based on the character's accepted counter again.
+		Filter.UpdatePress(false, false);
+		EXPECT_EQ(Filter.Value(), 2);
+		Filter.ContinueFrom(2);
+		EXPECT_EQ(CountInput(2, Filter.Value()).m_Presses, 0);
+		// A UI click after focus is consumed, so it leaves the counter closed.
+		Filter.UpdatePress(false, true);
+		EXPECT_EQ(Filter.Value(), 2);
+		Filter.UpdatePress(false, false);
+		EXPECT_EQ(Filter.Value(), 2);
+		// A fresh gameplay press after focus begins still advances by one.
+		Filter.UpdatePress(true, true);
+		EXPECT_EQ(Filter.Value(), 3);
+		EXPECT_EQ(CountInput(2, Filter.Value()).m_Presses, 1);
+	}
+	// UpdatePress semantics: held press yields odd, single-packet click yields even.
+	{
+		CRoomFireFilter Filter;
+		Filter.ContinueFrom(2);
+		Filter.UpdatePress(true, true);
+		EXPECT_EQ(Filter.Value(), 3);
+		Filter.UpdatePress(false, true);
+		EXPECT_EQ(Filter.Value(), 3);
+		Filter.UpdatePress(false, false);
+		EXPECT_EQ(Filter.Value(), 4);
+		EXPECT_EQ(CountInput(3, Filter.Value()).m_Presses, 0);
+		Filter.UpdatePress(true, false);
+		EXPECT_EQ(Filter.Value(), 6);
+		EXPECT_EQ(CountInput(4, Filter.Value()).m_Presses, 1);
+	}
+}
+
 // The three room hints are captions of the room button, so they share its row
 // instead of floating in the band under the grid. Only the button is hit tested;
 // the bodies are the fully transparent skin and carry nothing but their plate.
@@ -4278,7 +4348,7 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 	}
 
 	// The resource room at its budget: the viewer plus the maximum number of peers
-	// are real clients, and the full 103 entry manifest still fits.
+	// are real clients, and the full 84 entry manifest still fits.
 	{
 		constexpr int Viewer = 5;
 		bool aOccupied[MAX_CLIENTS] = {};
@@ -4293,8 +4363,10 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 		}
 		ASSERT_EQ(Assigned, MAX_RESOURCE_ROOM_PEERS);
 
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::RESOURCE, -1, 3, aAllowed);
 		CProjectionInput Input;
-		BuildVisualIdMap(aOccupied, Viewer, Input.m_aVisualId);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Input.m_aVisualId);
 		Input.m_ViewerClientId = Viewer;
 		Input.m_SeatCount = 3;
 		Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
@@ -4313,8 +4385,8 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 			EXPECT_FALSE(aOccupied[Input.m_aVisualId[CVisualId::ChatHead(Head)]]) << "a chat head took the id of a visible peer";
 	}
 
-	// The lobby at its budget: the viewer plus the maximum number of peers are real
-	// clients, and the thumbnail, both buttons and all three switches still fit.
+	// The lobby at its budget: every mapped view still fits its allowed slots even
+	// with a crowded server, and no object takes an occupied client id.
 	{
 		constexpr int Viewer = 5;
 		bool aOccupied[MAX_CLIENTS] = {};
@@ -4329,8 +4401,10 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 		}
 		ASSERT_EQ(Assigned, MAX_LOBBY_ROOM_PEERS);
 
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::LOBBY, -1, 3, aAllowed);
 		CTestInput Test;
-		BuildVisualIdMap(aOccupied, Viewer, Test.m_Input.m_aVisualId);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId);
 		Test.m_Input.m_ViewerClientId = Viewer;
 		Test.m_Input.m_SeatCount = 3;
 		Test.m_Input.m_aButtons[1] = true;
@@ -4350,6 +4424,93 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 			EXPECT_FALSE(aOccupied[Tee.m_Id]) << "a lobby object took the id of a visible peer";
 		for(int Head = 0; Head < CVisualId::CHAT_HEADS; Head++)
 			EXPECT_FALSE(aOccupied[Test.m_Input.m_aVisualId[CVisualId::ChatHead(Head)]]) << "a chat head took the id of a visible peer";
+	}
+}
+
+// The per-view allowed slot sets must keep their exact counts, call out no slot
+// of another view, and leave unused table slots unassigned so they do not spend
+// client ids that belong to real players in the scoreboard.
+TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
+{
+	const auto CountAllowed = [](const bool *pAllowed) {
+		int Count = 0;
+		for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+			Count += pAllowed[Slot] ? 1 : 0;
+		return Count;
+	};
+	// Seated view: own hand, played, 4 buttons, hint, bottom, 2 seat labels, own
+	// label, table leave, 2 opponent avatars, 4 chat heads, 6 spectator slots,
+	// delegate button, 2 x 20 opponent backs = 105 slots (with 3 seats).
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 105);
+		EXPECT_TRUE(aAllowed[CVisualId::OwnCard(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::DelegateButton()]);
+		EXPECT_FALSE(aAllowed[CVisualId::Avatar(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::Avatar(1)]);
+		EXPECT_TRUE(aAllowed[CVisualId::Avatar(2)]);
+		EXPECT_FALSE(aAllowed[CVisualId::SeatToggle(2)]);
+		EXPECT_FALSE(aAllowed[CVisualId::OpponentBack(0, 1)]);
+		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(1, 0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)]);
+	}
+	// Spectator view: played, 1 button, bottom, 3 labels, 3 avatars, 4 chat, 6
+	// watcher slots, 3 x 20 backs = 100 slots.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SPECTATOR, -1, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 100);
+		EXPECT_FALSE(aAllowed[CVisualId::OwnCard(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::Avatar(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(0, 0)]);
+	}
+	// Lobby: 3 avatars, 2 buttons, 3 toggles, 4 chat heads = 12.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::LOBBY, -1, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 12);
+	}
+	// Resource: 84 grid entries + 3 hints + 1 button + 4 chat heads = 92.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::RESOURCE, -1, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 92);
+	}
+	// Verification: 8 candidates + 4 code cards + 1 button + 4 text lines + 4 chat = 21.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::VERIFICATION, -1, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 21);
+	}
+	// Language: 2 options + 4 chat = 6.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::LANGUAGE, -1, 3, aAllowed);
+		EXPECT_EQ(CountAllowed(aAllowed), 6);
+	}
+	// BuildVisualIdMapForSlots sets every unused slot to -1 and hands out ids in
+	// ascending slot order, skipping reserved ids and the viewer.
+	{
+		bool aReserved[MAX_CLIENTS] = {};
+		aReserved[0] = true;
+		aReserved[1] = true;
+		aReserved[2] = true;
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
+		int aMap[CVisualId::COUNT] = {};
+		BuildVisualIdMapForSlots(aReserved, aAllowed, 0, aMap);
+		for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+		{
+			if(!aAllowed[Slot])
+				EXPECT_EQ(aMap[Slot], -1) << "unused slot " << Slot << " kept an id";
+			else
+				EXPECT_GE(aMap[Slot], 0) << "allowed slot " << Slot << " lost its id";
+		}
+		// With 3 reserved ids (0..2), the lowest allowed free ids start at 3.
+		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], 3);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], 4);
+		EXPECT_GE(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], 0);
 	}
 }
 

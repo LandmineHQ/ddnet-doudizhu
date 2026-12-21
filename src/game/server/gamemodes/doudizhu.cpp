@@ -374,7 +374,9 @@ void CGameControllerDouDizhu::OnReset()
 		m_aLastInput[Client] = {};
 		m_aFireHeld[Client] = false;
 		m_aUiFocusHeld[Client] = false;
-		m_aRoomFireFilter[Client].Reset();
+		// Old characters were reset above; a fresh one starts from the last raw
+		// player input, so re-base on that value instead of clearing to zero.
+		RebaseRoomFireFilter(Client);
 		m_aInputClickGate[Client].Reset();
 		m_aInputHoldGate[Client].Reset();
 		EndDrag(Client);
@@ -453,41 +455,46 @@ void CGameControllerDouDizhu::EndDrag(int ClientId)
 	std::fill(std::begin(m_aDragVisited[ClientId]), std::end(m_aDragVisited[ClientId]), false);
 }
 
-// Fills m_aVisualId for one viewer. A projected object may reuse the id of a
-// real client as long as that client's own player object is suppressed for this
-// viewer, which is what SnapPlayer does for every foreign client. Only the
-// viewer itself always keeps its real id, because the stock path snaps it.
-//
-// The two walkable rooms forward the real player objects of the peers standing in
-// the same room, so their ids have to stay free. Those peers are reserved here by
-// the same rule SnapPlayer / SnapCharacter use, which means the slot map never
-// hands out an id that a visible peer already occupies.
+// Fills m_aVisualId for one viewer. SnapPlayer forwards the stock player object
+// of every ingame client so the scoreboard lists everyone, so a projected object
+// must never take the id of an occupied client slot: a duplicate ClientInfo or
+// PlayerInfo in one snapshot would replace that person's own entry. Only the
+// slots the current view can project are mapped; the unused table slots stay -1
+// so they do not consume ids that belong to real players.
 void CGameControllerDouDizhu::UpdateVisualIds(int ViewerClientId)
 {
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
-		m_aClientOccupied[Client] = false;
-	if(ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS && GameServer()->m_apPlayers[ViewerClientId] != nullptr)
+		m_aClientOccupied[Client] = GameServer()->m_apPlayers[Client] != nullptr && Server()->ClientIngame(Client);
+	const int ViewerSeat = ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS ? m_Session.SeatOfClient(ViewerClientId) : -1;
+	EVisualView View = EVisualView::SPECTATOR;
+	if(ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS)
 	{
-		m_aClientOccupied[ViewerClientId] = true;
-		// The room peers of this viewer are the only foreign clients that keep
-		// their stock player and character objects, so they are the only foreign
-		// ids that a projected object must not take.
-		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		switch(m_aFlow[ViewerClientId])
 		{
-			if(Client == ViewerClientId)
-				continue;
-			if(IsVisibleRoomPeer(ViewerClientId, Client))
-				m_aClientOccupied[Client] = true;
+		case EClientFlow::SEATED:
+			View = ViewerSeat >= 0 ? EVisualView::SEATED : EVisualView::SPECTATOR;
+			break;
+		case EClientFlow::LOBBY:
+			View = EVisualView::LOBBY;
+			break;
+		case EClientFlow::RESOURCE:
+			View = EVisualView::RESOURCE;
+			break;
+		case EClientFlow::VERIFICATION:
+			View = EVisualView::VERIFICATION;
+			break;
+		case EClientFlow::LANGUAGE:
+			View = EVisualView::LANGUAGE;
+			break;
+		case EClientFlow::SPECTATOR:
+		default:
+			View = EVisualView::SPECTATOR;
+			break;
 		}
 	}
-	// A demo has no local tee and no suppressed players, so every real id has to
-	// stay free for the stock path.
-	if(ViewerClientId < 0)
-	{
-		for(int Client = 0; Client < MAX_CLIENTS; Client++)
-			m_aClientOccupied[Client] = GameServer()->m_apPlayers[Client] != nullptr;
-	}
-	BuildVisualIdMap(m_aClientOccupied, ViewerClientId, m_aVisualId);
+	bool aAllowed[CVisualId::COUNT] = {};
+	BuildAllowedVisualSlots(View, ViewerSeat, m_Session.SeatCount(), aAllowed);
+	BuildVisualIdMapForSlots(m_aClientOccupied, aAllowed, ViewerClientId, m_aVisualId);
 	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 		m_ProjectionInput.m_aVisualId[Slot] = m_aVisualId[Slot];
 	if(ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS)
@@ -1946,6 +1953,14 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	const int ClientId = pPlayer->GetCid();
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return;
+	const auto AnnounceJoin = [&]() {
+		if(Server()->ClientPrevIngame(ClientId))
+			return;
+		char aBuf[512];
+		str_format(aBuf, sizeof(aBuf), "'%s' entered and joined the %s", Server()->ClientName(ClientId),
+			GetTeamName(pPlayer->GetTeam()));
+		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1);
+	};
 
 	// A reconnecting client starts from a clean input edge state: an edge left
 	// over from the previous connection would fire a click on the first frame.
@@ -2014,6 +2029,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	if(Server()->IsSixup(ClientId))
 	{
 		pPlayer->SetTeam(TEAM_SPECTATORS, false);
+		AnnounceJoin();
 		SayLang(ClientId, "doudizhu currently requires a DDNet 0.6 client.", "斗地主目前需要 DDNet 0.6 客户端。");
 		return;
 	}
@@ -2024,6 +2040,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	if(!Server()->ClientSupportsServerMaxClients(ClientId))
 	{
 		pPlayer->SetTeam(TEAM_SPECTATORS, false);
+		AnnounceJoin();
 		SayLang(ClientId, "doudizhu needs a DDNet client that supports 128 players.", "斗地主需要支持 128 人的 DDNet 客户端。");
 		log_info("doudizhu", "client rejected, no 128 player support; client_id=%d", ClientId);
 		return;
@@ -2034,6 +2051,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	// from that character, so the client would have nothing to aim from and no
 	// cursor to press the lobby buttons with.
 	pPlayer->SetTeam(TEAM_RED, false);
+	AnnounceJoin();
 	Teams().SetForceCharacterTeam(ClientId, TEAM_SUPER);
 
 	// A fresh connection is a player who is there. The stock default marks a
@@ -2158,6 +2176,11 @@ void CGameControllerDouDizhu::OnCharacterSpawn(CCharacter *pChr)
 	pChr->SetVelocity(vec2(0.0f, 0.0f));
 	UpdateCharacterInteraction(pChr, ClientId >= 0 && ClientId < MAX_CLIENTS ? m_aFlow[ClientId] : EClientFlow::LOBBY);
 	pChr->SetWeapon(WEAPON_HAMMER);
+	// The new character starts from the last raw player input. Re-base the room
+	// filter on that accepted counter so the first filtered packet is not read as
+	// a wrapping press edge.
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		m_aRoomFireFilter[ClientId].ContinueFrom(pChr->GetLatestInputFire());
 }
 
 void CGameControllerDouDizhu::UpdateCharacterInteraction(CCharacter *pChr, EClientFlow Flow) const
@@ -2279,17 +2302,13 @@ int CGameControllerDouDizhu::SnapPlayerScore(int SnappingClient, CPlayer *pPlaye
 
 bool CGameControllerDouDizhu::SnapPlayer(int SnappingClient, CPlayer *pPlayer) const
 {
-	if(SnappingClient < 0)
-		return true;
-	if(Server()->IsSixup(SnappingClient))
-		return true;
-	if(pPlayer == nullptr)
-		return true;
-	if(pPlayer->GetCid() == SnappingClient)
-		return true;
-	// A peer standing in the same walkable room keeps its own player object, so
-	// the name plate and the scoreboard entry of that person stay correct.
-	return IsVisibleRoomPeer(SnappingClient, pPlayer->GetCid());
+	(void)SnappingClient;
+	(void)pPlayer;
+	// Every real player keeps the stock player object in every snapshot so the
+	// scoreboard lists all connected players, including those still answering
+	// the card code. Projected objects use TEAM_BLUE and stay out of both the
+	// player list and the spectator list.
+	return true;
 }
 
 bool CGameControllerDouDizhu::SnapCharacter(int SnappingClient, CCharacter *pCharacter) const
@@ -2330,11 +2349,11 @@ bool CGameControllerDouDizhu::IsWalkableRoomClient(int ClientId, EClientFlow Flo
 	return m_aFlow[ClientId] == Flow;
 }
 
-// The peers of one room are its lowest eligible client ids, so the visible set is
-// the same for every viewer of that room and the last arrival is the one that
-// stays hidden when the budget is spent. IsRoomPeerVisible is the shared rule:
-// UpdateVisualIds reserves the ids it selects and SnapPlayer / SnapCharacter
-// forward exactly those peers, which keeps the two paths from disagreeing.
+// The peers of one room are its lowest eligible client ids, so the visible
+// character set is the same for every viewer of that room and the last arrival
+// is the one that stays hidden when the budget is spent. SnapCharacter forwards
+// exactly those peers' real characters, so the same rule keeps every viewer's
+// walkable room coherent.
 bool CGameControllerDouDizhu::IsVisibleRoomPeer(int ViewerClientId, int OtherClientId) const
 {
 	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
@@ -2809,9 +2828,9 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 		// Relative seat 0 is the viewer's own tee. The stock client keeps that one
 		// on the real path, because it derives the eye angle from its own input and
 		// resends its name and skin when the local id changes. Every other seat is a
-		// projected object with a reserved slot: SnapPlayer and SnapCharacter
-		// suppress the real object, so reusing a real client id here would replace
-		// that player's own client information with an avatar.
+		// projected object with a reserved slot: SnapCharacter suppresses the real
+		// character and UpdateVisualIds reserves the real client id, so reusing it
+		// here would replace that player's own client information with an avatar.
 		m_ProjectionInput.m_aAvatarId[0] = m_Session.ClientInSeat(ViewerSeat);
 		for(int Relative = 1; Relative < m_Session.SeatCount(); Relative++)
 		{
@@ -3810,14 +3829,15 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 			m_aInputHoldGate[ClientId].RequireRelease();
 			m_aUiFocusHeld[ClientId] = true;
 		}
-		m_aRoomFireFilter[ClientId].Reset();
+		// A menu or the chat must not walk the tee either: the keys belong to the
+		// interface while it has focus.
+		RebaseRoomFireFilter(ClientId);
 		// A jump that starts while the interface has focus is not a table action,
 		// but it is still a visible move of the watcher behind the interface.
 		if((m_aLastInput[ClientId].m_Jump & 1) == 0 && (pInput->m_Jump & 1) != 0)
 			m_aSpectatorJumpTick[ClientId] = Server()->Tick();
-		// A menu or the chat must not walk the tee either: the keys belong to the
-		// interface while it has focus.
 		ClearMovementInput(pInput);
+		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
 		m_aLastInput[ClientId] = *pInput;
 		return true;
 	}
@@ -3866,16 +3886,21 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
+	const bool FireDown = (pInput->m_Fire & 1) != 0;
 	if(Walking && FlowAllowsMovement(m_aFlow[ClientId]))
 	{
-		m_aRoomFireFilter[ClientId].Update(Previous, *pInput, ConsumedByUi);
+		// Only a gameplay press confirmed by the click gate advances the output
+		// counter. Raw CountInput against a neutralised cached packet would replay
+		// the counter change made while the UI had focus as a hammer swing.
+		m_aRoomFireFilter[ClientId].UpdatePress(FirePressed && !ConsumedByUi, FireDown);
 		NeutralizeRoomInput(pInput);
 		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
 	}
 	else
 	{
-		m_aRoomFireFilter[ClientId].Reset();
+		RebaseRoomFireFilter(ClientId);
 		ClearMovementInput(pInput);
+		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
 	}
 	return true;
 }
@@ -4088,12 +4113,13 @@ bool CGameControllerDouDizhu::RouteChat(int ChatterClientId, int Team, const cha
 // Emoticons of a projected person. The stock message names one client id, so a
 // receiver that renders the speaker under a reserved visual id needs the bubble
 // under the id that object was snapped with: a seat avatar of the table or lobby
-// view, a mirrored spectator avatar on the outer arc (including a spectator's
+// view or a mirrored spectator avatar on the outer arc (including a spectator's
 // own arc avatar, because their real tee is hidden behind a transparent skin at
-// the table centre), or a walkable room peer whose real tee is snapped. A
-// receiver that does not render the speaker must not get the real id, because
-// that id may be borrowed by an unrelated projected object; the message is
-// dropped instead.
+// the table centre). A speaker in a walkable room keeps the stock path only for
+// receivers that actually snap the speaker's real character; a player object
+// alone draws no tee. A receiver that does not render the speaker drops the
+// message, because its real id belongs to the speaker's scoreboard entry and no
+// projected object may borrow it.
 bool CGameControllerDouDizhu::RouteEmoticon(int ChatterClientId, int Emoticon, int TargetClientId)
 {
 	if(ChatterClientId < 0 || ChatterClientId >= MAX_CLIENTS)
@@ -4109,7 +4135,8 @@ bool CGameControllerDouDizhu::RouteEmoticon(int ChatterClientId, int Emoticon, i
 	const bool ReceiverSeesSpectators = m_aFlow[TargetClientId] == EClientFlow::SPECTATOR || m_aFlow[TargetClientId] == EClientFlow::SEATED;
 	const bool ReceiverSeesSeats = m_aFlow[TargetClientId] == EClientFlow::SPECTATOR || m_aFlow[TargetClientId] == EClientFlow::SEATED ||
 		m_aFlow[TargetClientId] == EClientFlow::LOBBY;
-	const bool ReceiverSnapsRealSender = pChatter != nullptr && SnapPlayer(TargetClientId, pChatter);
+	CCharacter *pChatterCharacter = pChatter != nullptr ? pChatter->GetCharacter() : nullptr;
+	const bool ReceiverSnapsRealSender = pChatterCharacter != nullptr && SnapCharacter(TargetClientId, pChatterCharacter);
 	const doudizhu::CEmoticonRouteResult Result = doudizhu::ResolveEmoticonRoute(ChatterClientId, SenderIsSpectator, SenderIsSeated,
 		TargetClientId, ReceiverSeesSpectators, ReceiverSeesSeats, ReceiverSnapsRealSender, m_aEmoticonRoutes[TargetClientId]);
 	if(Result.m_Action == doudizhu::EEmoticonRouteAction::STOCK)
@@ -4157,9 +4184,9 @@ void CGameControllerDouDizhu::SnapChatIdentity(int Id, const doudizhu::CVisualId
 	PlayerInfo.m_Local = 0;
 	PlayerInfo.m_ClientId = Id;
 	// Any player info marks the client active, which is what the chat name and
-	// the tee preview need. TEAM_SPECTATORS keeps the stand-in out of the red
-	// team scoreboard, where it is not a player of the table.
-	PlayerInfo.m_Team = TEAM_SPECTATORS;
+	// the tee preview need. TEAM_BLUE keeps the stand-in out of both the red
+	// player section and the spectator section of the scoreboard.
+	PlayerInfo.m_Team = TEAM_BLUE;
 	PlayerInfo.m_Score = 0;
 	PlayerInfo.m_Latency = 0;
 	Server()->SnapNewItem(Id, PlayerInfo);
@@ -4874,7 +4901,7 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 	// cursor in the new view.
 	EndDrag(ClientId);
 	m_aFireHeld[ClientId] = false;
-	m_aRoomFireFilter[ClientId].Reset();
+	// Re-base the room filter after ResetInput() closed any held fire state.
 	m_aInputClickGate[ClientId].RequireRelease();
 	m_aInputHoldGate[ClientId].RequireRelease();
 	if(CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId])
@@ -4887,6 +4914,7 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 			pChr->ResetInput();
 		}
 	}
+	RebaseRoomFireFilter(ClientId);
 	log_info("doudizhu", "flow change; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(Flow),
 		doudizhu::RegionName(m_aRegion[ClientId]));
 }
@@ -5550,7 +5578,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	m_aFireHeld[ClientId] = false;
 	m_aUiFocusHeld[ClientId] = false;
 	m_aLastInput[ClientId] = {};
-	m_aRoomFireFilter[ClientId].Reset();
+	RebaseRoomFireFilter(ClientId);
 	m_aLastLoggedAfk[ClientId] = -1;
 	m_aInputClickGate[ClientId].Reset();
 	m_aInputHoldGate[ClientId].Reset();
@@ -6255,6 +6283,31 @@ void CGameControllerDouDizhu::UpdateLookTarget(int Seat, const vec2 &ViewerRelat
 	m_aLookTarget[Seat].m_Y = ViewerRelativeTarget.y;
 }
 
+// Last fire counter the client's character accepted, or the last raw player
+// input when no live character exists yet. The room filter is re-based on this
+// value so clearing between views never makes CountInput wrap through odd values.
+int CGameControllerDouDizhu::CharacterInputFire(int ClientId) const
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return 0;
+	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
+	if(pPlayer == nullptr)
+		return 0;
+	const CCharacter *pCharacter = pPlayer->GetCharacter();
+	if(pCharacter != nullptr)
+		return pCharacter->GetLatestInputFire();
+	// Without a live character the next one is constructed from the last raw
+	// player input; matching that counter keeps its first filtered packet safe.
+	return GameServer()->GetLastPlayerInput(ClientId).m_Fire;
+}
+
+void CGameControllerDouDizhu::RebaseRoomFireFilter(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	m_aRoomFireFilter[ClientId].ContinueFrom(CharacterInputFire(ClientId));
+}
+
 bool CGameControllerDouDizhu::FilterPlayerInput(int ClientId, CNetObj_PlayerInput *pInput)
 {
 	if(pInput == nullptr)
@@ -6270,8 +6323,12 @@ bool CGameControllerDouDizhu::FilterPlayerInput(int ClientId, CNetObj_PlayerInpu
 	// not an action, and the hit tests read it from the controller's own copy.
 	if(HasUiFocus(pInput->m_PlayerFlags) || !FlowAllowsMovement(m_aFlow[ClientId]))
 	{
-		m_aRoomFireFilter[ClientId].Reset();
+		// Continue from the fire counter the character already accepted instead
+		// of zeroing it: CountInput over the cleared gap d0..0 wraps through
+		// every odd value and makes the hammer swing when Tab opens the scoreboard.
+		RebaseRoomFireFilter(ClientId);
 		NeutralizeFixedViewInput(pInput);
+		pInput->m_Fire = m_aRoomFireFilter[ClientId].Value();
 	}
 	else
 	{
@@ -6579,13 +6636,13 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		CNetObj_PlayerInfo PlayerInfo = {};
 		PlayerInfo.m_Local = 0;
 		PlayerInfo.m_ClientId = Tee.m_Id;
-		// Avatars use the red team so they appear in the player section of the
-		// scoreboard; cards and buttons use blue so they do not. A spectator is a
-		// person of the view but never a seat of the table, so it is listed as a
-		// spectator rather than as a player.
+		// Every projected object uses TEAM_BLUE so the stock scoreboard, which
+		// lists TEAM_RED and TEAM_SPECTATORS, never shows cards, buttons, avatars
+		// or watcher copies. Real players are sent by CPlayer::Snap under their
+		// own ids.
 		const bool IsTablePerson = Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR;
 		const bool IsSpectatorPerson = Tee.m_Role == EVisualRole::SPECTATOR_AVATAR;
-		PlayerInfo.m_Team = IsTablePerson ? TEAM_RED : (IsSpectatorPerson ? TEAM_SPECTATORS : TEAM_BLUE);
+		PlayerInfo.m_Team = TEAM_BLUE;
 		PlayerInfo.m_Score = Tee.m_Score;
 		PlayerInfo.m_Latency = 0;
 		Server()->SnapNewItem(Tee.m_Id, PlayerInfo);
@@ -6777,7 +6834,7 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 		// the same `LookDirection` call the projection uses. Its weapon is -1
 		// because the modifier hides it, and its name and skin come from the seat
 		// identity, which is what the stock client info of that player carries.
-		if(Tee.m_Role == EVisualRole::AVATAR && Tee.m_RelativeSeat == 0)
+		if(Tee.m_Role == EVisualRole::AVATAR && Tee.m_RelativeSeat == 0 && Tee.m_Id == ViewerClientId)
 		{
 			float TargetX = 0.0f, TargetY = 1.0f;
 			if(m_aLookTarget[Tee.m_Seat].m_Valid)
@@ -6789,6 +6846,8 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 				if(LookSeat >= 0)
 					LookDirection(0, RelativeSeat(LookSeat, ViewerSeat, m_Session.SeatCount()), &TargetX, &TargetY);
 			}
+			const int Team = ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS && GameServer()->m_apPlayers[ViewerClientId] != nullptr ?
+				GameServer()->m_apPlayers[ViewerClientId]->GetTeam() : TEAM_BLUE;
 			str_format(aBuffer, sizeof(aBuffer),
 				"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 				Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,
@@ -6796,15 +6855,14 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 				round_to_int(TargetX * AIM_QUANTIZATION), round_to_int(TargetY * AIM_QUANTIZATION),
 				round_to_int(angle(vec2(TargetX, TargetY)) * 256.0f),
 				Tee.m_aName, Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default", -1,
-				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, TEAM_RED, Tee.m_Score,
+				0, m_aFreezeStart[Tee.m_Seat], m_aFreezeEnd[Tee.m_Seat], 0, Team, Tee.m_Score,
 				0, 0, Tee.m_Emote, 0, VerificationRound, SelectionCount, SeatRevealed(Tee));
 			io_write(File, aBuffer, str_length(aBuffer));
 			continue;
 		}
 
 		const bool IsSpectatorPerson = Tee.m_Role == EVisualRole::SPECTATOR_AVATAR;
-		const int Team = IsSpectatorPerson ? TEAM_SPECTATORS :
-			(Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR ? TEAM_RED : TEAM_BLUE);
+		const int Team = TEAM_BLUE;
 		str_format(aBuffer, sizeof(aBuffer),
 			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 			Tick, VisualRoleName(Tee.m_Role), Tee.m_Slot, Tee.m_Id, Tee.m_Seat, Tee.m_RelativeSeat, Tee.m_CardIndex,

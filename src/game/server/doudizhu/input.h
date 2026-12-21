@@ -147,7 +147,38 @@ class CRoomFireFilter
 
 public:
 	void Reset() { m_OutFire = 0; }
+	// Re-bases the output on a counter that was already fed to the character.
+	// A held odd counter is closed forward by one step (a release, never a
+	// press); an even counter is kept unchanged. Clearing the counter instead
+	// would make CountInput wrap through odd values and fire the hammer.
+	void ContinueFrom(int Fire)
+	{
+		m_OutFire = Fire & INPUT_STATE_MASK;
+		CloseHeld();
+	}
+	// Ends a held odd state with a single forward release step without creating
+	// a press edge, and without resetting an even counter to zero.
+	void CloseHeld()
+	{
+		if((m_OutFire & 1) != 0)
+			m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+	}
 	int Value() const { return m_OutFire; }
+
+	// Advances only on a gameplay press already confirmed by the click gate.
+	// FireDown is the raw low bit of the packet: a held press produces an odd
+	// output, a press released inside one packet advances by two.
+	void UpdatePress(bool Pressed, bool FireDown)
+	{
+		if(Pressed)
+		{
+			CloseHeld();
+			m_OutFire = (m_OutFire + (FireDown ? 1 : 2)) & INPUT_STATE_MASK;
+			return;
+		}
+		if(!FireDown)
+			CloseHeld();
+	}
 
 	void Update(const CNetObj_PlayerInput &Previous, const CNetObj_PlayerInput &Current, bool ConsumedByUi)
 	{
@@ -156,19 +187,17 @@ public:
 		{
 			// The click belonged to a UI button: never fire and never leave an odd
 			// held state that the release packet could turn into an edge.
-			if((m_OutFire & 1) != 0)
-				m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+			CloseHeld();
 			return;
 		}
 		if(Presses > 0)
 		{
-			if((m_OutFire & 1) != 0)
-				m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+			CloseHeld();
 			m_OutFire = (m_OutFire + ((Current.m_Fire & 1) != 0 ? 1 : 2)) & INPUT_STATE_MASK;
 			return;
 		}
-		if((Current.m_Fire & 1) == 0 && (m_OutFire & 1) != 0)
-			m_OutFire = (m_OutFire + 1) & INPUT_STATE_MASK;
+		if((Current.m_Fire & 1) == 0)
+			CloseHeld();
 	}
 };
 

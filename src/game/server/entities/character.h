@@ -274,6 +274,10 @@ public:
 	void SetNinjaCurrentMoveTime(int CurrentMoveTime) { m_Core.m_Ninja.m_CurrentMoveTime = CurrentMoveTime; }
 
 	int GetLastAction() const { return m_LastAction; }
+	// Read only view of the fire counter the character last accepted. The room
+	// filter re-bases on this value when a view changes or UI gains focus, so
+	// the counter is never cleared back to zero in front of CountInput.
+	int GetLatestInputFire() const { return m_LatestInput.m_Fire; }
 	bool IsIdle() const { return !m_SavedInput.m_Direction && !m_SavedInput.m_Hook && !m_SavedInput.m_Jump && !(m_SavedInput.m_Fire & 1); }
 
 	bool HasTelegunGun() const { return m_Core.m_HasTelegunGun; }
