@@ -11,6 +11,59 @@ bool IsSeatDriven(bool Bot, bool Handoff, bool Delegate)
 	return Bot || Handoff || Delegate;
 }
 
+bool SeatWonSettlement(const CSettleResult &Result, int Seat)
+{
+	if(!Result.m_Valid || Seat < 0 || Seat >= TABLE_SEATS)
+		return false;
+	if(Result.m_LandlordSeat < 0 || Result.m_LandlordSeat >= TABLE_SEATS)
+		return false;
+	const bool IsLandlord = Seat == Result.m_LandlordSeat;
+	return IsLandlord == Result.m_LandlordWon;
+}
+
+void ResetVictoryTrailEligibility(bool *pEligible, int ClientCount)
+{
+	if(pEligible == nullptr || ClientCount <= 0)
+		return;
+	for(int Client = 0; Client < ClientCount; Client++)
+		pEligible[Client] = false;
+}
+
+void ClearVictoryTrailEligibility(bool *pEligible, int ClientCount, int ClientId)
+{
+	if(pEligible == nullptr || ClientId < 0 || ClientId >= ClientCount)
+		return;
+	pEligible[ClientId] = false;
+}
+
+bool IsVictoryTrailEligible(const bool *pEligible, int ClientCount, int ClientId)
+{
+	if(pEligible == nullptr || ClientId < 0 || ClientId >= ClientCount)
+		return false;
+	return pEligible[ClientId];
+}
+
+void ReplaceVictoryTrailEligibility(bool *pEligible, int ClientCount, const CSettleResult &Result,
+	int SeatCount, const int *pSeatClients, const bool *pSeatBots)
+{
+	if(pEligible == nullptr || ClientCount <= 0)
+		return;
+	ResetVictoryTrailEligibility(pEligible, ClientCount);
+	if(!Result.m_Valid || pSeatClients == nullptr || SeatCount <= 0)
+		return;
+	for(int Seat = 0; Seat < SeatCount && Seat < TABLE_SEATS; Seat++)
+	{
+		const int ClientId = pSeatClients[Seat];
+		if(ClientId < 0 || ClientId >= ClientCount)
+			continue;
+		if(pSeatBots != nullptr && pSeatBots[Seat])
+			continue;
+		if(!SeatWonSettlement(Result, Seat))
+			continue;
+		pEligible[ClientId] = true;
+	}
+}
+
 EBotLevel ResolveBotLevel(int Override, uint32_t RandomBits)
 {
 	switch(Override)

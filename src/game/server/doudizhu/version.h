@@ -10,7 +10,7 @@
 // This header is server only on purpose: the join messages and `/info` read it,
 // while the client side of the repository is not part of this mod and must stay
 // untouched.
-#define DOUDIZHU_VERSION "v0.0.1-beta16"
+#define DOUDIZHU_VERSION "v0.0.1-beta17"
 #define DOUDIZHU_VERSION_LABEL "Dou Dizhu " DOUDIZHU_VERSION " / DDNet " GAME_RELEASE_VERSION
 
 // The skin host is also the documentation site. The join messages fall back to

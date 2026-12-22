@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta16`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta17`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -130,6 +130,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
 - 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
+- 投影武器与攻击动画：所有投影对象在 `SnapProjection` 中统一写 `m_Weapon = -1`、`m_AttackTick = 0`，`WriteProjectionFile` 的转储列同步为 `-1`/`0`；`AppendSpectators` 不把 `CSpectatorVisual` 的武器或攻击帧复制进 `CVisualTee`。`UpdateSpectatorVisuals` 只同步旁观者的朝向、跳跃与眼表情，不读取真实角色的 `GetActiveWeapon()`/`GetAttackTick()`，避免从大厅带入的锤子、手枪或攻击动画出现在旁观头像上；真实玩家在可走动大厅中的武器库存与能力不受影响。
+- 胜者尾迹资格：`m_aVictoryTrailEligible` 是纯内存、绑定当前 `client id` 的单次资格，不写数据库、不按昵称恢复。只有当 `SeatWonSettlement` 判定为该手获胜阵营（地主胜仅地主一人，农民胜两名农民）且仍坐在本手本人座位上的真实连接，才会在 `FlushPointsSettlement()` 首次拿到有效 `SettleResult` 时获得资格；已 handoff 给 AI 的座位和 bot 不授予。`CaptureHandOwners()` 在新一手开始时先 `ClearVictoryTrails()`，`OnPlayerConnect`、`OnPlayerDisconnect`（位于 handoff 之前）、`HandOffSeat`、`ResetClientFlow` 与 `OnReset` 都会清除对应或全部资格，因此旧胜者断线后即使服务器推进多手再回来、或换人复用同一 `client id`，都不会恢复尾迹。服务端 `SetInvincible(true)` 的冻结/伤害/无尽跳跃保护保持开启，`ModifyCharacterSnapshot` 只对真实角色快照的 `DDNetCharacter::m_Flags` 过滤 `CHARACTERFLAG_INVINCIBLE`，使客户端的 `TEE_EFFECT_SPARKLE` 星光尾迹只画给上一手获胜者；投影对象从不自带该标记。
 - 准备爱心：`LOBBY` 阶段已准备座位旁显示原生 `POWERUP_HEALTH`（`CReadyHeartEntity`，`PICKUPFLAG_NO_PREDICT`，无碰撞、无 tick、不占 `CVisualId`），AI 座位默认已准备直接显示；位置由 `ReadyHeartPositionForViewer` 按 `SnappingClient` 视角旋转（桌面/旁观用 `RelativeSeat`，大厅缩略图用 `LobbySeatOffset`），只在 `LOBBY` 投影，不传其他流程/不支持的客户端。
 - 准备与牌局广播：Ready/AI 准备与牌局动作广播走独立通知游标与每 tick 单条队列（上限 64），按接收者语言 `SendBroadcast` 给 `LOBBY`/`SEATED`/`SPECTATOR` 真实客户端；叫分/抢地主/明牌/加倍/炸弹/火箭附带当前公共倍数，`SessionDisplayMultiplier` 在 `BIDDING` 阶段补入 `HighestBid()`，农民加倍只写本方底注 ×2。`Settle()` 提前递增 `HandIndex` 而 `ActionHistory` 稍后才清空，通知游标需用 `ScanNoticeActions` 避免结算重放与下一手漏播，不要照搬音频游标的 HandIndex 重置逻辑。
 - 出牌提示占第四个按钮槽 `BUTTON_SLOT_3`，即 `CLayout::ButtonOffset` 给出的 x = +192、y = `BUTTON_Y`（+90），与 Play/Pass/Double 同一排。该槽在 `BIDDING` 阶段是 `NoBid`，两个阶段互斥，因此复用而不新增槽位。只在 `PLAYING` 且 `ViewerActs` 且 `!m_Session.IsRoundOpen()` 时点亮：自己领出这一轮时没有可跟的牌。图案是清单中的 `ddz1_button_hint`。提示只改选中状态、不出牌，所以绘制与命中测试仍共用 `ButtonPosition`，地图 quads 不需要改。

@@ -132,7 +132,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta16 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta17 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +144,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta16 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta17 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -336,6 +336,7 @@ void CGameControllerDouDizhu::OnReset()
 	m_aSubmittedHandId[0] = '\0';
 	m_HandSettled = false;
 	m_HandSettle = doudizhu::CSettleResult{};
+	ClearVictoryTrails();
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
 	m_TestInputCooldown = 0;
@@ -1687,6 +1688,12 @@ void CGameControllerDouDizhu::Tick()
 		}
 	}
 
+	// A hand can start inside this tick's drivers (auto ready, bot fill or the
+	// acceptance driver), after the capture at the top of Tick already ran.
+	// Capture again so the hand identity, owners and the cleared victory trail
+	// are in place before any snapshot of this tick is built.
+	CaptureHandOwners();
+
 	// The flow of every client has to follow the facts after the session moved:
 	// a seat that was just taken or released, a room that just finished loading
 	// and a hand that just settled all change what the client has to see.
@@ -1962,6 +1969,9 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 		GameServer()->SendChat(-1, TEAM_ALL, aBuf, -1);
 	};
 
+	// A new connection never inherits the sparkle trail of a previous occupant
+	// of this client id; eligibility belongs to the connection, not to a name.
+	ClearVictoryTrail(ClientId);
 	// A reconnecting client starts from a clean input edge state: an edge left
 	// over from the previous connection would fire a click on the first frame.
 	EndDrag(ClientId);
@@ -2085,6 +2095,10 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 		IGameController::OnPlayerDisconnect(pPlayer, pReason);
 		return;
 	}
+
+	// Disconnecting ends the sparkle trail immediately. Clearing before the
+	// handoff keeps a server-finished seat from awarding this connection later.
+	ClearVictoryTrail(ClientId);
 
 	// A seat that a client leaves mid hand is finished by the server, so the
 	// remaining players keep a running table. The handoff keeps the hand, the seat
@@ -2387,6 +2401,14 @@ void CGameControllerDouDizhu::ModifyCharacterSnapshot(int SnappingClient, CChara
 	if(pDDNet == nullptr)
 		return;
 
+	// The client draws its star trail from CHARACTERFLAG_INVINCIBLE. The
+	// character keeps invincible logic enabled for freeze, damage and jump
+	// protection; only the snapshot bit is limited to the current connection
+	// that won the last settled hand. Projected objects never set this flag.
+	if(CharClientId >= 0 && CharClientId < MAX_CLIENTS && pCharacter != nullptr &&
+		pCharacter->Core()->m_Invincible && !HasVictoryTrail(CharClientId))
+		pDDNet->m_Flags &= ~CHARACTERFLAG_INVINCIBLE;
+
 	// A freeze window is the only progress bar the stock client can draw without
 	// a custom HUD. The window is written as a display value: the character is
 	// not actually frozen, so movement and input keep working.
@@ -2518,6 +2540,42 @@ void CGameControllerDouDizhu::CompleteLanguageSelection(int ClientId)
 	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
 
+bool CGameControllerDouDizhu::HasVictoryTrail(int ClientId) const
+{
+	return doudizhu::IsVictoryTrailEligible(m_aVictoryTrailEligible, MAX_CLIENTS, ClientId);
+}
+
+void CGameControllerDouDizhu::ClearVictoryTrail(int ClientId)
+{
+	doudizhu::ClearVictoryTrailEligibility(m_aVictoryTrailEligible, MAX_CLIENTS, ClientId);
+}
+
+void CGameControllerDouDizhu::ClearVictoryTrails()
+{
+	doudizhu::ResetVictoryTrailEligibility(m_aVictoryTrailEligible, MAX_CLIENTS);
+}
+
+void CGameControllerDouDizhu::AwardVictoryTrails()
+{
+	int aSeatClients[MAX_SEATS];
+	bool aSeatBots[MAX_SEATS];
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		const bool InTable = Seat < m_Session.SeatCount();
+		const int ClientId = InTable ? m_Session.ClientInSeat(Seat) : -1;
+		const bool Bot = !InTable || m_Session.IsBot(Seat);
+		// Only a client that held the winning seat for this hand and is still
+		// connected may earn the trail. A handed off seat has no client left, and
+		// a reused client id must not inherit an older winner.
+		const bool HumanConnected = ClientId >= 0 && ClientId < MAX_CLIENTS && !Bot &&
+			GameServer()->m_apPlayers[ClientId] != nullptr && m_aSeatOwnerClient[Seat] == ClientId;
+		aSeatClients[Seat] = HumanConnected ? ClientId : -1;
+		aSeatBots[Seat] = !HumanConnected;
+	}
+	doudizhu::ReplaceVictoryTrailEligibility(m_aVictoryTrailEligible, MAX_CLIENTS, m_Session.SettleResult(),
+		m_Session.SeatCount(), aSeatClients, aSeatBots);
+}
+
 // Called on every tick and idempotent: the first call of a hand captures the
 // owners and assigns the hand id, every later call of that hand does nothing. A
 // hand is recognized by leaving the lobby, so a redeal inside the same hand keeps
@@ -2526,6 +2584,9 @@ void CGameControllerDouDizhu::CaptureHandOwners()
 {
 	if(m_Session.State() == ESessionState::LOBBY || m_aHandId[0] != '\0')
 		return;
+	// A new hand retires the previous hand's winners: the trail belongs only
+	// to the last single result, not to earlier winners.
+	ClearVictoryTrails();
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		const int ClientId = Seat < m_Session.SeatCount() ? m_Session.ClientInSeat(Seat) : -1;
@@ -2555,6 +2616,7 @@ void CGameControllerDouDizhu::CaptureHandOwners()
 	m_aSubmittedHandId[0] = '\0';
 	m_HandSettled = false;
 	m_HandSettle = doudizhu::CSettleResult{};
+	ClearVictoryTrails();
 	log_info("doudizhu", "hand identified; hand=%s", m_aHandId);
 }
 
@@ -2571,6 +2633,9 @@ void CGameControllerDouDizhu::FlushPointsSettlement()
 		// which phase the session is in.
 		m_HandSettle = m_Session.SettleResult();
 		m_HandSettled = true;
+		// Award from the settlement snapshot itself, independent of the
+		// database write queue below.
+		AwardVictoryTrails();
 	}
 	if(!m_HandSettled || m_aHandId[0] == '\0' || str_comp(m_aSubmittedHandId, m_aHandId) == 0)
 		return;
@@ -3196,13 +3261,15 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals()
 		{
 			// The eye emote is the one the real character would be snapped with, so
 			// a /emote and a HAPPY/PAIN reaction of a watcher are visible on its
-			// projected tee as well.
+			// projected tee as well. The weapon and attack tick are never copied:
+			// a watcher coming from the lobby still holds a hammer or gun on its
+			// real character, and the projected arc avatar must not draw them.
 			Visual.m_Emote = pCharacter->DetermineEyeEmote();
-			const int ActiveWeapon = pCharacter->GetActiveWeapon();
-			if(ActiveWeapon >= 0 && ActiveWeapon < NUM_WEAPONS)
-				Visual.m_Weapon = ActiveWeapon;
-			Visual.m_AttackTick = pCharacter->GetAttackTick();
 		}
+		// A watcher avatar is display only and never carries a weapon or attack
+		// animation, regardless of what its real character has equipped.
+		Visual.m_Weapon = -1;
+		Visual.m_AttackTick = 0;
 		if(Visual.m_Emote == 0)
 			Visual.m_Emote = EMOTE_NORMAL;
 	}
@@ -5485,6 +5552,8 @@ void CGameControllerDouDizhu::SyncReleasedHandoffSeats()
 // never its character, so a disconnect cannot move a destroyed object.
 void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 {
+	if(ClientId >= 0 && ClientId < MAX_CLIENTS)
+		ClearVictoryTrail(ClientId);
 	if(Seat < 0 || Seat >= MAX_SEATS)
 		return;
 	// The identity is captured while the client is still there, so the avatar of
@@ -5556,6 +5625,8 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
 	if(pPlayer == nullptr)
 		return;
+
+	ClearVictoryTrail(ClientId);
 
 	// A seat goes through the ordinary exit: released in the lobby, finished by
 	// the server during a hand. Doing it here keeps the bean ownership rule in one
@@ -6654,9 +6725,9 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Character.m_VelX = 0;
 		Character.m_VelY = 0;
 		Character.m_Angle = round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f);
-		// Only its pose (direction, jump, eye emote) and weapon carry over from
-		// the real character. Every other projected tee is a card, a button or an
-		// object that has to stay neutral, because a moving body or a weapon
+		// Only a spectator avatar carries its pose (direction, jump) and eye emote
+		// over from the real character. Every other projected tee is a card, a
+		// button or an object that has to stay neutral, because a moving body
 		// would cover its own art.
 		Character.m_Direction = IsSpectatorPerson ? Tee.m_Direction : 0;
 		Character.m_Jumped = IsSpectatorPerson ? Tee.m_Jumped : 0;
@@ -6671,12 +6742,13 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		Character.m_Health = 10;
 		Character.m_Armor = 0;
 		Character.m_AmmoCount = -1;
-		// A negative weapon makes the client skip the weapon sprite entirely, which
-		// is what keeps a hammer off a card face. Only the spectator avatar may
-		// carry one, and it is the weapon its real character already holds.
-		Character.m_Weapon = IsSpectatorPerson ? Tee.m_Weapon : -1;
+		// No projected object carries a weapon or attack animation. A negative
+		// weapon makes the client skip the weapon sprite entirely, which keeps a
+		// hammer off a card face and off a watcher avatar that came from the
+		// walkable lobby with its real character still armed.
+		Character.m_Weapon = -1;
 		Character.m_Emote = (IsSpectatorPerson || IsTablePerson) ? Tee.m_Emote : EMOTE_NORMAL;
-		Character.m_AttackTick = IsSpectatorPerson ? Tee.m_AttackTick : 0;
+		Character.m_AttackTick = 0;
 		Server()->SnapNewItem(Tee.m_Id, Character);
 
 		CNetObj_DDNetCharacter DDNetCharacter = {};
@@ -6861,7 +6933,6 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			continue;
 		}
 
-		const bool IsSpectatorPerson = Tee.m_Role == EVisualRole::SPECTATOR_AVATAR;
 		const int Team = TEAM_BLUE;
 		str_format(aBuffer, sizeof(aBuffer),
 			"%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
@@ -6871,8 +6942,8 @@ void CGameControllerDouDizhu::WriteProjectionFile(const char *pBaseName, int Tic
 			round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f),
 			RoleShowsName(Tee.m_Role) ? Tee.m_aName : "",
 			Tee.m_aSkin[0] != '\0' ? Tee.m_aSkin : "default",
-			IsSpectatorPerson ? Tee.m_Weapon : -1, doudizhu::ProjectedCharacterFlags(), Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
-			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, Tee.m_AttackTick, VerificationRound, SelectionCount, SeatRevealed(Tee));
+			-1, doudizhu::ProjectedCharacterFlags(), Tee.m_FreezeStart, Tee.m_FreezeEnd, 0, Team, Tee.m_Score,
+			Tee.m_Direction, Tee.m_Jumped, Tee.m_Emote, 0, VerificationRound, SelectionCount, SeatRevealed(Tee));
 		io_write(File, aBuffer, str_length(aBuffer));
 	}
 

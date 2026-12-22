@@ -231,6 +231,11 @@ private:
 	// silently lose a hand the write queue had not accepted yet.
 	bool m_HandSettled = false;
 	doudizhu::CSettleResult m_HandSettle;
+	// Eligibility for the post-hand sparkle trail. It belongs to the current
+	// connection (client id), never to a name and never to the database. Only
+	// the winning side of the last settled hand keeps it; it is cleared when the
+	// next hand starts, on disconnect, on leaving the seat and on a map reset.
+	bool m_aVictoryTrailEligible[MAX_CLIENTS] = {};
 	doudizhu::ERegion m_ProjectionRegion = doudizhu::ERegion::LOBBY;
 	// Per seat aim target seat, or -1 when looking at own cards.
 	int m_aLookTargetSeat[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
@@ -648,6 +653,13 @@ private:
 	// it. Idempotent across ticks: the hand id is remembered after the request was
 	// accepted by the write queue.
 	void FlushPointsSettlement();
+	// Memory-only sparkle trail eligibility of the last settled hand, keyed to
+	// the current connection and never persisted.
+	bool HasVictoryTrail(int ClientId) const;
+	void ClearVictoryTrail(int ClientId);
+	void ClearVictoryTrails();
+	// Replaces the eligibility with the winning side of the session's settlement.
+	void AwardVictoryTrails();
 	// Tells one player the delta of the hand they just played. Sent as a private
 	// message of the "system" author.
 	void SendPointsDelta(int ClientId, int Delta);

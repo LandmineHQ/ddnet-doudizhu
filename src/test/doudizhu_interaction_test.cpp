@@ -174,3 +174,102 @@ TEST(DouDizhuInteraction, ItemModesAndTrajectory)
 	EXPECT_FALSE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 0.0f, 0.0f, &Mid));
 	EXPECT_FALSE(ResolveItemTrajectory(0, 3, 0, -1, 3, -1, 0.0f, 16.0f, &Mid));
 }
+
+TEST(DouDizhuInteraction, SettlementWinnerMatchesWinningSide)
+{
+	CSettleResult Invalid;
+	for(int Seat = -1; Seat <= TABLE_SEATS; Seat++)
+		EXPECT_FALSE(SeatWonSettlement(Invalid, Seat)) << "seat " << Seat;
+
+	CSettleResult LandlordWon;
+	LandlordWon.m_Valid = true;
+	LandlordWon.m_LandlordWon = true;
+	LandlordWon.m_LandlordSeat = 1;
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+		EXPECT_EQ(SeatWonSettlement(LandlordWon, Seat), Seat == 1) << "landlord win, seat " << Seat;
+	EXPECT_FALSE(SeatWonSettlement(LandlordWon, -1));
+	EXPECT_FALSE(SeatWonSettlement(LandlordWon, TABLE_SEATS));
+
+	CSettleResult FarmersWon;
+	FarmersWon.m_Valid = true;
+	FarmersWon.m_LandlordWon = false;
+	FarmersWon.m_LandlordSeat = 2;
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+		EXPECT_EQ(SeatWonSettlement(FarmersWon, Seat), Seat != 2) << "farmer win, seat " << Seat;
+
+	// A malformed result without a seated landlord cannot make every seat win.
+	CSettleResult NoLandlord;
+	NoLandlord.m_Valid = true;
+	NoLandlord.m_LandlordWon = false;
+	NoLandlord.m_LandlordSeat = -1;
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+		EXPECT_FALSE(SeatWonSettlement(NoLandlord, Seat)) << "no landlord, seat " << Seat;
+}
+
+TEST(DouDizhuInteraction, VictoryTrailEligibilityOnlyKeepsLastConnectedWinners)
+{
+	bool aEligible[MAX_CLIENTS] = {};
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, -1));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, MAX_CLIENTS));
+	ClearVictoryTrailEligibility(aEligible, MAX_CLIENTS, -1);
+	ClearVictoryTrailEligibility(aEligible, MAX_CLIENTS, MAX_CLIENTS);
+
+	CSettleResult LandlordWon;
+	LandlordWon.m_Valid = true;
+	LandlordWon.m_LandlordWon = true;
+	LandlordWon.m_LandlordSeat = 1;
+	int aSeatClients[TABLE_SEATS] = {10, 11, 12};
+	bool aSeatBots[TABLE_SEATS] = {false, false, false};
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, LandlordWon, TABLE_SEATS, aSeatClients, aSeatBots);
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 10));
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 11));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 12));
+
+	// The next hand starts: the older winner's eligibility is cleared before
+	// any new result exists.
+	ResetVictoryTrailEligibility(aEligible, MAX_CLIENTS);
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 11));
+
+	// A farmer win belongs to both farmers.
+	CSettleResult FarmersWon;
+	FarmersWon.m_Valid = true;
+	FarmersWon.m_LandlordWon = false;
+	FarmersWon.m_LandlordSeat = 2;
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, FarmersWon, TABLE_SEATS, aSeatClients, aSeatBots);
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 10));
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 11));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 12));
+
+	// A winner leaving the server loses the trail immediately; repeated clearing
+	// or a new occupant of the same client id cannot restore it without a win.
+	ClearVictoryTrailEligibility(aEligible, MAX_CLIENTS, 10);
+	ClearVictoryTrailEligibility(aEligible, MAX_CLIENTS, 10);
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 10));
+
+	// A newer settlement replaces the whole set rather than accumulating.
+	int aNewClients[TABLE_SEATS] = {12, 13, 14};
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, LandlordWon, TABLE_SEATS, aNewClients, aSeatBots);
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 10));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 11));
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 13));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 12));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 14));
+
+	// A seat whose hand was handed to the server cannot award its old client id.
+	bool aBots[TABLE_SEATS] = {false, true, false};
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, FarmersWon, TABLE_SEATS, aNewClients, aBots);
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 12));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 13));
+	EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 14));
+
+	// Out-of-range client ids in a seat table are ignored; an invalid result
+	// clears everything.
+	int aInvalidClients[TABLE_SEATS] = {MAX_CLIENTS, 14, -1};
+	bool aNoBots[TABLE_SEATS] = {false, false, false};
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, FarmersWon, TABLE_SEATS, aInvalidClients, aNoBots);
+	EXPECT_TRUE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, 14));
+	CSettleResult Invalid;
+	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, Invalid, TABLE_SEATS, aNewClients, aNoBots);
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, Client)) << "client " << Client;
+}

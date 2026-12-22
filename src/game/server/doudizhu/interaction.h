@@ -12,6 +12,21 @@ namespace doudizhu
 // geometry outside the already large controller without moving game state here.
 bool IsSeatDriven(bool Bot, bool Handoff, bool Delegate);
 
+// True when Seat is on the winning side of a valid settled hand. A landlord win
+// belongs only to the landlord; a farmer win belongs to both farmers.
+bool SeatWonSettlement(const CSettleResult &Result, int Seat);
+
+// Memory-only eligibility for the post-hand sparkle trail. It is keyed by the
+// current client id (connection), never by player name and never persisted. A
+// new hand, leaving the seat, a disconnect or a map reset starts with none.
+void ResetVictoryTrailEligibility(bool *pEligible, int ClientCount);
+void ClearVictoryTrailEligibility(bool *pEligible, int ClientCount, int ClientId);
+bool IsVictoryTrailEligible(const bool *pEligible, int ClientCount, int ClientId);
+// Replaces any previous eligibility with the winning connected human seats of
+// this settled hand. Seats without a connected human client award nobody.
+void ReplaceVictoryTrailEligibility(bool *pEligible, int ClientCount, const CSettleResult &Result,
+	int SeatCount, const int *pSeatClients, const bool *pSeatBots);
+
 // A pinned level is used when an operator selected 0..2. Value -1 means a
 // uniform random level, chosen by the controller's private random stream.
 EBotLevel ResolveBotLevel(int Override, uint32_t RandomBits);

@@ -2867,8 +2867,8 @@ TEST(DouDizhuPresentation, SpectatorListShowsFiveAndOneOverflow)
 			EXPECT_STREQ(pTee->m_aSkin, aSkin);
 			EXPECT_EQ(pTee->m_Direction, (Index % 2 == 0) ? 1 : -1);
 			EXPECT_EQ(pTee->m_Jumped, Index == 2 ? 3 : 0);
-			EXPECT_EQ(pTee->m_Weapon, Index == 1 ? WEAPON_GUN : 0);
-			EXPECT_EQ(pTee->m_AttackTick, Index == 1 ? 17 : 0);
+			EXPECT_EQ(pTee->m_Weapon, -1);
+			EXPECT_EQ(pTee->m_AttackTick, 0);
 			float X = 0.0f, Y = 0.0f;
 			CLayout::SpectatorOffset(Index, &X, &Y);
 			EXPECT_FLOAT_EQ(pTee->m_X, X) << "watchers=" << Count << " index=" << Index;
@@ -2923,10 +2923,11 @@ TEST(DouDizhuPresentation, SpectatorListShowsFiveAndOneOverflow)
 }
 
 // The projected watcher copies the pose of the real one, so a jump, a direction,
-// a weapon request and an attack are visible without letting any of them drive a
-// real character. The aim direction is the one field that is not copied: it is
-// rebuilt per viewer from the seat the watcher watches.
-TEST(DouDizhuPresentation, SpectatorPoseIsCopied)
+// an eye emote and a facing are visible without letting any of them drive a real
+// character. The aim direction is the one field that is not copied: it is rebuilt
+// per viewer from the seat the watcher watches. Weapon and attack animation are
+// filtered out even when the input still carries values from the lobby.
+TEST(DouDizhuPresentation, SpectatorPoseIsCopiedWithoutWeapons)
 {
 	CTestInput Test = MakeSpectatorInput(1);
 	CSpectatorVisual &Visual = Test.m_Input.m_aSpectators[0];
@@ -2955,9 +2956,9 @@ TEST(DouDizhuPresentation, SpectatorPoseIsCopied)
 	EXPECT_EQ(pTee->m_Slot, CVisualId::Spectator(0));
 	EXPECT_EQ(pTee->m_Direction, -1);
 	EXPECT_EQ(pTee->m_Jumped, 3);
-	EXPECT_EQ(pTee->m_Weapon, WEAPON_GUN);
+	EXPECT_EQ(pTee->m_Weapon, -1);
 	EXPECT_EQ(pTee->m_Emote, EMOTE_ANGRY);
-	EXPECT_EQ(pTee->m_AttackTick, 17);
+	EXPECT_EQ(pTee->m_AttackTick, 0);
 	// The eyes point from the watcher's own arc slot at where the watched seat
 	// stands in this view. The spectator frame has no seats of its own, so the
 	// watched seat keeps its authoritative index there.
@@ -3008,6 +3009,8 @@ TEST(DouDizhuPresentation, SpectatorPoseIsCopied)
 		EXPECT_STREQ(SeatedWatchers[0]->m_aName, "poser") << "viewer " << Viewer;
 		EXPECT_EQ(SeatedWatchers[0]->m_Seat, -1) << "a watcher owns no seat";
 		EXPECT_EQ(SeatedWatchers[0]->m_RelativeSeat, -1) << "a watcher owns no relative seat";
+		EXPECT_EQ(SeatedWatchers[0]->m_Weapon, -1) << "viewer " << Viewer;
+		EXPECT_EQ(SeatedWatchers[0]->m_AttackTick, 0) << "viewer " << Viewer;
 		float SeatX = 0.0f, SeatY = 0.0f;
 		CLayout::SeatOffset(RelativeSeat(1, Viewer, 3), &SeatX, &SeatY);
 		const float SeatLen = std::sqrt((SeatX - FromX) * (SeatX - FromX) + (SeatY - FromY) * (SeatY - FromY));

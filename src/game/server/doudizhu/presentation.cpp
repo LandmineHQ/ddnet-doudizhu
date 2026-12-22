@@ -1441,9 +1441,11 @@ void AppendSpectators(CProjection &Projection, const CProjectionInput &Input, in
 			SpectatorLookDirection(Index, Spectator.m_LookSeat, ViewerSeat, SeatCount, &Tee.m_TargetX, &Tee.m_TargetY);
 		Tee.m_Direction = Spectator.m_Direction;
 		Tee.m_Jumped = Spectator.m_Jumped;
-		Tee.m_Weapon = Spectator.m_Weapon;
+		// A spectator avatar is display only: never propagate a weapon or attack
+		// animation even if the input still carries one from the lobby.
+		Tee.m_Weapon = -1;
 		Tee.m_Emote = Spectator.m_Emote;
-		Tee.m_AttackTick = Spectator.m_AttackTick;
+		Tee.m_AttackTick = 0;
 		ApplyIdentity(Tee, Spectator.m_Identity);
 		// A watcher without a readable skin still has to be drawn, and the
 		// neutral skin is the one every client has loaded.

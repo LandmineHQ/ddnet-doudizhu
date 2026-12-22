@@ -69,8 +69,10 @@ Snap(SnappingClient)
 | --- | --- | --- |
 | `CNetObj_ClientInfo` | 名称、皮肤、颜色 | 非人物对象的名称与氏族置空，避免名称牌盖住牌面 |
 | `CNetObj_PlayerInfo` | 队伍、分数 | 真实玩家由原版 `CPlayer::Snap` 输出（含尚未完成验证码的玩家）进入玩家列表；所有投影对象（头像、旁观头像、牌、按钮、聊天替身）统一用蓝队，不进入玩家或旁观列表；真实玩家的分数位显示积分（不计时间，也不写 clan），超出显示范围只截断显示值 |
-| `CNetObj_Character` | 坐标、朝向、动作 | 非旁观人物 `m_Weapon = -1` 隐藏武器，`m_Direction/m_Jumped` 归零防抖动；所有人物投影（`AVATAR`、`LOBBY_AVATAR`、`SPECTATOR_AVATAR`）携带其真实角色的眼表情 `DetermineEyeEmote`，牌与按钮保持中性 |
+| `CNetObj_Character` | 坐标、朝向、动作 | 所有投影对象 `m_Weapon = -1`、`m_AttackTick = 0`，不画武器与攻击动画；非旁观人物 `m_Direction/m_Jumped` 归零防抖动，旁观头像同步真实角色的方向与跳跃；所有人物投影（`AVATAR`、`LOBBY_AVATAR`、`SPECTATOR_AVATAR`）携带其真实角色的眼表情 `DetermineEyeEmote`，牌与按钮保持中性 |
 | `CNetObj_DDNetCharacter` | 冻结、朝向向量 | `m_Flags = 0` 避免半透明或禁move 的渲染，`m_JumpedTotal = 0` 让客户端采用 `m_TargetX/Y` |
+
+真实角色在服务端始终以 `SetInvincible(true)` 提供冻结、伤害与无尽跳跃保护；`ModifyCharacterSnapshot` 只在该连接持有上一手获胜资格时保留快照里的 `CHARACTERFLAG_INVINCIBLE`，客户端据此为获胜方绘制星光尾迹。该位同时输入客户端预测角色，因此本地预测也会在资格失效后立即停止尾迹；投影对象从不携带该位。
 
 `m_TargetX/m_TargetY` 是朝向的真实来源。客户端只有在 `m_JumpedTotal != -1` 时才用它们替代旧的 `m_Angle` 字段。朝向量化到 `AIM_QUANTIZATION`，因此投影里的角度是离散的，测试里也用同一量化值比较。
 
