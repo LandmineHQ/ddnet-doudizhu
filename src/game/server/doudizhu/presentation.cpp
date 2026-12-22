@@ -422,23 +422,59 @@ void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int V
 {
 	if(pOutMap == nullptr)
 		return;
-	int Next = 0;
+	// Partition allowed slots into two priority tiers while keeping slot order
+	// strictly ascending within each tier:
+	//   - Head: interactive cards, played cards, buttons, hint, bottom cards,
+	//     labels, leave, toggles, avatars, chat heads, spectators, plus the
+	//     seated delegate button when it borrows OpponentBack(0, 0) alone.
+	//   - Tail: opponent card backs (and the borrowed resource grid tail).
+	//
+	// Real clients are allocated from id 0 upwards. Anchoring projected slots
+	// to the top of the free id pool (head at the top, tail right below it)
+	// keeps cards, buttons, avatars and chat heads on stable snapshot ids when
+	// players join or leave at low ids, while preserving ascending draw order
+	// inside every overlapping card fan and dropping only tail slots when full.
+	const bool StandaloneDelegate =
+		pAllowed != nullptr &&
+		pAllowed[CVisualId::DelegateButton()] &&
+		!pAllowed[CVisualId::OpponentBack(0, 1)];
+
+	int aHeadSlots[CVisualId::COUNT];
+	int HeadCount = 0;
+	int aTailSlots[CVisualId::COUNT];
+	int TailCount = 0;
 	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 	{
+		pOutMap[Slot] = -1;
 		if(pAllowed != nullptr && !pAllowed[Slot])
-		{
-			pOutMap[Slot] = -1;
 			continue;
-		}
-		while(Next < MAX_CLIENTS && (Next == ViewerClientId || (pReserved != nullptr && pReserved[Next])))
-			Next++;
-		if(Next >= MAX_CLIENTS)
-		{
-			pOutMap[Slot] = -1;
-			continue;
-		}
-		pOutMap[Slot] = Next++;
+		const bool IsHead = Slot < CVisualId::OpponentBack(0, 0) ||
+			(StandaloneDelegate && Slot == CVisualId::DelegateButton());
+		if(IsHead)
+			aHeadSlots[HeadCount++] = Slot;
+		else
+			aTailSlots[TailCount++] = Slot;
 	}
+
+	int aFreeIds[MAX_CLIENTS];
+	int FreeCount = 0;
+	for(int Id = 0; Id < MAX_CLIENTS; Id++)
+	{
+		if(Id == ViewerClientId || (pReserved != nullptr && pReserved[Id]))
+			continue;
+		aFreeIds[FreeCount++] = Id;
+	}
+
+	const int HeadAssigned = std::min(HeadCount, FreeCount);
+	const int HeadStart = FreeCount - HeadAssigned;
+	for(int Index = 0; Index < HeadAssigned; Index++)
+		pOutMap[aHeadSlots[Index]] = aFreeIds[HeadStart + Index];
+
+	const int RemainingFree = HeadStart;
+	const int TailAssigned = std::min(TailCount, RemainingFree);
+	const int TailStart = RemainingFree - TailAssigned;
+	for(int Index = 0; Index < TailAssigned; Index++)
+		pOutMap[aTailSlots[Index]] = aFreeIds[TailStart + Index];
 }
 
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)

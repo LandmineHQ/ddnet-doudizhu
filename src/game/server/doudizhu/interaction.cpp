@@ -2,6 +2,8 @@
 
 #include <base/str.h>
 
+#include <generated/protocol.h>
+
 #include <algorithm>
 
 namespace doudizhu
@@ -41,6 +43,25 @@ bool IsVictoryTrailEligible(const bool *pEligible, int ClientCount, int ClientId
 	if(pEligible == nullptr || ClientId < 0 || ClientId >= ClientCount)
 		return false;
 	return pEligible[ClientId];
+}
+
+int FixedViewHiddenWeaponFlags()
+{
+	return CHARACTERFLAG_WEAPON_HAMMER | CHARACTERFLAG_WEAPON_GUN |
+		CHARACTERFLAG_WEAPON_SHOTGUN | CHARACTERFLAG_WEAPON_GRENADE |
+		CHARACTERFLAG_WEAPON_LASER | CHARACTERFLAG_WEAPON_NINJA;
+}
+
+void ApplyFixedViewWeaponSnapshot(bool WalkableRoom, int *pStockWeapon, int *pStockAmmoCount, int *pDDNetFlags)
+{
+	if(WalkableRoom)
+		return;
+	if(pStockWeapon != nullptr)
+		*pStockWeapon = -1;
+	if(pStockAmmoCount != nullptr)
+		*pStockAmmoCount = -1;
+	if(pDDNetFlags != nullptr)
+		*pDDNetFlags &= ~FixedViewHiddenWeaponFlags();
 }
 
 void ReplaceVictoryTrailEligibility(bool *pEligible, int ClientCount, const CSettleResult &Result,

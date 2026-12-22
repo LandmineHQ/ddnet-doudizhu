@@ -4510,10 +4510,16 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 			else
 				EXPECT_GE(aMap[Slot], 0) << "allowed slot " << Slot << " lost its id";
 		}
-		// With 3 reserved ids (0..2), the lowest allowed free ids start at 3.
-		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], 3);
-		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], 4);
-		EXPECT_GE(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], 0);
+		// With 3 reserved ids (0..2) and 125 free ids, the 65 head slots (incl.
+		// standalone delegate button) occupy the top free ids [63..127] and the
+		// 40 opponent-back tail slots occupy the next 40 free ids [23..62].
+		EXPECT_EQ(aMap[CVisualId::DelegateButton()], MAX_CLIENTS - 1);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], MAX_CLIENTS - 65);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], MAX_CLIENTS - 64);
+		EXPECT_EQ(aMap[CVisualId::OpponentBack(1, 0)], MAX_CLIENTS - 105);
+		EXPECT_LT(aMap[CVisualId::OwnCard(0)], aMap[CVisualId::OwnCard(1)]);
+		EXPECT_LT(aMap[CVisualId::OpponentBack(1, 0)], aMap[CVisualId::OpponentBack(1, 1)]);
+		EXPECT_LT(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], aMap[CVisualId::OwnCard(0)]);
 	}
 }
 
@@ -5378,4 +5384,131 @@ TEST(DouDizhuPresentation, EmoticonRoutesCoverSpectatorsSeatedAndLobbyViews)
 	// Invalid ids fall back to stock rather than indexing arrays.
 	EXPECT_EQ(ResolveEmoticonRoute(-1, false, false, 0, true, true, false, SpectatorRoutes).m_Action, EEmoticonRouteAction::STOCK);
 	EXPECT_EQ(ResolveEmoticonRoute(0, false, true, MAX_CLIENTS, true, true, false, SpectatorRoutes).m_Action, EEmoticonRouteAction::STOCK);
+}
+
+// Anchoring projected slots to the high end of the free id pool must keep every
+// projection id identical when real players join or leave at low client ids
+// (the range DDNet's CNetServer allocates from 0 upwards), while preserving
+// strictly ascending draw order inside overlapping card fans.
+TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
+{
+	struct SViewCase
+	{
+		EVisualView m_View;
+		int m_Viewer;
+		int m_ViewerSeat;
+		int m_LastJoinId;
+		const char *m_pName;
+	};
+	const SViewCase aCases[] = {
+		{EVisualView::SEATED, 0, 0, 22, "seated"},
+		{EVisualView::SPECTATOR, 0, -1, 27, "spectator"},
+		{EVisualView::LOBBY, 0, -1, 50, "lobby"},
+		{EVisualView::RESOURCE, 0, -1, 35, "resource"},
+		{EVisualView::VERIFICATION, 0, -1, 50, "verification"},
+		{EVisualView::LANGUAGE, 0, -1, 50, "language"},
+	};
+	for(const SViewCase &Case : aCases)
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(Case.m_View, Case.m_ViewerSeat, 3, aAllowed);
+
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[Case.m_Viewer] = true;
+		int aBaseline[CVisualId::COUNT] = {};
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aBaseline);
+
+		// Players join one by one from id 0 upwards. No slot may move.
+		int aMap[CVisualId::COUNT] = {};
+		for(int Join = 0; Join <= Case.m_LastJoinId; Join++)
+		{
+			if(Join == Case.m_Viewer)
+				continue;
+			aOccupied[Join] = true;
+			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+			for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+			{
+				if(aBaseline[Slot] < 0)
+					continue;
+				EXPECT_EQ(aMap[Slot], aBaseline[Slot])
+					<< Case.m_pName << ": slot " << Slot << " shifted when client " << Join << " joined";
+			}
+		}
+
+		// Removing a low-id player who just left must not shift any slot either.
+		for(int Leave = 1; Leave <= 5; Leave++)
+		{
+			if(Leave == Case.m_Viewer || Leave > Case.m_LastJoinId)
+				continue;
+			aOccupied[Leave] = false;
+			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+			for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+			{
+				if(aBaseline[Slot] < 0)
+					continue;
+				EXPECT_EQ(aMap[Slot], aBaseline[Slot])
+					<< Case.m_pName << ": slot " << Slot << " shifted when client " << Leave << " left";
+			}
+			aOccupied[Leave] = true;
+		}
+
+		// Re-check ascending draw order inside every card fan / button row.
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+		if(Case.m_View == EVisualView::SEATED)
+		{
+			for(int Index = 0; Index + 1 < CVisualId::OWN_CARDS; Index++)
+				EXPECT_LT(aMap[CVisualId::OwnCard(Index)], aMap[CVisualId::OwnCard(Index + 1)]);
+			for(int Index = 0; Index + 1 < CVisualId::PLAYED_CARDS; Index++)
+				EXPECT_LT(aMap[CVisualId::PlayedCard(Index)], aMap[CVisualId::PlayedCard(Index + 1)]);
+			for(int Button = 0; Button + 1 < CVisualId::BUTTONS; Button++)
+				EXPECT_LT(aMap[CVisualId::Button(Button)], aMap[CVisualId::Button(Button + 1)]);
+			for(int Index = 0; Index + 1 < CVisualId::BOTTOM_CARDS; Index++)
+				EXPECT_LT(aMap[CVisualId::BottomCard(Index)], aMap[CVisualId::BottomCard(Index + 1)]);
+			for(int Index = 0; Index + 1 < CVisualId::SPECTATOR_SLOTS; Index++)
+				EXPECT_LT(aMap[CVisualId::Spectator(Index)], aMap[CVisualId::Spectator(Index + 1)]);
+			for(int Relative = 1; Relative < 3; Relative++)
+				for(int Index = 0; Index + 1 < MAX_OPPONENT_BACKS; Index++)
+					EXPECT_LT(aMap[CVisualId::OpponentBack(Relative, Index)],
+						aMap[CVisualId::OpponentBack(Relative, Index + 1)]);
+		}
+		else if(Case.m_View == EVisualView::SPECTATOR)
+		{
+			for(int Index = 0; Index + 1 < CVisualId::PLAYED_CARDS; Index++)
+				EXPECT_LT(aMap[CVisualId::PlayedCard(Index)], aMap[CVisualId::PlayedCard(Index + 1)]);
+			for(int Index = 0; Index + 1 < CVisualId::BOTTOM_CARDS; Index++)
+				EXPECT_LT(aMap[CVisualId::BottomCard(Index)], aMap[CVisualId::BottomCard(Index + 1)]);
+			for(int Index = 0; Index + 1 < CVisualId::SPECTATOR_SLOTS; Index++)
+				EXPECT_LT(aMap[CVisualId::Spectator(Index)], aMap[CVisualId::Spectator(Index + 1)]);
+			// The spectator view projects the full first opponent-back fan, so
+			// OpponentBack(0, 0) is a card back and must remain below (0, 1).
+			for(int Relative = 0; Relative < 3; Relative++)
+				for(int Index = 0; Index + 1 < MAX_OPPONENT_BACKS; Index++)
+					EXPECT_LT(aMap[CVisualId::OpponentBack(Relative, Index)],
+						aMap[CVisualId::OpponentBack(Relative, Index + 1)]);
+		}
+	}
+
+	// Crowded seated server (61 occupied ids): the head slots (every interactive
+	// object plus spectators and delegate button) still keep their exact baseline
+	// ids; only the opponent-back tail is truncated.
+	{
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
+		bool aOccupied[MAX_CLIENTS] = {};
+		aOccupied[0] = true;
+		int aBaseline[CVisualId::COUNT] = {};
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aBaseline);
+		for(int Join = 1; Join <= 60; Join++)
+			aOccupied[Join] = true;
+		int aMap[CVisualId::COUNT] = {};
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aMap);
+		for(int Slot = 0; Slot < CVisualId::OpponentBack(0, 0); Slot++)
+		{
+			if(!aAllowed[Slot])
+				continue;
+			EXPECT_EQ(aMap[Slot], aBaseline[Slot])
+				<< "head slot " << Slot << " moved when 60 players joined";
+		}
+		EXPECT_LT(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], 0);
+	}
 }

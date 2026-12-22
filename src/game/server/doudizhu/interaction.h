@@ -27,6 +27,15 @@ bool IsVictoryTrailEligible(const bool *pEligible, int ClientCount, int ClientId
 void ReplaceVictoryTrailEligibility(bool *pEligible, int ClientCount, const CSettleResult &Result,
 	int SeatCount, const int *pSeatClients, const bool *pSeatBots);
 
+// Bitmask of CHARACTERFLAG_WEAPON_* inventory bits in CNetObj_DDNetCharacter.
+// Cleared for fixed-view real characters so client-side weapon prediction
+// never sees available weapons while CNetObj_Character::m_Weapon is -1.
+int FixedViewHiddenWeaponFlags();
+
+// Hides active weapon, ammo count and DDNet weapon inventory flags for real
+// characters in non-walkable fixed views. Walkable rooms are left untouched.
+void ApplyFixedViewWeaponSnapshot(bool WalkableRoom, int *pStockWeapon, int *pStockAmmoCount, int *pDDNetFlags);
+
 // A pinned level is used when an operator selected 0..2. Value -1 means a
 // uniform random level, chosen by the controller's private random stream.
 EBotLevel ResolveBotLevel(int Override, uint32_t RandomBits);

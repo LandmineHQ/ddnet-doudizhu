@@ -389,10 +389,13 @@ enum class EVisualView : uint8_t
 void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bool *pAllowed);
 
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
-// allowed logical slot, in ascending slot order. Slots with pAllowed false or
-// left after the free ids run out are set to -1. Ids in pReserved and
-// ViewerClientId itself are skipped: every ingame real client keeps its stock
-// player object under its own id.
+// allowed logical slot. Ids in pReserved and ViewerClientId itself are skipped:
+// every ingame real client keeps its stock player object under its own id.
+// Mapped slots are anchored to the high end of the free id pool in two priority
+// tiers (interactive slots at the top, opponent card backs immediately below),
+// strictly ascending within each tier and in slot order. Low client ids joining
+// or leaving therefore do not shift projected ids, overlapping card fans keep
+// their ascending draw order, and only tail slots are dropped when ids run out.
 void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap);
 
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per

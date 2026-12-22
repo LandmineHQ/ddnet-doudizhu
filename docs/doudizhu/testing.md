@@ -17,7 +17,7 @@ cmake --build build --target game-server testrunner -j 8
 
 输出形态为 gtest 的通过计数。具体数量会随用例增减变化，因此不在文档里写死；判断标准是 `FAILED` 为 0。
 
-最近一次在 Windows/MinGW 开发机上实际运行的结果是 244 个 DouDizhu 用例全部通过、退出码 0（涵盖三档 AI、DDZ-Net v2 七个子网 INT8 数值一致性、公开信息边界、残局精确覆盖、托管按钮几何与 UI 焦点输入门控、旁观投影无武器与胜者尾迹资格等），另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+最近一次在 Windows/MinGW 开发机上实际运行的结果是 246 个 DouDizhu 用例全部通过、退出码 0（涵盖三档 AI、DDZ-Net v2 七个子网 INT8 数值一致性、公开信息边界、残局精确覆盖、托管按钮几何与 UI 焦点输入门控、旁观投影无武器与胜者尾迹资格、固定视图武器快照过滤与低 id 增删投影稳定等），另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
 
 本轮新增/修改的 AI 与基准用例针对这些边界：`doudizhu_expert_test.cpp` 中的独立参考 minimax（只调用 `rules.h::LegalResponses` 与真实 `CCardList`）与专家≤5张残局精确求解逐根动作对比、真实会话地主明牌后两个农民视角正常搜索（覆盖明牌手牌不再重复计入采样牌池）、公开底牌不落入农民且54张牌守恒的采样检查、固定完整合法世界的战术断言（一手出完、队友应放行、不压队友、对手1张避免低单）；`doudizhu_bot_test.cpp` 的 BASIC/ADVANCED 固定会话 golden 决策与节点数；`doudizhu_benchmark_test.cpp` 的跨手/跨部署覆盖率归一化与 `RecomputePairedSummary` 配对汇总。新增断言在 `doudizhu_expert_test.cpp` 中通过 `expert_test::SolveExact`/`SampleWorlds` 的测试专用接口读取完整小世界，不改变产品或把隐藏手牌放入 `CBotObservation`。
 

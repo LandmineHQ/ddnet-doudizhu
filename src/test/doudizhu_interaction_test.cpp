@@ -4,6 +4,8 @@
 #include <game/server/doudizhu/interaction.h>
 #include <game/server/doudizhu/presentation.h>
 
+#include <generated/protocol.h>
+
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -272,4 +274,65 @@ TEST(DouDizhuInteraction, VictoryTrailEligibilityOnlyKeepsLastConnectedWinners)
 	ReplaceVictoryTrailEligibility(aEligible, MAX_CLIENTS, Invalid, TABLE_SEATS, aNewClients, aNoBots);
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 		EXPECT_FALSE(IsVictoryTrailEligible(aEligible, MAX_CLIENTS, Client)) << "client " << Client;
+}
+
+TEST(DouDizhuInteraction, FixedViewWeaponSnapshotClearsActiveAndInventoryFlags)
+{
+	const int Hidden = FixedViewHiddenWeaponFlags();
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_HAMMER) != 0);
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_GUN) != 0);
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_SHOTGUN) != 0);
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_GRENADE) != 0);
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_LASER) != 0);
+	EXPECT_TRUE((Hidden & CHARACTERFLAG_WEAPON_NINJA) != 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_INVINCIBLE), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_COLLISION_DISABLED), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_HAMMER_HIT_DISABLED), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_HOOK_HIT_DISABLED), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_GRENADE_HIT_DISABLED), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_SHOTGUN_HIT_DISABLED), 0);
+	EXPECT_EQ((Hidden & CHARACTERFLAG_LASER_HIT_DISABLED), 0);
+
+	// Fixed view: active weapon, ammo and every weapon inventory bit are hidden,
+	// while non-weapon flags (invincible, collision/hit disables) are preserved.
+	{
+		int Weapon = WEAPON_HAMMER;
+		int AmmoCount = -1;
+		int Flags = Hidden | CHARACTERFLAG_INVINCIBLE | CHARACTERFLAG_COLLISION_DISABLED |
+			CHARACTERFLAG_HAMMER_HIT_DISABLED | CHARACTERFLAG_HOOK_HIT_DISABLED;
+		ApplyFixedViewWeaponSnapshot(false, &Weapon, &AmmoCount, &Flags);
+		EXPECT_EQ(Weapon, -1);
+		EXPECT_EQ(AmmoCount, -1);
+		EXPECT_EQ((Flags & Hidden), 0);
+		EXPECT_TRUE((Flags & CHARACTERFLAG_INVINCIBLE) != 0);
+		EXPECT_TRUE((Flags & CHARACTERFLAG_COLLISION_DISABLED) != 0);
+		EXPECT_TRUE((Flags & CHARACTERFLAG_HAMMER_HIT_DISABLED) != 0);
+		EXPECT_TRUE((Flags & CHARACTERFLAG_HOOK_HIT_DISABLED) != 0);
+	}
+
+	// Walkable room: weapon, ammo and inventory flags pass through untouched.
+	{
+		int Weapon = WEAPON_GUN;
+		int AmmoCount = -1;
+		int Flags = CHARACTERFLAG_WEAPON_HAMMER | CHARACTERFLAG_WEAPON_GUN | CHARACTERFLAG_INVINCIBLE;
+		ApplyFixedViewWeaponSnapshot(true, &Weapon, &AmmoCount, &Flags);
+		EXPECT_EQ(Weapon, WEAPON_GUN);
+		EXPECT_EQ(AmmoCount, -1);
+		EXPECT_EQ(Flags, CHARACTERFLAG_WEAPON_HAMMER | CHARACTERFLAG_WEAPON_GUN | CHARACTERFLAG_INVINCIBLE);
+	}
+
+	// The two snapshot calls arrive separately: SnapCharacter passes only the
+	// stock character, Snap passes only DDNetCharacter.
+	{
+		int Weapon = WEAPON_HAMMER;
+		int AmmoCount = 0;
+		ApplyFixedViewWeaponSnapshot(false, &Weapon, &AmmoCount, nullptr);
+		EXPECT_EQ(Weapon, -1);
+		EXPECT_EQ(AmmoCount, -1);
+
+		int Flags = Hidden | CHARACTERFLAG_INVINCIBLE;
+		ApplyFixedViewWeaponSnapshot(false, nullptr, nullptr, &Flags);
+		EXPECT_EQ((Flags & Hidden), 0);
+		EXPECT_TRUE((Flags & CHARACTERFLAG_INVINCIBLE) != 0);
+	}
 }

@@ -132,7 +132,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta17 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +144,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta17 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -2189,7 +2189,7 @@ void CGameControllerDouDizhu::OnCharacterSpawn(CCharacter *pChr)
 	pChr->SetPosition(ClientOrigin(ClientId));
 	pChr->SetVelocity(vec2(0.0f, 0.0f));
 	UpdateCharacterInteraction(pChr, ClientId >= 0 && ClientId < MAX_CLIENTS ? m_aFlow[ClientId] : EClientFlow::LOBBY);
-	pChr->SetWeapon(WEAPON_HAMMER);
+	pChr->SetActiveWeapon(WEAPON_HAMMER);
 	// The new character starts from the last raw player input. Re-base the room
 	// filter on that accepted counter so the first filtered packet is not read as
 	// a wrapping press edge.
@@ -2212,8 +2212,19 @@ void CGameControllerDouDizhu::UpdateCharacterInteraction(CCharacter *pChr, EClie
 	pChr->SetShotgunHitDisabled(true);
 	pChr->SetLaserHitDisabled(true);
 	pChr->SetInvincible(true);
-	pChr->GiveWeapon(WEAPON_HAMMER, false);
-	pChr->GiveWeapon(WEAPON_GUN, false);
+	if(Walkable)
+	{
+		pChr->GiveWeapon(WEAPON_HAMMER, false);
+		pChr->GiveWeapon(WEAPON_GUN, false);
+	}
+	else
+	{
+		// Remove weapon inventory in fixed views without mutating m_ActiveWeapon,
+		// so no SOUND_WEAPON_SWITCH fires and returning to a walkable room keeps
+		// the previously equipped weapon.
+		for(int Weapon = 0; Weapon < NUM_WEAPONS; Weapon++)
+			pChr->SetWeaponGot(Weapon, false);
+	}
 }
 
 bool CGameControllerDouDizhu::CanSpawn(int Team, vec2 *pOutPos, int ClientId)
@@ -2395,8 +2406,10 @@ void CGameControllerDouDizhu::ModifyCharacterSnapshot(int SnappingClient, CChara
 	if(pCharacter != nullptr && pCharacter->GetPlayer() != nullptr)
 		CharClientId = pCharacter->GetPlayer()->GetCid();
 	const bool WalkableRoom = CharClientId >= 0 && CharClientId < MAX_CLIENTS && FlowAllowsMovement(m_aFlow[CharClientId]);
-	if(pStock != nullptr && !WalkableRoom)
-		pStock->m_Weapon = -1;
+	doudizhu::ApplyFixedViewWeaponSnapshot(WalkableRoom,
+		pStock != nullptr ? &pStock->m_Weapon : nullptr,
+		pStock != nullptr ? &pStock->m_AmmoCount : nullptr,
+		pDDNet != nullptr ? &pDDNet->m_Flags : nullptr);
 
 	if(pDDNet == nullptr)
 		return;

@@ -56,7 +56,7 @@ Snap(SnappingClient)
 
 - `CVisualId` 给每类对象一段固定的 id 区间：头像、手牌、按钮、资源条目、提示、验证候选。
 - `CVisualId::COUNT` 有 `static_assert(COUNT <= MAX_CLIENTS)` 兜底。
-- 每个真实客户端都由原版 `CPlayer::Snap` 输出 `ClientInfo`/`PlayerInfo` 留在计分板中，因此 `UpdateVisualIds` 保留所有在局真实客户端的 id，并按当前视角用 `BuildAllowedVisualSlots` 只映射该视角实际会用到的槽位；未使用的槽位保持 `-1`，服务端满员导致空闲 id 不足时从槽位顺序尾部截断。
+- 每个真实客户端都由原版 `CPlayer::Snap` 输出 `ClientInfo`/`PlayerInfo` 留在计分板中，因此 `UpdateVisualIds` 保留所有在局真实客户端的 id，并按当前视角用 `BuildAllowedVisualSlots` 只映射该视角实际会用到的槽位；未使用的槽位保持 `-1`。`BuildVisualIdMapForSlots` 把可用槽位锚定在空闲 id 空间的高端并分为两级（头部交互槽与头像/旁观/聊天槽在顶，对手牌背紧贴其下，上桌视角单独借用的托管按钮随头部槽），两级内部都严格按槽位升序分配：服务端从低 id 端增删玩家时投影 id 不位移，重叠牌扇的升序绘制/命中层序不变，且占用超过空闲 id 时只从尾部截断对手牌背。
 - 座位标签的槽位是借来的：`SeatLabel(Relative)` 复用 `SeatToggle` 的区间，`SelfSeatLabel()` 复用 `SeatToggle(1)`。上桌和旁观视角都不投影 switch 按钮，所以这个借用不会冲突；大厅投影虽然会用到 switch，但不构造座位标签，因此跨视图复用成立。
 
 借用槽位时必须保证同一份快照里该 id 只出现一次，这一点有单元测试守着。
@@ -73,6 +73,8 @@ Snap(SnappingClient)
 | `CNetObj_DDNetCharacter` | 冻结、朝向向量 | `m_Flags = 0` 避免半透明或禁move 的渲染，`m_JumpedTotal = 0` 让客户端采用 `m_TargetX/Y` |
 
 真实角色在服务端始终以 `SetInvincible(true)` 提供冻结、伤害与无尽跳跃保护；`ModifyCharacterSnapshot` 只在该连接持有上一手获胜资格时保留快照里的 `CHARACTERFLAG_INVINCIBLE`，客户端据此为获胜方绘制星光尾迹。该位同时输入客户端预测角色，因此本地预测也会在资格失效后立即停止尾迹；投影对象从不携带该位。
+
+非可走动固定视图（`LANGUAGE`、`VERIFICATION`、`SEATED`、`SPECTATOR`）的真实角色由 `UpdateCharacterInteraction` 清空武器库存（`SetWeaponGot(Weapon, false)`，不改 `m_ActiveWeapon` 因而不会播放 `SOUND_WEAPON_SWITCH`），`ModifyCharacterSnapshot` 再经 `ApplyFixedViewWeaponSnapshot` 清掉快照中的 `m_Weapon = -1`、`m_AmmoCount = -1` 与全部 `CHARACTERFLAG_WEAPON_*` 位。若只把 `m_Weapon` 改成 `-1` 却保留 `CHARACTERFLAG_WEAPON_HAMMER/GUN`，客户端预测会在每次收到快照后将活动武器重置为 `-1` 又因库存仍持有而切回，循环触发 `SOUND_WEAPON_SWITCH`。可走动房间保持完整武器库存与显示。
 
 `m_TargetX/m_TargetY` 是朝向的真实来源。客户端只有在 `m_JumpedTotal != -1` 时才用它们替代旧的 `m_Angle` 字段。朝向量化到 `AIM_QUANTIZATION`，因此投影里的角度是离散的，测试里也用同一量化值比较。
 
