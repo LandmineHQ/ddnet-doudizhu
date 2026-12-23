@@ -1,5 +1,5 @@
 {
-  "catalog_sha256": "8fa98ab5fc5c4f3babd00e10f2eafab95337c50b8f48e50cd2c42e1832a9544f",
+  "catalog_sha256": "82334f0bc263d2ff7a9a428d24ea54be0e49d7a9c68fe3239ed0c724036a2849",
   "catalog_url": "https://skins.ddnet.org/skin/skins.json",
   "note": "Mirror of the official DDNet skin database. License labels are copied from the catalog; they are not a grant from this repository.",
   "schema_version": 1,
@@ -43972,6 +43972,1340 @@
         "sha256": "2cdad2f82ae8a24c7d2eefb63fd227df2bf93cef15301588c8ad49683f332303",
         "url": "https://skins.ddnet.org/skin/community/uhd/santa_Otter.png"
       }
+    },
+    {
+      "creator": "dobmax271",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Fallen_Halo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 24229,
+        "etag": "\"6b2b0183-5ea5\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:27 GMT",
+        "path": "community/Fallen_Halo.png",
+        "sha256": "dede5949ef004b7bf3e2d92c5fef63da684673bc4360b45888749b3fba3940e1",
+        "url": "https://skins.ddnet.org/skin/community/Fallen_Halo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 46627,
+        "etag": "\"6b2b0183-b623\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:27 GMT",
+        "path": "community/uhd/Fallen_Halo.png",
+        "sha256": "1b39a4b723f1fe9f4c4c82537ba557cdf7b9e6f83bc3917f59043b53364d5c4e",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Fallen_Halo.png"
+      }
+    },
+    {
+      "creator": "ahmetjhgik",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "aposken",
+      "skinpack": "",
+      "standard": {
+        "bytes": 15595,
+        "etag": "\"6b2b0184-3ceb\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:28 GMT",
+        "path": "community/aposken.png",
+        "sha256": "e8fefa99ec0599d4d266494cbc70261566255cd39dbf53c1fdad93ddb03a221e",
+        "url": "https://skins.ddnet.org/skin/community/aposken.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "PlumeIS",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Expie",
+      "skinpack": "",
+      "standard": {
+        "bytes": 14047,
+        "etag": "\"6b2b0184-36df\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:28 GMT",
+        "path": "community/Expie.png",
+        "sha256": "077f4cf841641ace98a536efba80b10939db36f0b3c184edc9c4fa850106fd4b",
+        "url": "https://skins.ddnet.org/skin/community/Expie.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 31351,
+        "etag": "\"6b2b0184-7a77\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:28 GMT",
+        "path": "community/uhd/Expie.png",
+        "sha256": "a5dcb8bbb3be709545841c82a5a94a5ba112bf05957e2adb50988f44ffdcde69",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Expie.png"
+      }
+    },
+    {
+      "creator": "Mint",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Rise",
+      "skinpack": "",
+      "standard": {
+        "bytes": 14236,
+        "etag": "\"6b2b0185-379c\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:29 GMT",
+        "path": "community/Rise.png",
+        "sha256": "2361c20285eebdea7b60536977eac240133aa1a40ae318224e733f6de95aa5fa",
+        "url": "https://skins.ddnet.org/skin/community/Rise.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 32845,
+        "etag": "\"6b2b0185-804d\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:29 GMT",
+        "path": "community/uhd/Rise.png",
+        "sha256": "a3455dd63d824dbca5526de81240c1a0859ccb577a40cc942fa17764f948584b",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Rise.png"
+      }
+    },
+    {
+      "creator": "лапух",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC0",
+      "name": "derpy",
+      "skinpack": "",
+      "standard": {
+        "bytes": 22840,
+        "etag": "\"6b2b0185-5938\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:29 GMT",
+        "path": "community/derpy.png",
+        "sha256": "2309b63ce30cb4b662f8103aefd802afb5843bec75edfe2ff4af5bd8a02935d4",
+        "url": "https://skins.ddnet.org/skin/community/derpy.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 44951,
+        "etag": "\"6b2b0185-af97\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:29 GMT",
+        "path": "community/uhd/derpy.png",
+        "sha256": "07520955d74081c90a7d8d4b7536acc3721b6bce5a902893f135821a2d367289",
+        "url": "https://skins.ddnet.org/skin/community/uhd/derpy.png"
+      }
+    },
+    {
+      "creator": "Pan1ka",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Paniru_pink",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19368,
+        "etag": "\"6b2b0186-4ba8\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:30 GMT",
+        "path": "community/Paniru_pink.png",
+        "sha256": "6b7fcbdd309ec48e1b85dc15a7d31dde36d13ddc127952123fd189025edcf589",
+        "url": "https://skins.ddnet.org/skin/community/Paniru_pink.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "酸十",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Slugcat",
+      "skinpack": "",
+      "standard": {
+        "bytes": 25263,
+        "etag": "\"6b2b0186-62af\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:30 GMT",
+        "path": "community/Slugcat.png",
+        "sha256": "8f08d4adc0c526a41c70cd759f32e7d40e1623bb9ff8e4bbd5a9b9cbafef5f87",
+        "url": "https://skins.ddnet.org/skin/community/Slugcat.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 70178,
+        "etag": "\"6b2b0186-11222\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:30 GMT",
+        "path": "community/uhd/Slugcat.png",
+        "sha256": "0e1a0762d60e3db7485e5decd7d5b7d411b7f5a087d8271541a6babd72b69b58",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Slugcat.png"
+      }
+    },
+    {
+      "creator": "三十",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "purple_rabbit",
+      "skinpack": "",
+      "standard": {
+        "bytes": 14291,
+        "etag": "\"6b2b0187-37d3\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:31 GMT",
+        "path": "community/purple_rabbit.png",
+        "sha256": "b05abff4c75143c888e4fe410fd0cbc3f780dca4faefe34dc3d7c7b876c3dc0d",
+        "url": "https://skins.ddnet.org/skin/community/purple_rabbit.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 40259,
+        "etag": "\"6b2b0187-9d43\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:31 GMT",
+        "path": "community/uhd/purple_rabbit.png",
+        "sha256": "b014ee19c40f31dd7b97559f309a10c7af59a81b9f6bff8bc3105cc818554aec",
+        "url": "https://skins.ddnet.org/skin/community/uhd/purple_rabbit.png"
+      }
+    },
+    {
+      "creator": "咩咩咩啊",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "vaporeon_acqua",
+      "skinpack": "",
+      "standard": {
+        "bytes": 18412,
+        "etag": "\"6b2b018b-47ec\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:35 GMT",
+        "path": "community/vaporeon_acqua.png",
+        "sha256": "1e27fab500ed1a10c918a675326df8d60f42e251b28bb6f9b1b2be5bef382352",
+        "url": "https://skins.ddnet.org/skin/community/vaporeon_acqua.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 42158,
+        "etag": "\"6b2b018b-a4ae\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:35 GMT",
+        "path": "community/uhd/vaporeon_acqua.png",
+        "sha256": "528f7db2f9af17c88c66f8fee9b3ebe38aee7165cd5290c5a0bf0822bfc53e94",
+        "url": "https://skins.ddnet.org/skin/community/uhd/vaporeon_acqua.png"
+      }
+    },
+    {
+      "creator": "Llorex",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Makiba_Cat",
+      "skinpack": "",
+      "standard": {
+        "bytes": 13497,
+        "etag": "\"6b2b018c-34b9\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:36 GMT",
+        "path": "community/Makiba_Cat.png",
+        "sha256": "64ced23ef83e9b8074c605883484e5cb2ce46ddde9c129e2b15f72c3ad63e720",
+        "url": "https://skins.ddnet.org/skin/community/Makiba_Cat.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "saili",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC0",
+      "name": "santa_nieveli",
+      "skinpack": "",
+      "standard": {
+        "bytes": 17760,
+        "etag": "\"6b2b018c-4560\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:36 GMT",
+        "path": "community/santa_nieveli.png",
+        "sha256": "3d11435183c4c09918d915c238179a4238f667272bd1ebbb58a486e7d38d43f9",
+        "url": "https://skins.ddnet.org/skin/community/santa_nieveli.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "boluochuixue",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19183,
+        "etag": "\"6b2b018d-4aef\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:37 GMT",
+        "path": "community/boluochuixue.png",
+        "sha256": "cee956d8d8b1d0e9804a5bac8251efa31889962fdf82037868cfb67482c4b938",
+        "url": "https://skins.ddnet.org/skin/community/boluochuixue.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 48882,
+        "etag": "\"6b2b018d-bef2\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:37 GMT",
+        "path": "community/uhd/boluochuixue.png",
+        "sha256": "9e17b0090cbcc1a2ca692496ebb25a85dc53a686ee4ec5de7afbf36f41ed6b96",
+        "url": "https://skins.ddnet.org/skin/community/uhd/boluochuixue.png"
+      }
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "chengliuxiang",
+      "skinpack": "",
+      "standard": {
+        "bytes": 17323,
+        "etag": "\"6b2b018d-43ab\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:37 GMT",
+        "path": "community/chengliuxiang.png",
+        "sha256": "898f271bf0d7f4446f8de30d89540f1bbc62190d31b8ff695b4e7158a4fc9dab",
+        "url": "https://skins.ddnet.org/skin/community/chengliuxiang.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 42526,
+        "etag": "\"6b2b018e-a61e\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:38 GMT",
+        "path": "community/uhd/chengliuxiang.png",
+        "sha256": "96f2427d6f02f1f0685705308927d161de1b13a2741ac5bbeb4e4136990514ec",
+        "url": "https://skins.ddnet.org/skin/community/uhd/chengliuxiang.png"
+      }
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "huaruyi",
+      "skinpack": "",
+      "standard": {
+        "bytes": 18755,
+        "etag": "\"6b2b018e-4943\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:38 GMT",
+        "path": "community/huaruyi.png",
+        "sha256": "1fe641386fd598d7cd0e19aeefc4286ad04b6030b79c894d4dd3a9737c3c44ff",
+        "url": "https://skins.ddnet.org/skin/community/huaruyi.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 45512,
+        "etag": "\"6b2b018e-b1c8\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:38 GMT",
+        "path": "community/uhd/huaruyi.png",
+        "sha256": "503549a271ea0bfa21e8707a98fdb0d8f30af7cd743d811c5de8d892d3649092",
+        "url": "https://skins.ddnet.org/skin/community/uhd/huaruyi.png"
+      }
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "lihuashi",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19815,
+        "etag": "\"6b2b018e-4d67\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:38 GMT",
+        "path": "community/lihuashi.png",
+        "sha256": "06a079241926088898ba3e78d0120576b36ed722364e5f80d652680f63abef16",
+        "url": "https://skins.ddnet.org/skin/community/lihuashi.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 49774,
+        "etag": "\"6b2b018f-c26e\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:39 GMT",
+        "path": "community/uhd/lihuashi.png",
+        "sha256": "230e04b6ff1357dec0fd3b4c0fc295cca6d68356e26637db1eaa760ff6082ecf",
+        "url": "https://skins.ddnet.org/skin/community/uhd/lihuashi.png"
+      }
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "luxiaoguo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 20180,
+        "etag": "\"6b2b018f-4ed4\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:39 GMT",
+        "path": "community/luxiaoguo.png",
+        "sha256": "055b2c3524194b9babcec44719b9c97973d84cdb18c6ef91f17cdef6fd51995a",
+        "url": "https://skins.ddnet.org/skin/community/luxiaoguo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 51911,
+        "etag": "\"6b2b018f-cac7\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:39 GMT",
+        "path": "community/uhd/luxiaoguo.png",
+        "sha256": "9b9ac0addff2cc7b67454615cc6260ee4f71e15fede9640995ee1993cfd0c516",
+        "url": "https://skins.ddnet.org/skin/community/uhd/luxiaoguo.png"
+      }
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "shangguanziyi",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19964,
+        "etag": "\"6b2b0190-4dfc\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:40 GMT",
+        "path": "community/shangguanziyi.png",
+        "sha256": "e7fb1fe427bfdd14af21f397f1ebd7d292b0cf4affddf3c32718177a8a97ed02",
+        "url": "https://skins.ddnet.org/skin/community/shangguanziyi.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 47572,
+        "etag": "\"6b2b0190-b9d4\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:40 GMT",
+        "path": "community/uhd/shangguanziyi.png",
+        "sha256": "b5c0263f22d6c249c9fcedc6aeb67d34df1d8fbb7f8bd2cc55ecc644f41bd8fe",
+        "url": "https://skins.ddnet.org/skin/community/uhd/shangguanziyi.png"
+      }
+    },
+    {
+      "creator": "nexttrk",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "angel_cat",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19142,
+        "etag": "\"6b2b0194-4ac6\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:44 GMT",
+        "path": "community/angel_cat.png",
+        "sha256": "97a42e44f45a0c75766a428358d977252b74b1275d7cf8cc66ca0aab0413ba62",
+        "url": "https://skins.ddnet.org/skin/community/angel_cat.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "sefyti",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Calamitas",
+      "skinpack": "",
+      "standard": {
+        "bytes": 27848,
+        "etag": "\"6b2b0195-6cc8\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:45 GMT",
+        "path": "community/Calamitas.png",
+        "sha256": "b89f383b67479c1823b94e485a6e8f9a7385610042881c075b70576895c20848",
+        "url": "https://skins.ddnet.org/skin/community/Calamitas.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "咩子的银耳.",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Midori",
+      "skinpack": "",
+      "standard": {
+        "bytes": 23428,
+        "etag": "\"6b2b0196-5b84\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:46 GMT",
+        "path": "community/Midori.png",
+        "sha256": "e8388a91ff5e87739b95222f31b4297d2bf6845dd08b803acd0e47343492ba0f",
+        "url": "https://skins.ddnet.org/skin/community/Midori.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 66280,
+        "etag": "\"6b2b0196-102e8\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:46 GMT",
+        "path": "community/uhd/Midori.png",
+        "sha256": "35fc63b67481d4f764be3c7d7f46ee566a9c8a06879fb927aa40fa0f497f7d86",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Midori.png"
+      }
+    },
+    {
+      "creator": "EisHexe",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "IceWitch_XmasDeer",
+      "skinpack": "",
+      "standard": {
+        "bytes": 17959,
+        "etag": "\"6b2b0196-4627\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:46 GMT",
+        "path": "community/IceWitch_XmasDeer.png",
+        "sha256": "a6c08eb19789050964a53ed27dd896c544484896f335101e665a3b6d1728ed16",
+        "url": "https://skins.ddnet.org/skin/community/IceWitch_XmasDeer.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 44410,
+        "etag": "\"6b2b0196-ad7a\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:46 GMT",
+        "path": "community/uhd/IceWitch_XmasDeer.png",
+        "sha256": "6ff3d636e122477150970c75ff7dff634c428d54aea6718f3de8042318744ff2",
+        "url": "https://skins.ddnet.org/skin/community/uhd/IceWitch_XmasDeer.png"
+      }
+    },
+    {
+      "creator": "EisHexe",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "IceWitch_MerryDeer",
+      "skinpack": "",
+      "standard": {
+        "bytes": 16734,
+        "etag": "\"6b2b0197-415e\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:47 GMT",
+        "path": "community/IceWitch_MerryDeer.png",
+        "sha256": "702224e89c407723f0e568c54508e7902768fdad6654631ef5ad42aebb3edfd9",
+        "url": "https://skins.ddnet.org/skin/community/IceWitch_MerryDeer.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 41723,
+        "etag": "\"6b2b0197-a2fb\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:47 GMT",
+        "path": "community/uhd/IceWitch_MerryDeer.png",
+        "sha256": "86e71c677e11a0164ad593ad3ec3d62c7c25910dd3f463e7af5197797c08639f",
+        "url": "https://skins.ddnet.org/skin/community/uhd/IceWitch_MerryDeer.png"
+      }
+    },
+    {
+      "creator": "EisHexe & whis",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Beast_XmasCrisis",
+      "skinpack": "",
+      "standard": {
+        "bytes": 13564,
+        "etag": "\"6b2b0197-34fc\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:47 GMT",
+        "path": "community/Beast_XmasCrisis.png",
+        "sha256": "2c62fa26972e272fc115d89bfbb4860f744e39e52d4b0f1ed8a5a53920c11886",
+        "url": "https://skins.ddnet.org/skin/community/Beast_XmasCrisis.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "EisHexe",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "PumpkinJack_Xmas",
+      "skinpack": "",
+      "standard": {
+        "bytes": 21495,
+        "etag": "\"6b2b0198-53f7\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:48 GMT",
+        "path": "community/PumpkinJack_Xmas.png",
+        "sha256": "68b1863f920c005ac968482d710c7386992fd2bd957fdbc2e020969ad9d91e83",
+        "url": "https://skins.ddnet.org/skin/community/PumpkinJack_Xmas.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 53823,
+        "etag": "\"6b2b0198-d23f\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:48 GMT",
+        "path": "community/uhd/PumpkinJack_Xmas.png",
+        "sha256": "ce204f9817d97f693c8daf3f93ac86cdbaecfa53f90a01ed2a53ac6899f4edbf",
+        "url": "https://skins.ddnet.org/skin/community/uhd/PumpkinJack_Xmas.png"
+      }
+    },
+    {
+      "creator": "Pengibon",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "fishtankkitty",
+      "skinpack": "",
+      "standard": {
+        "bytes": 9913,
+        "etag": "\"6b2b0198-26b9\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:48 GMT",
+        "path": "community/fishtankkitty.png",
+        "sha256": "77b011b0b48d1a35342ed976b7cc3825898875f8f074f51b6b39de3602aadb06",
+        "url": "https://skins.ddnet.org/skin/community/fishtankkitty.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "梨木岭",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "miemiezi",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19912,
+        "etag": "\"6b2b019e-4dc8\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:54 GMT",
+        "path": "community/miemiezi.png",
+        "sha256": "6f4dd91705564124baf0069538630135ba885cd1ee590cbee8882bc6330674cc",
+        "url": "https://skins.ddnet.org/skin/community/miemiezi.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 49007,
+        "etag": "\"6b2b019e-bf6f\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:54 GMT",
+        "path": "community/uhd/miemiezi.png",
+        "sha256": "4ec4b204644bc36f055f0568b0025ee81642393c6ad42b6a9c87e95e7b1e76b8",
+        "url": "https://skins.ddnet.org/skin/community/uhd/miemiezi.png"
+      }
+    },
+    {
+      "creator": "叮咚叮咚",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "DingdongThePanda",
+      "skinpack": "",
+      "standard": {
+        "bytes": 20962,
+        "etag": "\"6b2b019f-51e2\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:55 GMT",
+        "path": "community/DingdongThePanda.png",
+        "sha256": "32b01bfab34a2568ebf4ecc5d7999c9c62570731f694f7f4bceaea23dce192e1",
+        "url": "https://skins.ddnet.org/skin/community/DingdongThePanda.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 48232,
+        "etag": "\"6b2b019f-bc68\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:55 GMT",
+        "path": "community/uhd/DingdongThePanda.png",
+        "sha256": "c0e6a7f66e6d77db7c8ae9f093b0407a1bfdcbfc66032e68b4be6df275b4a6d4",
+        "url": "https://skins.ddnet.org/skin/community/uhd/DingdongThePanda.png"
+      }
+    },
+    {
+      "creator": "Mint",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Ryanau",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19350,
+        "etag": "\"6b2b019f-4b96\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:55 GMT",
+        "path": "community/Ryanau.png",
+        "sha256": "929ef65d1edd2b78962a20a78f258ee6e0748b1065798a9c78770f9aa9d18fc9",
+        "url": "https://skins.ddnet.org/skin/community/Ryanau.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 42776,
+        "etag": "\"6b2b019f-a718\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:55 GMT",
+        "path": "community/uhd/Ryanau.png",
+        "sha256": "1ae90f900fd1768b6ab258b5533163a538514651abfa39284475ed435dde40e0",
+        "url": "https://skins.ddnet.org/skin/community/uhd/Ryanau.png"
+      }
+    },
+    {
+      "creator": "Maik",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Devourer",
+      "skinpack": "",
+      "standard": {
+        "bytes": 25149,
+        "etag": "\"6b2b01a1-623d\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:57 GMT",
+        "path": "community/Devourer.png",
+        "sha256": "f928b1670a5e22b3e9c3f87ed26eb212a9919c04e932f4bb79d583222384a73f",
+        "url": "https://skins.ddnet.org/skin/community/Devourer.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "Robin's",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "Catlover",
+      "skinpack": "",
+      "standard": {
+        "bytes": 9389,
+        "etag": "\"6b2b01a1-24ad\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:57 GMT",
+        "path": "community/Catlover.png",
+        "sha256": "0e0f7c594d76d62a38ffc886487e4fd2bd64f16fcb6d42ffeab76eb252f5b05d",
+        "url": "https://skins.ddnet.org/skin/community/Catlover.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "星星冻",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "jokebear",
+      "skinpack": "",
+      "standard": {
+        "bytes": 8625,
+        "etag": "\"6b2b01a1-21b1\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:57 GMT",
+        "path": "community/jokebear.png",
+        "sha256": "a6cfbd3fff50325b205afa87c28176c558a601b173d6d06a87aefef1c990dd00",
+        "url": "https://skins.ddnet.org/skin/community/jokebear.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "星星冻",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "pug",
+      "skinpack": "",
+      "standard": {
+        "bytes": 10575,
+        "etag": "\"6b2b01a2-294f\"",
+        "last_modified": "Tue, 22 Dec 2026 23:02:58 GMT",
+        "path": "community/pug.png",
+        "sha256": "78d44714c032979066bd60f85342dc38ed1a7ce21d5ec0b758ab1785be72fb3e",
+        "url": "https://skins.ddnet.org/skin/community/pug.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Coala",
+      "skinpack": "",
+      "standard": {
+        "bytes": 22133,
+        "etag": "\"6b2b02bf-5675\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:43 GMT",
+        "path": "community/10santa_Coala.png",
+        "sha256": "d8bae76530ee4cf9fb77a0ecb87726a302deaf72d024d6c0d0310c85f3b9bb74",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Coala.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Yinyin",
+      "skinpack": "",
+      "standard": {
+        "bytes": 25693,
+        "etag": "\"6b2b02c0-645d\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:44 GMT",
+        "path": "community/10santa_Yinyin.png",
+        "sha256": "010973f11e164b185d3128f7c5df6c590c88f73fe1399f286267424f1646c680",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Yinyin.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Nanami",
+      "skinpack": "",
+      "standard": {
+        "bytes": 21831,
+        "etag": "\"6b2b02c0-5547\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:44 GMT",
+        "path": "community/10santa_Nanami.png",
+        "sha256": "6ad63d6139f93ee9f74b913df4a16eb807fbb071304fb7d43c1b4a99d4f6893c",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Nanami.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Mermyfox",
+      "skinpack": "",
+      "standard": {
+        "bytes": 22655,
+        "etag": "\"6b2b02c1-587f\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:45 GMT",
+        "path": "community/10santa_Mermyfox.png",
+        "sha256": "e2043e3a3f114d34671266b6d73cb0e6f6eaba4e4551e40ad2fec51ffbe934d8",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Mermyfox.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Fox",
+      "skinpack": "",
+      "standard": {
+        "bytes": 22331,
+        "etag": "\"6b2b02c1-573b\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:45 GMT",
+        "path": "community/10santa_Fox.png",
+        "sha256": "373a9256a156812ee097f32337fe01d4c66fec9c086699f4f6d8128e468c840a",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Fox.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Mermydon",
+      "skinpack": "",
+      "standard": {
+        "bytes": 20517,
+        "etag": "\"6b2b02c2-5025\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:46 GMT",
+        "path": "community/10santa_Mermydon.png",
+        "sha256": "7f0b2ce02775de1cf9573c351986b774944b792aa059f83f8b01dc2688775c00",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Mermydon.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "Вилыч",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "rw_rivulet",
+      "skinpack": "",
+      "standard": {
+        "bytes": 14397,
+        "etag": "\"6b2b02c2-383d\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:46 GMT",
+        "path": "community/rw_rivulet.png",
+        "sha256": "83fe87027536fc9af513190adad06db527e67dcfa0a36836b48995ae3c7fd2ad",
+        "url": "https://skins.ddnet.org/skin/community/rw_rivulet.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DeKaeL",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "10santa_Nanami_glow",
+      "skinpack": "",
+      "standard": {
+        "bytes": 25732,
+        "etag": "\"6b2b02c2-6484\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:46 GMT",
+        "path": "community/10santa_Nanami_glow.png",
+        "sha256": "2929e6e27c1c7bca266d52d809e9fe66a66f4c049d7c11eb0337e7ee0a8e1b47",
+        "url": "https://skins.ddnet.org/skin/community/10santa_Nanami_glow.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "PRO_Gaming1921",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "flower_turtle",
+      "skinpack": "",
+      "standard": {
+        "bytes": 13061,
+        "etag": "\"6b2b02c7-3305\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:51 GMT",
+        "path": "community/flower_turtle.png",
+        "sha256": "342b848b28cb6759645d74d5785b808afb9912ef8de039f0e4aa0ba21458bdba",
+        "url": "https://skins.ddnet.org/skin/community/flower_turtle.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 35786,
+        "etag": "\"6b2b02c7-8bca\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:51 GMT",
+        "path": "community/uhd/flower_turtle.png",
+        "sha256": "7d1bb4ff5e7d2147caeadff9f4a04567d3c676138beb9c96960cef50c4689e64",
+        "url": "https://skins.ddnet.org/skin/community/uhd/flower_turtle.png"
+      }
+    },
+    {
+      "creator": "梨木岭",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "batiao",
+      "skinpack": "",
+      "standard": {
+        "bytes": 21147,
+        "etag": "\"6b2b02c7-529b\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:51 GMT",
+        "path": "community/batiao.png",
+        "sha256": "cac62e135807bd5173f50bf96e72074e7171632252dfbfc74fab9debcee79c9c",
+        "url": "https://skins.ddnet.org/skin/community/batiao.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 58956,
+        "etag": "\"6b2b02c8-e64c\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:52 GMT",
+        "path": "community/uhd/batiao.png",
+        "sha256": "ad8c79a7f52b45f160750ddf144dcaa05c45f66534cd4394a5f6c8ef95021024",
+        "url": "https://skins.ddnet.org/skin/community/uhd/batiao.png"
+      }
+    },
+    {
+      "creator": "梨木岭",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "shuxiong",
+      "skinpack": "",
+      "standard": {
+        "bytes": 19336,
+        "etag": "\"6b2b02c8-4b88\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:52 GMT",
+        "path": "community/shuxiong.png",
+        "sha256": "4a53c5840168d1b5c3de00adddd2648ee5446a802c52d87cffb342911e58c829",
+        "url": "https://skins.ddnet.org/skin/community/shuxiong.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 49394,
+        "etag": "\"6b2b02c8-c0f2\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:52 GMT",
+        "path": "community/uhd/shuxiong.png",
+        "sha256": "965ed052efe06b4cb64fcb4ad50a0d0304721a6918757c8c598dd73ace224b8f",
+        "url": "https://skins.ddnet.org/skin/community/uhd/shuxiong.png"
+      }
+    },
+    {
+      "creator": "tsk",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "xp Christmas",
+      "skinpack": "",
+      "standard": {
+        "bytes": 10441,
+        "etag": "\"6b2b02c8-28c9\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:52 GMT",
+        "path": "community/xp Christmas.png",
+        "sha256": "99bb3baae669fcb48b9dc6534ce85382d8d4eb58f0971125bcf39388b771090b",
+        "url": "https://skins.ddnet.org/skin/community/xp%20Christmas.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 23302,
+        "etag": "\"6b2b02c9-5b06\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:53 GMT",
+        "path": "community/uhd/xp Christmas.png",
+        "sha256": "f81156e2751f32682bbccb8994fb77caf4748b911378416a22f011d9e7f45e71",
+        "url": "https://skins.ddnet.org/skin/community/uhd/xp%20Christmas.png"
+      }
+    },
+    {
+      "creator": "星星冻",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "furuhonya_chw",
+      "skinpack": "",
+      "standard": {
+        "bytes": 11843,
+        "etag": "\"6b2b02c9-2e43\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:53 GMT",
+        "path": "community/furuhonya_chw.png",
+        "sha256": "e64aee5e62e7f9c79e3a138486d9c762271afb5b5f0eb18e5870610982094187",
+        "url": "https://skins.ddnet.org/skin/community/furuhonya_chw.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "星星冻",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "kurimanju_ckw",
+      "skinpack": "",
+      "standard": {
+        "bytes": 10888,
+        "etag": "\"6b2b02ca-2a88\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:54 GMT",
+        "path": "community/kurimanju_ckw.png",
+        "sha256": "97193039cc84d5b9d061e67cbf520b086b9207438fc724b9f1b55761de363a51",
+        "url": "https://skins.ddnet.org/skin/community/kurimanju_ckw.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "星星冻",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "shisa_ckw",
+      "skinpack": "",
+      "standard": {
+        "bytes": 15291,
+        "etag": "\"6b2b02ca-3bbb\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:54 GMT",
+        "path": "community/shisa_ckw.png",
+        "sha256": "74a8b79799dec30e31582624431e1012f42e248c3648e016a8ab20bf02de0849",
+        "url": "https://skins.ddnet.org/skin/community/shisa_ckw.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "DooRn",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "luo_xiaoman_DooRn",
+      "skinpack": "",
+      "standard": {
+        "bytes": 12287,
+        "etag": "\"6b2b02cb-2fff\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:55 GMT",
+        "path": "community/luo_xiaoman_DooRn.png",
+        "sha256": "4e235974d0d62c8acd403e40c6657a9c98dfd5f644c91c089e023851691ad355",
+        "url": "https://skins.ddnet.org/skin/community/luo_xiaoman_DooRn.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 26100,
+        "etag": "\"6b2b02cb-65f4\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:55 GMT",
+        "path": "community/uhd/luo_xiaoman_DooRn.png",
+        "sha256": "ae3fc4435e718fcceb04e2812759451201decf510fe5d1d2fcc4d3ceef0ea6bc",
+        "url": "https://skins.ddnet.org/skin/community/uhd/luo_xiaoman_DooRn.png"
+      }
+    },
+    {
+      "creator": "DooRn",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "luo_miemie_DooRn",
+      "skinpack": "",
+      "standard": {
+        "bytes": 13595,
+        "etag": "\"6b2b02cf-351b\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:59 GMT",
+        "path": "community/luo_miemie_DooRn.png",
+        "sha256": "abf017895a239370ac6408e7d236a66edddba17851d7f78293d734ca9b2ce846",
+        "url": "https://skins.ddnet.org/skin/community/luo_miemie_DooRn.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 29099,
+        "etag": "\"6b2b02cf-71ab\"",
+        "last_modified": "Tue, 22 Dec 2026 23:07:59 GMT",
+        "path": "community/uhd/luo_miemie_DooRn.png",
+        "sha256": "ba79b7281f569e6aa6bdfb01741599365e670b45ad4783b0a43823d026d10b6d",
+        "url": "https://skins.ddnet.org/skin/community/uhd/luo_miemie_DooRn.png"
+      }
+    },
+    {
+      "creator": "小野犬",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "santa_Empieza",
+      "skinpack": "",
+      "standard": {
+        "bytes": 27750,
+        "etag": "\"6b2b02d0-6c66\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:00 GMT",
+        "path": "community/santa_Empieza.png",
+        "sha256": "e3d46f0fb7ba48457a290b744a9d280d1d1b84f2891545e66c9cf0f7642ef057",
+        "url": "https://skins.ddnet.org/skin/community/santa_Empieza.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "pedikez",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "default_McD",
+      "skinpack": "",
+      "standard": {
+        "bytes": 12267,
+        "etag": "\"6b2b02d0-2feb\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:00 GMT",
+        "path": "community/default_McD.png",
+        "sha256": "2100973c90f07815ab018d3f0278ae263bce402806f9c2aafbdac74a368783f0",
+        "url": "https://skins.ddnet.org/skin/community/default_McD.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "咩咩咩啊 & четкий",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "Pink_Cane",
+      "skinpack": "",
+      "standard": {
+        "bytes": 16835,
+        "etag": "\"6b2b02d1-41c3\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:01 GMT",
+        "path": "community/Pink_Cane.png",
+        "sha256": "c3b1e4f347edcc0d9634c4dc8eb2ca158a6c95d6d42641a57a1fd066f10e76e4",
+        "url": "https://skins.ddnet.org/skin/community/Pink_Cane.png"
+      },
+      "type": "community"
+    },
+    {
+      "creator": "Pink_Ko",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "hippopopatamus",
+      "skinpack": "",
+      "standard": {
+        "bytes": 22455,
+        "etag": "\"6b2b02d1-57b7\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:01 GMT",
+        "path": "community/hippopopatamus.png",
+        "sha256": "4bbdd18ede31c079b11383c9c15964412a1db62a025dd7f8ece7e9d1609f585e",
+        "url": "https://skins.ddnet.org/skin/community/hippopopatamus.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 47355,
+        "etag": "\"6b2b02d1-b8fb\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:01 GMT",
+        "path": "community/uhd/hippopopatamus.png",
+        "sha256": "b7d8a0f8faa9a3e1b4725ad399550975490155369cb89c20cd37532187e064d7",
+        "url": "https://skins.ddnet.org/skin/community/uhd/hippopopatamus.png"
+      }
+    },
+    {
+      "creator": "00",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "00_default_ufo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 11465,
+        "etag": "\"6b2b02d2-2cc9\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:02 GMT",
+        "path": "community/00_default_ufo.png",
+        "sha256": "78c42d598115458c22d13d3274b03dd8c2546ab290207e57887677ddce1b242a",
+        "url": "https://skins.ddnet.org/skin/community/00_default_ufo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 25072,
+        "etag": "\"6b2b02d2-61f0\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:02 GMT",
+        "path": "community/uhd/00_default_ufo.png",
+        "sha256": "d2ca80e0c75a614a0c19ab33ec6c6caa0e71d481093c120a4869be030d1d3f86",
+        "url": "https://skins.ddnet.org/skin/community/uhd/00_default_ufo.png"
+      }
+    },
+    {
+      "creator": "00",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "00_greyfox_ufo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 12548,
+        "etag": "\"6b2b02d2-3104\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:02 GMT",
+        "path": "community/00_greyfox_ufo.png",
+        "sha256": "dedd679371e31077360d71c38e6be11302fc79dcc4d5eab1f4cd7064974ec219",
+        "url": "https://skins.ddnet.org/skin/community/00_greyfox_ufo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 27839,
+        "etag": "\"6b2b02d2-6cbf\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:02 GMT",
+        "path": "community/uhd/00_greyfox_ufo.png",
+        "sha256": "d2824e1266e4004f1c4dea132e6efc7ef01dfb7fd0796252aa0dc6c8bd7c37ad",
+        "url": "https://skins.ddnet.org/skin/community/uhd/00_greyfox_ufo.png"
+      }
+    },
+    {
+      "creator": "00",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "00_nanami_ufo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 12106,
+        "etag": "\"6b2b02d3-2f4a\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:03 GMT",
+        "path": "community/00_nanami_ufo.png",
+        "sha256": "15105127ec113f91de9d339ba95ef995fe623a5d7c27b53b61cd9601d8a353f1",
+        "url": "https://skins.ddnet.org/skin/community/00_nanami_ufo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 27168,
+        "etag": "\"6b2b02d3-6a20\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:03 GMT",
+        "path": "community/uhd/00_nanami_ufo.png",
+        "sha256": "6cca1a85dc718c0cc97042bcfe32a2577d9982a2c212a4b93cbf18557f26851a",
+        "url": "https://skins.ddnet.org/skin/community/uhd/00_nanami_ufo.png"
+      }
+    },
+    {
+      "creator": "00",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY-SA",
+      "name": "00_twinbop_ufo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 12630,
+        "etag": "\"6b2b02d8-3156\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:08 GMT",
+        "path": "community/00_twinbop_ufo.png",
+        "sha256": "059fe5c1c714cae8b3fed11188816667434b8799ea61d2ba7279c4ef49ef03e9",
+        "url": "https://skins.ddnet.org/skin/community/00_twinbop_ufo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 27926,
+        "etag": "\"6b2b02d8-6d16\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:08 GMT",
+        "path": "community/uhd/00_twinbop_ufo.png",
+        "sha256": "1236b06221bbe022b43b1f1d6a52188fee641cd094ecd82dc5a846fa96684e1e",
+        "url": "https://skins.ddnet.org/skin/community/uhd/00_twinbop_ufo.png"
+      }
+    },
+    {
+      "creator": "ahl",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "DarkDrakahl",
+      "skinpack": "",
+      "standard": {
+        "bytes": 9444,
+        "etag": "\"6b2b02d9-24e4\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:09 GMT",
+        "path": "community/DarkDrakahl.png",
+        "sha256": "a752d2352f50a9154978b6206d47dea3558b9e11eb8f11da4074b9b2ab84f0dc",
+        "url": "https://skins.ddnet.org/skin/community/DarkDrakahl.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 21316,
+        "etag": "\"6b2b02d9-5344\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:09 GMT",
+        "path": "community/uhd/DarkDrakahl.png",
+        "sha256": "580aacd881e01f3587bb017a808158190645fd4b492d8d562534d022066b0d54",
+        "url": "https://skins.ddnet.org/skin/community/uhd/DarkDrakahl.png"
+      }
+    },
+    {
+      "creator": "KristiDonk",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC0",
+      "name": "gnarly",
+      "skinpack": "",
+      "standard": {
+        "bytes": 16621,
+        "etag": "\"6b2b02da-40ed\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:10 GMT",
+        "path": "community/gnarly.png",
+        "sha256": "9a8a513df2362130fef8c0a517314b2abaac80c8acb07b93d28055f3d34f9b63",
+        "url": "https://skins.ddnet.org/skin/community/gnarly.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 38296,
+        "etag": "\"6b2b02da-9598\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:10 GMT",
+        "path": "community/uhd/gnarly.png",
+        "sha256": "bcc4e8e8b6810f449d8e58f330a8d008b7ad1b2669a2be9a4628d0dd6e6ed690",
+        "url": "https://skins.ddnet.org/skin/community/uhd/gnarly.png"
+      }
+    },
+    {
+      "creator": "sulm",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "bobo",
+      "skinpack": "",
+      "standard": {
+        "bytes": 20287,
+        "etag": "\"6b2b02da-4f3f\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:10 GMT",
+        "path": "community/bobo.png",
+        "sha256": "d0bac3cbfe39116bf453d422ad2f534082903d9b55750a45b11e56fa5bec72e6",
+        "url": "https://skins.ddnet.org/skin/community/bobo.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 40086,
+        "etag": "\"6b2b02da-9c96\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:10 GMT",
+        "path": "community/uhd/bobo.png",
+        "sha256": "0e72c7a44864eaca0995db26b752bf4513e6ed6c2711af51db9039f81b0254ae",
+        "url": "https://skins.ddnet.org/skin/community/uhd/bobo.png"
+      }
+    },
+    {
+      "creator": "vodvi",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "hydro_slime",
+      "skinpack": "",
+      "standard": {
+        "bytes": 13921,
+        "etag": "\"6b2b02db-3661\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:11 GMT",
+        "path": "community/hydro_slime.png",
+        "sha256": "53049fbe01d6595b32fbdd999f12692c797d9375863c94b8b38bdb12e5593921",
+        "url": "https://skins.ddnet.org/skin/community/hydro_slime.png"
+      },
+      "type": "community",
+      "uhd": {
+        "bytes": 38253,
+        "etag": "\"6b2b02db-956d\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:11 GMT",
+        "path": "community/uhd/hydro_slime.png",
+        "sha256": "a4ab5d73847b09da61cf8723e3b9088c10094f9d27842039aca6f395789a00e9",
+        "url": "https://skins.ddnet.org/skin/community/uhd/hydro_slime.png"
+      }
+    },
+    {
+      "creator": "Pengibon",
+      "date": "2026-12-22",
+      "gameversion": "tw-0.6",
+      "license": "CC BY",
+      "name": "lemontee",
+      "skinpack": "",
+      "standard": {
+        "bytes": 8540,
+        "etag": "\"6b2b02db-215c\"",
+        "last_modified": "Tue, 22 Dec 2026 23:08:11 GMT",
+        "path": "community/lemontee.png",
+        "sha256": "53c0cbf36880f031dd1af9134535b05ed906ff4c5df5454a9bd8a2e193a99bc7",
+        "url": "https://skins.ddnet.org/skin/community/lemontee.png"
+      },
+      "type": "community"
     }
   ],
   "source_base": "https://skins.ddnet.org/skin/",

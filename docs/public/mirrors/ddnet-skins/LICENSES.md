@@ -9,9 +9,9 @@ Each skin keeps the creator and license label the official catalog publishes.
 Where that label is `unknown`, this mirror makes no claim about reuse.
 
 Catalog version: `1.0.0`  
-Catalog SHA-256: `8fa98ab5fc5c4f3babd00e10f2eafab95337c50b8f48e50cd2c42e1832a9544f`  
-Entries mirrored: 2177  
-Images: 3047
+Catalog SHA-256: `82334f0bc263d2ff7a9a428d24ea54be0e49d7a9c68fe3239ed0c724036a2849`  
+Entries mirrored: 2239  
+Images: 3144
 
 | Skin | Type | Creator | License | UHD | Source |
 | --- | --- | --- | --- | --- | --- |
@@ -2192,6 +2192,68 @@ Images: 3047
 | purple cat | community | 酸十 | CC BY | yes | <https://skins.ddnet.org/skin/community/purple%20cat.png> |
 | Waan | community | Mint | CC BY | yes | <https://skins.ddnet.org/skin/community/Waan.png> |
 | santa_Otter | community | PRO_Gaming1921 | CC BY | yes | <https://skins.ddnet.org/skin/community/santa_Otter.png> |
+| Fallen_Halo | community | dobmax271 | CC BY | yes | <https://skins.ddnet.org/skin/community/Fallen_Halo.png> |
+| aposken | community | ahmetjhgik | CC BY | no | <https://skins.ddnet.org/skin/community/aposken.png> |
+| Expie | community | PlumeIS | CC BY | yes | <https://skins.ddnet.org/skin/community/Expie.png> |
+| Rise | community | Mint | CC BY | yes | <https://skins.ddnet.org/skin/community/Rise.png> |
+| derpy | community | лапух | CC0 | yes | <https://skins.ddnet.org/skin/community/derpy.png> |
+| Paniru_pink | community | Pan1ka | CC BY | no | <https://skins.ddnet.org/skin/community/Paniru_pink.png> |
+| Slugcat | community | 酸十 | CC BY | yes | <https://skins.ddnet.org/skin/community/Slugcat.png> |
+| purple_rabbit | community | 三十 | CC BY | yes | <https://skins.ddnet.org/skin/community/purple_rabbit.png> |
+| vaporeon_acqua | community | 咩咩咩啊 | CC BY | yes | <https://skins.ddnet.org/skin/community/vaporeon_acqua.png> |
+| Makiba_Cat | community | Llorex | CC BY | no | <https://skins.ddnet.org/skin/community/Makiba_Cat.png> |
+| santa_nieveli | community | saili | CC0 | no | <https://skins.ddnet.org/skin/community/santa_nieveli.png> |
+| boluochuixue | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/boluochuixue.png> |
+| chengliuxiang | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/chengliuxiang.png> |
+| huaruyi | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/huaruyi.png> |
+| lihuashi | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/lihuashi.png> |
+| luxiaoguo | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/luxiaoguo.png> |
+| shangguanziyi | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/shangguanziyi.png> |
+| angel_cat | community | nexttrk | CC BY | no | <https://skins.ddnet.org/skin/community/angel_cat.png> |
+| Calamitas | community | sefyti | CC BY | no | <https://skins.ddnet.org/skin/community/Calamitas.png> |
+| Midori | community | 咩子的银耳. | CC BY | yes | <https://skins.ddnet.org/skin/community/Midori.png> |
+| IceWitch_XmasDeer | community | EisHexe | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/IceWitch_XmasDeer.png> |
+| IceWitch_MerryDeer | community | EisHexe | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/IceWitch_MerryDeer.png> |
+| Beast_XmasCrisis | community | EisHexe & whis | CC BY | no | <https://skins.ddnet.org/skin/community/Beast_XmasCrisis.png> |
+| PumpkinJack_Xmas | community | EisHexe | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/PumpkinJack_Xmas.png> |
+| fishtankkitty | community | Pengibon | CC BY | no | <https://skins.ddnet.org/skin/community/fishtankkitty.png> |
+| miemiezi | community | 梨木岭 | CC BY | yes | <https://skins.ddnet.org/skin/community/miemiezi.png> |
+| DingdongThePanda | community | 叮咚叮咚 | CC BY | yes | <https://skins.ddnet.org/skin/community/DingdongThePanda.png> |
+| Ryanau | community | Mint | CC BY | yes | <https://skins.ddnet.org/skin/community/Ryanau.png> |
+| Devourer | community | Maik | CC BY | no | <https://skins.ddnet.org/skin/community/Devourer.png> |
+| Catlover | community | Robin's | CC BY-SA | no | <https://skins.ddnet.org/skin/community/Catlover.png> |
+| jokebear | community | 星星冻 | CC BY | no | <https://skins.ddnet.org/skin/community/jokebear.png> |
+| pug | community | 星星冻 | CC BY | no | <https://skins.ddnet.org/skin/community/pug.png> |
+| 10santa_Coala | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Coala.png> |
+| 10santa_Yinyin | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Yinyin.png> |
+| 10santa_Nanami | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Nanami.png> |
+| 10santa_Mermyfox | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Mermyfox.png> |
+| 10santa_Fox | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Fox.png> |
+| 10santa_Mermydon | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Mermydon.png> |
+| rw_rivulet | community | Вилыч | CC BY | no | <https://skins.ddnet.org/skin/community/rw_rivulet.png> |
+| 10santa_Nanami_glow | community | DeKaeL | CC BY | no | <https://skins.ddnet.org/skin/community/10santa_Nanami_glow.png> |
+| flower_turtle | community | PRO_Gaming1921 | CC BY | yes | <https://skins.ddnet.org/skin/community/flower_turtle.png> |
+| batiao | community | 梨木岭 | CC BY | yes | <https://skins.ddnet.org/skin/community/batiao.png> |
+| shuxiong | community | 梨木岭 | CC BY | yes | <https://skins.ddnet.org/skin/community/shuxiong.png> |
+| xp Christmas | community | tsk | CC BY | yes | <https://skins.ddnet.org/skin/community/xp%20Christmas.png> |
+| furuhonya_chw | community | 星星冻 | CC BY | no | <https://skins.ddnet.org/skin/community/furuhonya_chw.png> |
+| kurimanju_ckw | community | 星星冻 | CC BY | no | <https://skins.ddnet.org/skin/community/kurimanju_ckw.png> |
+| shisa_ckw | community | 星星冻 | CC BY | no | <https://skins.ddnet.org/skin/community/shisa_ckw.png> |
+| luo_xiaoman_DooRn | community | DooRn | CC BY | yes | <https://skins.ddnet.org/skin/community/luo_xiaoman_DooRn.png> |
+| luo_miemie_DooRn | community | DooRn | CC BY | yes | <https://skins.ddnet.org/skin/community/luo_miemie_DooRn.png> |
+| santa_Empieza | community | 小野犬 | CC BY | no | <https://skins.ddnet.org/skin/community/santa_Empieza.png> |
+| default_McD | community | pedikez | CC BY | no | <https://skins.ddnet.org/skin/community/default_McD.png> |
+| Pink_Cane | community | 咩咩咩啊 & четкий | CC BY | no | <https://skins.ddnet.org/skin/community/Pink_Cane.png> |
+| hippopopatamus | community | Pink_Ko | CC BY | yes | <https://skins.ddnet.org/skin/community/hippopopatamus.png> |
+| 00_default_ufo | community | 00 | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/00_default_ufo.png> |
+| 00_greyfox_ufo | community | 00 | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/00_greyfox_ufo.png> |
+| 00_nanami_ufo | community | 00 | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/00_nanami_ufo.png> |
+| 00_twinbop_ufo | community | 00 | CC BY-SA | yes | <https://skins.ddnet.org/skin/community/00_twinbop_ufo.png> |
+| DarkDrakahl | community | ahl | CC BY | yes | <https://skins.ddnet.org/skin/community/DarkDrakahl.png> |
+| gnarly | community | KristiDonk | CC0 | yes | <https://skins.ddnet.org/skin/community/gnarly.png> |
+| bobo | community | sulm | CC BY | yes | <https://skins.ddnet.org/skin/community/bobo.png> |
+| hydro_slime | community | vodvi | CC BY | yes | <https://skins.ddnet.org/skin/community/hydro_slime.png> |
+| lemontee | community | Pengibon | CC BY | no | <https://skins.ddnet.org/skin/community/lemontee.png> |
 
 The license column reproduces the label from the DDNet catalog. It is not a
 license grant from this repository, and this repository does not relicense
