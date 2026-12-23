@@ -383,6 +383,13 @@ enum class EVisualView : uint8_t
 	LANGUAGE,
 };
 
+// True when the view uses Avatar/Spectator slots to render people behind cards
+// and buttons. RESOURCE borrows those slots for its skin grid and keeps slot order.
+constexpr bool ViewProjectsPeople(EVisualView View)
+{
+	return View == EVisualView::SEATED || View == EVisualView::SPECTATOR || View == EVisualView::LOBBY;
+}
+
 // Fills pAllowed, which must hold CVisualId::COUNT entries, with true for every
 // logical slot the given view can project. Unused table slots stay false so they
 // do not consume client ids that belong to real players in the scoreboard.
@@ -391,12 +398,17 @@ void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bo
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
 // allowed logical slot. Ids in pReserved and ViewerClientId itself are skipped:
 // every ingame real client keeps its stock player object under its own id.
-// Mapped slots are anchored to the high end of the free id pool in two priority
-// tiers (interactive slots at the top, opponent card backs immediately below),
-// strictly ascending within each tier and in slot order. Low client ids joining
-// or leaving therefore do not shift projected ids, overlapping card fans keep
-// their ascending draw order, and only tail slots are dropped when ids run out.
-void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap);
+//
+// Selection priority keeps head slots ahead of tail slots (opponent card backs)
+// so crowding only drops tail backs. Among the kept slots, ids are anchored to
+// the high end of the free pool in ascending draw order:
+//   - When PeopleBehindCards is true, Avatar/Spectator slots are placed lowest
+//     so they render behind cards and buttons, tail opponent card backs sit in
+//     the middle so they overlap opponent avatars cleanly, and remaining UI/head
+//     slots stay at the very top (immune to low-id player joins/leaves).
+//   - When PeopleBehindCards is false (e.g. RESOURCE borrowing Avatar/Spectator
+//     slots for its grid), head slots remain above tail slots in slot order.
+void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap, bool PeopleBehindCards = true);
 
 // Fills pOutMap, which must hold CVisualId::COUNT entries, with one client id per
 // logical slot. Ids in pReserved are skipped. This is the all-slots wrapper over
@@ -637,6 +649,11 @@ struct CProjectionInput
 	int m_SpectatorCount = 0;
 	CSpectatorVisual m_aSpectators[CVisualId::SPECTATORS_SHOWN];
 };
+
+// Clears every non-table view flag and view-only payload on Input so a shared
+// CProjectionInput can never leak verification/lobby/resource/language/spectator
+// state into another viewer's projection or hit test.
+void ResetProjectionViewFlags(CProjectionInput &Input);
 
 // Position of one button of the current view. The spectator LEAVE is the only
 // button whose position depends on the view, so drawing, hit testing and the

@@ -132,7 +132,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +144,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -495,7 +495,7 @@ void CGameControllerDouDizhu::UpdateVisualIds(int ViewerClientId)
 	}
 	bool aAllowed[CVisualId::COUNT] = {};
 	BuildAllowedVisualSlots(View, ViewerSeat, m_Session.SeatCount(), aAllowed);
-	BuildVisualIdMapForSlots(m_aClientOccupied, aAllowed, ViewerClientId, m_aVisualId);
+	BuildVisualIdMapForSlots(m_aClientOccupied, aAllowed, ViewerClientId, m_aVisualId, doudizhu::ViewProjectsPeople(View));
 	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 		m_ProjectionInput.m_aVisualId[Slot] = m_aVisualId[Slot];
 	if(ViewerClientId >= 0 && ViewerClientId < MAX_CLIENTS)
@@ -1549,7 +1549,7 @@ void CGameControllerDouDizhu::Tick()
 	// disconnect clears it.
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
-		if(GameServer()->m_apPlayers[Client] == nullptr)
+		if(GameServer()->m_apPlayers[Client] == nullptr || !Server()->ClientIngame(Client))
 			continue;
 		// Until the client picks its interface language in the entry room, the
 		// resource room has not started: no reveal, no ForceReady and no skin
@@ -1699,10 +1699,31 @@ void CGameControllerDouDizhu::Tick()
 	// and a hand that just settled all change what the client has to see.
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
-		if(GameServer()->m_apPlayers[Client] == nullptr)
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		if(pPlayer == nullptr)
 			continue;
+		if(!Server()->ClientIngame(Client))
+		{
+			// A rejoining client keeps its CPlayer/CCharacter while STATE_CONNECTING;
+			// neutralize it every tick so it cannot collide invisibly in a walkable room.
+			if(CCharacter *pChr = pPlayer->GetCharacter())
+			{
+				UpdateCharacterInteraction(pChr, m_aFlow[Client]);
+				pChr->ResetHook();
+				GameServer()->m_World.ReleaseHooked(Client);
+				pChr->ResetInput();
+				pChr->SetVelocity(vec2(0.0f, 0.0f));
+			}
+			continue;
+		}
+		if(pPlayer->GetTeam() == TEAM_SPECTATORS)
+		{
+			if(pPlayer->GetCharacter() != nullptr)
+				pPlayer->KillCharacter(WEAPON_GAME, false);
+			continue;
+		}
 		RefreshFlow(Client);
-		if(CCharacter *pChr = GameServer()->m_apPlayers[Client]->GetCharacter())
+		if(CCharacter *pChr = pPlayer->GetCharacter())
 			UpdateCharacterInteraction(pChr, m_aFlow[Client]);
 	}
 	UpdateSeatIdentities();
@@ -1764,7 +1785,8 @@ void CGameControllerDouDizhu::Tick()
 	// tee there is exactly what used to make movement impossible.
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
-		if(GameServer()->m_apPlayers[Client] == nullptr)
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		if(pPlayer == nullptr || !Server()->ClientIngame(Client) || pPlayer->GetTeam() == TEAM_SPECTATORS)
 			continue;
 		if(FlowAllowsMovement(m_aFlow[Client]))
 			continue;
@@ -2201,9 +2223,14 @@ void CGameControllerDouDizhu::UpdateCharacterInteraction(CCharacter *pChr, EClie
 {
 	if(pChr == nullptr)
 		return;
-	const bool Walkable = FlowAllowsMovement(Flow);
+	CPlayer *pPlayer = pChr->GetPlayer();
+	const int ClientId = pPlayer != nullptr ? pPlayer->GetCid() : -1;
+	const bool ClientIngame = ClientId >= 0 && ClientId < MAX_CLIENTS && Server()->ClientIngame(ClientId);
+	const bool IsSpectatorTeam = pPlayer != nullptr && pPlayer->GetTeam() == TEAM_SPECTATORS;
+	const bool Walkable = doudizhu::IsWalkableCharacterInteraction(ClientIngame, IsSpectatorTeam, FlowAllowsMovement(Flow));
 	// The two walkable rooms let players collide and use hook, hammer and gun; the
-	// table, spectator and verification views stay fixed and harmless.
+	// table, spectator, verification, language, spectator-team and rejoining views
+	// stay fixed and harmless.
 	pChr->SetCollisionDisabled(!Walkable);
 	pChr->SetHammerHitDisabled(!Walkable);
 	// CProjectile::Tick gates WEAPON_GUN character hits on GrenadeHitDisabled().
@@ -2231,9 +2258,8 @@ bool CGameControllerDouDizhu::CanSpawn(int Team, vec2 *pOutPos, int ClientId)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
-	if(Server()->IsSixup(ClientId))
-		return false;
-	if(!Server()->ClientSupportsServerMaxClients(ClientId))
+	if(!doudizhu::CanSpawnControllerCharacter(Server()->ClientIngame(ClientId), Team == TEAM_SPECTATORS,
+		   Server()->IsSixup(ClientId), Server()->ClientSupportsServerMaxClients(ClientId)))
 		return false;
 	// Every accepted client keeps a character at the anchor of its own region: it
 	// is the tee the client draws in the screen centre and aims from, so the
@@ -2501,7 +2527,7 @@ void CGameControllerDouDizhu::SendLanguageBroadcast(int ClientId)
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return;
 	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
-	if(pPlayer == nullptr)
+	if(pPlayer == nullptr || !Server()->ClientIngame(ClientId) || pPlayer->GetTeam() == TEAM_SPECTATORS)
 		return;
 	if(Server()->IsSixup(ClientId))
 		return;
@@ -2837,13 +2863,7 @@ void CGameControllerDouDizhu::UpdateProjectionInput(int ViewerSeat)
 	// flags belong to the non table views, which build their input separately, so a
 	// stale flag can never survive a seat change.
 	m_ProjectionInput.m_SeatCount = m_Session.SeatCount();
-	m_ProjectionInput.m_LanguageRoomVisible = false;
-	m_ProjectionInput.m_ResourceRoomVisible = false;
-	m_ProjectionInput.m_LobbyVisible = false;
-	m_ProjectionInput.m_SpectatorView = false;
-	m_ProjectionInput.m_ResourceVisible = 0;
-	m_ProjectionInput.m_ResourceSettled = 0;
-	m_ProjectionInput.m_ResourceElapsed = 0;
+	doudizhu::ResetProjectionViewFlags(m_ProjectionInput);
 	m_ProjectionInput.m_ActingSeat = m_Session.ActingSeat();
 	m_ProjectionInput.m_pLastPlayCards = &m_Session.LastPlay().m_Cards;
 	m_ProjectionInput.m_LastPlaySeat = m_Session.LastPlaySeat();
@@ -3031,15 +3051,10 @@ void CGameControllerDouDizhu::UpdateLobbyProjectionInput(int ViewerSeat, int Cli
 	const EClientFlow Flow = Valid ? m_aFlow[ClientId] : EClientFlow::LOBBY;
 	const bool InRoom = Valid && Flow == EClientFlow::RESOURCE && Config()->m_SvDdzResourceRoom && m_ResourceRoom.InRoom(ClientId);
 	m_ProjectionInput.m_SeatCount = m_Session.SeatCount();
-	m_ProjectionInput.m_LanguageRoomVisible = false;
+	doudizhu::ResetProjectionViewFlags(m_ProjectionInput);
 	m_ProjectionInput.m_ResourceRoomVisible = InRoom;
 	m_ProjectionInput.m_LobbyVisible = Valid && Flow == EClientFlow::LOBBY;
 	m_ProjectionInput.m_SpectatorView = Valid && Flow == EClientFlow::SPECTATOR;
-	// The code room is a view of its own, so every other builder starts by
-	// clearing it. A stale challenge pointer here would project another client's
-	// code into a lobby or table snapshot.
-	m_ProjectionInput.m_VerificationVisible = false;
-	m_ProjectionInput.m_pVerification = nullptr;
 	// The watcher list belongs to the spectator view alone; the lobby, the room
 	// and the table clear it so a stale watcher can never be projected there.
 	ClearSpectatorVisuals();
@@ -3202,7 +3217,8 @@ void CGameControllerDouDizhu::UpdateSpectatorVisuals()
 	int WatcherCount = 0;
 	for(int Client = 0; Client < MAX_CLIENTS; Client++)
 	{
-		if(GameServer()->m_apPlayers[Client] == nullptr)
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		if(pPlayer == nullptr || !Server()->ClientIngame(Client) || pPlayer->GetTeam() == TEAM_SPECTATORS)
 			continue;
 		if(m_aFlow[Client] != EClientFlow::SPECTATOR)
 			continue;
@@ -5019,7 +5035,7 @@ void CGameControllerDouDizhu::PlaceCharacter(int ClientId)
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return;
 	CPlayer *pPlayer = GameServer()->m_apPlayers[ClientId];
-	if(pPlayer == nullptr)
+	if(pPlayer == nullptr || !Server()->ClientIngame(ClientId) || pPlayer->GetTeam() == TEAM_SPECTATORS)
 		return;
 	CCharacter *pCharacter = pPlayer->GetCharacter();
 	if(pCharacter == nullptr)

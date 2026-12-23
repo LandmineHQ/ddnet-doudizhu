@@ -336,3 +336,22 @@ TEST(DouDizhuInteraction, FixedViewWeaponSnapshotClearsActiveAndInventoryFlags)
 		EXPECT_TRUE((Flags & CHARACTERFLAG_INVINCIBLE) != 0);
 	}
 }
+
+TEST(DouDizhuInteraction, CharacterSpawnAndWalkableInteractionRejectSpectatorsAndNonIngame)
+{
+	// Only an ingame, non-spectator, 0.6, 128-slot client may spawn a character.
+	EXPECT_TRUE(CanSpawnControllerCharacter(true, false, false, true));
+	EXPECT_FALSE(CanSpawnControllerCharacter(false, false, false, true));
+	EXPECT_FALSE(CanSpawnControllerCharacter(true, true, false, true));
+	EXPECT_FALSE(CanSpawnControllerCharacter(true, false, true, true));
+	EXPECT_FALSE(CanSpawnControllerCharacter(true, false, false, false));
+
+	// Only an ingame, non-spectator client inside a walkable flow keeps
+	// physical collision, hook/hammer/gun hits and weapons.
+	EXPECT_TRUE(IsWalkableCharacterInteraction(true, false, true));
+	EXPECT_FALSE(IsWalkableCharacterInteraction(true, false, false));
+	EXPECT_FALSE(IsWalkableCharacterInteraction(false, false, true));
+	EXPECT_FALSE(IsWalkableCharacterInteraction(true, true, true));
+	EXPECT_FALSE(IsWalkableCharacterInteraction(false, true, true));
+	EXPECT_FALSE(IsWalkableCharacterInteraction(false, false, false));
+}

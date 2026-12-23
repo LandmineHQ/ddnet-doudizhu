@@ -36,6 +36,16 @@ int FixedViewHiddenWeaponFlags();
 // characters in non-walkable fixed views. Walkable rooms are left untouched.
 void ApplyFixedViewWeaponSnapshot(bool WalkableRoom, int *pStockWeapon, int *pStockAmmoCount, int *pDDNetFlags);
 
+// True when the controller allows a client to spawn a real character.
+// Spectators and non-ingame (connecting/rejoining) clients must never spawn
+// a character in any room.
+bool CanSpawnControllerCharacter(bool ClientIngame, bool IsSpectatorTeam, bool IsSixup, bool SupportsMaxClients);
+
+// True when a real character should keep walkable-room physical interaction
+// (collision, hook/hammer/gun hits and weapons). Non-ingame or spectator-team
+// characters are always neutralized so they can never collide invisibly.
+bool IsWalkableCharacterInteraction(bool ClientIngame, bool IsSpectatorTeam, bool FlowWalkable);
+
 // A pinned level is used when an operator selected 0..2. Value -1 means a
 // uniform random level, chosen by the controller's private random stream.
 EBotLevel ResolveBotLevel(int Override, uint32_t RandomBits);

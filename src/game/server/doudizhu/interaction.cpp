@@ -64,6 +64,16 @@ void ApplyFixedViewWeaponSnapshot(bool WalkableRoom, int *pStockWeapon, int *pSt
 		*pDDNetFlags &= ~FixedViewHiddenWeaponFlags();
 }
 
+bool CanSpawnControllerCharacter(bool ClientIngame, bool IsSpectatorTeam, bool IsSixup, bool SupportsMaxClients)
+{
+	return ClientIngame && !IsSpectatorTeam && !IsSixup && SupportsMaxClients;
+}
+
+bool IsWalkableCharacterInteraction(bool ClientIngame, bool IsSpectatorTeam, bool FlowWalkable)
+{
+	return ClientIngame && !IsSpectatorTeam && FlowWalkable;
+}
+
 void ReplaceVictoryTrailEligibility(bool *pEligible, int ClientCount, const CSettleResult &Result,
 	int SeatCount, const int *pSeatClients, const bool *pSeatBots)
 {

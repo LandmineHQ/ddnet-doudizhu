@@ -442,7 +442,7 @@ TEST(DouDizhuPresentation, RevealedHandIsPublicToEveryViewer)
 		aOccupied[0] = aOccupied[1] = aOccupied[2] = true;
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::SEATED, Viewer, 3, aAllowed);
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId, ViewProjectsPeople(EVisualView::SEATED));
 		Test.m_Input.m_aAvatarId[0] = Viewer;
 		for(int Relative = 1; Relative < 3; Relative++)
 		{
@@ -4369,7 +4369,7 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::RESOURCE, -1, 3, aAllowed);
 		CProjectionInput Input;
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Input.m_aVisualId);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Input.m_aVisualId, ViewProjectsPeople(EVisualView::RESOURCE));
 		Input.m_ViewerClientId = Viewer;
 		Input.m_SeatCount = 3;
 		Input.m_ResourceVisible = RESOURCE_LANGUAGE_SKIN_COUNT;
@@ -4407,7 +4407,7 @@ TEST(DouDizhuPresentation, RoomPeerVisibilityCapsPreserveResourceAndLobbySlots)
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::LOBBY, -1, 3, aAllowed);
 		CTestInput Test;
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, Test.m_Input.m_aVisualId, ViewProjectsPeople(EVisualView::LOBBY));
 		Test.m_Input.m_ViewerClientId = Viewer;
 		Test.m_Input.m_SeatCount = 3;
 		Test.m_Input.m_aButtons[1] = true;
@@ -4492,8 +4492,9 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 		BuildAllowedVisualSlots(EVisualView::LANGUAGE, -1, 3, aAllowed);
 		EXPECT_EQ(CountAllowed(aAllowed), 6);
 	}
-	// BuildVisualIdMapForSlots sets every unused slot to -1 and hands out ids in
-	// ascending slot order, skipping reserved ids and the viewer.
+	// BuildVisualIdMapForSlots sets every unused slot to -1 and anchors kept
+	// slots to the top of the free id pool in draw order: People (Avatar and
+	// Spectator) < Tail (OpponentBack) < UI head slots.
 	{
 		bool aReserved[MAX_CLIENTS] = {};
 		aReserved[0] = true;
@@ -4502,7 +4503,7 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
 		int aMap[CVisualId::COUNT] = {};
-		BuildVisualIdMapForSlots(aReserved, aAllowed, 0, aMap);
+		BuildVisualIdMapForSlots(aReserved, aAllowed, 0, aMap, ViewProjectsPeople(EVisualView::SEATED));
 		for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 		{
 			if(!aAllowed[Slot])
@@ -4510,16 +4511,38 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 			else
 				EXPECT_GE(aMap[Slot], 0) << "allowed slot " << Slot << " lost its id";
 		}
-		// With 3 reserved ids (0..2) and 125 free ids, the 65 head slots (incl.
-		// standalone delegate button) occupy the top free ids [63..127] and the
-		// 40 opponent-back tail slots occupy the next 40 free ids [23..62].
+		// With 3 reserved ids (0..2) and 125 free ids, the 105 seated slots
+		// split into 8 people slots (23..30), 40 opponent-back tail slots
+		// (31..70) and 57 UI head slots incl. standalone delegate button (71..127).
 		EXPECT_EQ(aMap[CVisualId::DelegateButton()], MAX_CLIENTS - 1);
-		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], MAX_CLIENTS - 65);
-		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], MAX_CLIENTS - 64);
-		EXPECT_EQ(aMap[CVisualId::OpponentBack(1, 0)], MAX_CLIENTS - 105);
-		EXPECT_LT(aMap[CVisualId::OwnCard(0)], aMap[CVisualId::OwnCard(1)]);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], MAX_CLIENTS - 57);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], MAX_CLIENTS - 56);
+		EXPECT_EQ(aMap[CVisualId::OpponentBack(1, 0)], MAX_CLIENTS - 97);
+		EXPECT_EQ(aMap[CVisualId::Avatar(1)], MAX_CLIENTS - 105);
+		EXPECT_EQ(aMap[CVisualId::Avatar(2)], MAX_CLIENTS - 104);
+		EXPECT_EQ(aMap[CVisualId::Spectator(0)], MAX_CLIENTS - 103);
+		EXPECT_LT(aMap[CVisualId::Avatar(1)], aMap[CVisualId::Avatar(2)]);
+		EXPECT_LT(aMap[CVisualId::Avatar(2)], aMap[CVisualId::Spectator(0)]);
+		EXPECT_LT(aMap[CVisualId::Spectator(0)], aMap[CVisualId::Spectator(CVisualId::SPECTATOR_SLOTS - 1)]);
+		EXPECT_LT(aMap[CVisualId::Spectator(CVisualId::SPECTATOR_SLOTS - 1)], aMap[CVisualId::OpponentBack(1, 0)]);
 		EXPECT_LT(aMap[CVisualId::OpponentBack(1, 0)], aMap[CVisualId::OpponentBack(1, 1)]);
 		EXPECT_LT(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], aMap[CVisualId::OwnCard(0)]);
+		EXPECT_LT(aMap[CVisualId::OwnCard(0)], aMap[CVisualId::OwnCard(1)]);
+		EXPECT_LT(aMap[CVisualId::OwnCard(CVisualId::OWN_CARDS - 1)], aMap[CVisualId::PlayedCard(0)]);
+		EXPECT_LT(aMap[CVisualId::PlayedCard(CVisualId::PLAYED_CARDS - 1)], aMap[CVisualId::Button(0)]);
+		EXPECT_LT(aMap[CVisualId::Button(CVisualId::BUTTONS - 1)], aMap[CVisualId::DelegateButton()]);
+	}
+	// RESOURCE borrows Avatar/Spectator slots for its grid and must keep them in
+	// the head tier above OpponentBack tail slots.
+	{
+		bool aReserved[MAX_CLIENTS] = {};
+		aReserved[0] = true;
+		bool aAllowed[CVisualId::COUNT] = {};
+		BuildAllowedVisualSlots(EVisualView::RESOURCE, -1, 3, aAllowed);
+		int aMap[CVisualId::COUNT] = {};
+		BuildVisualIdMapForSlots(aReserved, aAllowed, 0, aMap, ViewProjectsPeople(EVisualView::RESOURCE));
+		EXPECT_GT(aMap[CVisualId::Avatar(0)], aMap[CVisualId::OpponentBack(0, 0)]);
+		EXPECT_GT(aMap[CVisualId::Spectator(0)], aMap[CVisualId::OpponentBack(0, 0)]);
 	}
 }
 
@@ -5416,7 +5439,7 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 		bool aOccupied[MAX_CLIENTS] = {};
 		aOccupied[Case.m_Viewer] = true;
 		int aBaseline[CVisualId::COUNT] = {};
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aBaseline);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aBaseline, ViewProjectsPeople(Case.m_View));
 
 		// Players join one by one from id 0 upwards. No slot may move.
 		int aMap[CVisualId::COUNT] = {};
@@ -5425,7 +5448,7 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 			if(Join == Case.m_Viewer)
 				continue;
 			aOccupied[Join] = true;
-			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap, ViewProjectsPeople(Case.m_View));
 			for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 			{
 				if(aBaseline[Slot] < 0)
@@ -5441,7 +5464,7 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 			if(Leave == Case.m_Viewer || Leave > Case.m_LastJoinId)
 				continue;
 			aOccupied[Leave] = false;
-			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+			BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap, ViewProjectsPeople(Case.m_View));
 			for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
 			{
 				if(aBaseline[Slot] < 0)
@@ -5452,10 +5475,18 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 			aOccupied[Leave] = true;
 		}
 
-		// Re-check ascending draw order inside every card fan / button row.
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap);
+		// Re-check ascending draw order inside every card fan / button row and
+		// verify avatars/spectators stay behind cards and buttons.
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, Case.m_Viewer, aMap, ViewProjectsPeople(Case.m_View));
 		if(Case.m_View == EVisualView::SEATED)
 		{
+			for(int Seat = 1; Seat < 3; Seat++)
+				EXPECT_LT(aMap[CVisualId::Avatar(Seat)], aMap[CVisualId::OpponentBack(1, 0)]);
+			for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
+				EXPECT_LT(aMap[CVisualId::Spectator(Index)], aMap[CVisualId::OpponentBack(1, 0)]);
+			EXPECT_LT(aMap[CVisualId::OpponentBack(1, 0)], aMap[CVisualId::OwnCard(0)]);
+			EXPECT_LT(aMap[CVisualId::OwnCard(0)], aMap[CVisualId::PlayedCard(0)]);
+			EXPECT_LT(aMap[CVisualId::PlayedCard(0)], aMap[CVisualId::Button(0)]);
 			for(int Index = 0; Index + 1 < CVisualId::OWN_CARDS; Index++)
 				EXPECT_LT(aMap[CVisualId::OwnCard(Index)], aMap[CVisualId::OwnCard(Index + 1)]);
 			for(int Index = 0; Index + 1 < CVisualId::PLAYED_CARDS; Index++)
@@ -5473,6 +5504,12 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 		}
 		else if(Case.m_View == EVisualView::SPECTATOR)
 		{
+			for(int Seat = 0; Seat < 3; Seat++)
+				EXPECT_LT(aMap[CVisualId::Avatar(Seat)], aMap[CVisualId::OpponentBack(0, 0)]);
+			for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
+				EXPECT_LT(aMap[CVisualId::Spectator(Index)], aMap[CVisualId::OpponentBack(0, 0)]);
+			EXPECT_LT(aMap[CVisualId::OpponentBack(0, 0)], aMap[CVisualId::PlayedCard(0)]);
+			EXPECT_LT(aMap[CVisualId::PlayedCard(0)], aMap[CVisualId::SpectatorLeaveButton()]);
 			for(int Index = 0; Index + 1 < CVisualId::PLAYED_CARDS; Index++)
 				EXPECT_LT(aMap[CVisualId::PlayedCard(Index)], aMap[CVisualId::PlayedCard(Index + 1)]);
 			for(int Index = 0; Index + 1 < CVisualId::BOTTOM_CARDS; Index++)
@@ -5486,29 +5523,132 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 					EXPECT_LT(aMap[CVisualId::OpponentBack(Relative, Index)],
 						aMap[CVisualId::OpponentBack(Relative, Index + 1)]);
 		}
+		else if(Case.m_View == EVisualView::LOBBY)
+		{
+			for(int Seat = 0; Seat < 3; Seat++)
+				EXPECT_LT(aMap[CVisualId::Avatar(Seat)], aMap[CVisualId::LobbyJoinButton()]);
+			EXPECT_LT(aMap[CVisualId::LobbyJoinButton()], aMap[CVisualId::LobbySpectateButton()]);
+			EXPECT_LT(aMap[CVisualId::LobbySpectateButton()], aMap[CVisualId::SeatToggle(1)]);
+		}
 	}
 
-	// Crowded seated server (61 occupied ids): the head slots (every interactive
-	// object plus spectators and delegate button) still keep their exact baseline
-	// ids; only the opponent-back tail is truncated.
+	// Crowded seated server (61 occupied ids): all UI head slots (interactive
+	// objects plus delegate button) keep their exact baseline ids, people slots
+	// stay assigned below every assigned opponent back and own card, and only
+	// the opponent-back tail is truncated.
 	{
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
 		bool aOccupied[MAX_CLIENTS] = {};
 		aOccupied[0] = true;
 		int aBaseline[CVisualId::COUNT] = {};
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aBaseline);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aBaseline, ViewProjectsPeople(EVisualView::SEATED));
 		for(int Join = 1; Join <= 60; Join++)
 			aOccupied[Join] = true;
 		int aMap[CVisualId::COUNT] = {};
-		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aMap);
+		BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aMap, ViewProjectsPeople(EVisualView::SEATED));
+		const auto IsPeopleSlot = [](int Slot) {
+			return (Slot >= CVisualId::Avatar(0) && Slot < CVisualId::Avatar(CVisualId::AVATARS)) ||
+				(Slot >= CVisualId::Spectator(0) && Slot < CVisualId::Spectator(CVisualId::SPECTATOR_SLOTS));
+		};
 		for(int Slot = 0; Slot < CVisualId::OpponentBack(0, 0); Slot++)
 		{
 			if(!aAllowed[Slot])
 				continue;
-			EXPECT_EQ(aMap[Slot], aBaseline[Slot])
-				<< "head slot " << Slot << " moved when 60 players joined";
+			ASSERT_GE(aMap[Slot], 0) << "head slot " << Slot << " dropped when 60 players joined";
+			EXPECT_FALSE(aOccupied[aMap[Slot]]) << "head slot " << Slot << " collided with occupied id";
+			if(IsPeopleSlot(Slot))
+			{
+				EXPECT_LT(aMap[Slot], aMap[CVisualId::OwnCard(0)]);
+				for(int Relative = 1; Relative < 3; Relative++)
+				{
+					for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
+					{
+						const int BackId = aMap[CVisualId::OpponentBack(Relative, Index)];
+						if(BackId >= 0)
+							EXPECT_LT(aMap[Slot], BackId);
+					}
+				}
+			}
+			else
+			{
+				EXPECT_EQ(aMap[Slot], aBaseline[Slot])
+					<< "UI head slot " << Slot << " moved when 60 players joined";
+			}
 		}
+		EXPECT_EQ(aMap[CVisualId::DelegateButton()], aBaseline[CVisualId::DelegateButton()]);
 		EXPECT_LT(aMap[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)], 0);
 	}
+}
+
+TEST(DouDizhuPresentation, ResetProjectionViewFlagsClearsStaleVerificationButtonPosition)
+{
+	CVerificationRoom Room;
+	ASSERT_TRUE(Room.Begin(0, s_aSeed));
+
+	CProjectionInput Input;
+	Input.m_LanguageRoomVisible = true;
+	Input.m_ResourceRoomVisible = true;
+	Input.m_LobbyVisible = true;
+	Input.m_SpectatorView = true;
+	Input.m_VerificationVisible = true;
+	Input.m_pVerification = &Room.Challenge(0);
+	Input.m_ResourceVisible = 10;
+	Input.m_ResourceSettled = 5;
+	Input.m_ResourceElapsed = 42;
+	Input.m_aButtons[0] = true;
+	Input.m_apButtonNames[0] = "Play";
+	Input.m_aButtons[1] = true;
+	Input.m_apButtonNames[1] = "Pass";
+
+	float BeforeX = 0.0f, BeforeY = 0.0f;
+	ButtonPosition(Input, 1, &BeforeX, &BeforeY);
+	EXPECT_FLOAT_EQ(BeforeX, CLayout::VERIFICATION_CONFIRM_X);
+	EXPECT_FLOAT_EQ(BeforeY, CLayout::VERIFICATION_CONFIRM_Y);
+
+	ResetProjectionViewFlags(Input);
+	EXPECT_FALSE(Input.m_LanguageRoomVisible);
+	EXPECT_FALSE(Input.m_ResourceRoomVisible);
+	EXPECT_FALSE(Input.m_LobbyVisible);
+	EXPECT_FALSE(Input.m_SpectatorView);
+	EXPECT_FALSE(Input.m_VerificationVisible);
+	EXPECT_EQ(Input.m_pVerification, nullptr);
+	EXPECT_EQ(Input.m_ResourceVisible, 0);
+	EXPECT_EQ(Input.m_ResourceSettled, 0);
+	EXPECT_EQ(Input.m_ResourceElapsed, 0);
+
+	float ExpectedX = 0.0f, ExpectedY = 0.0f;
+	CLayout::ButtonOffset(1, &ExpectedX, &ExpectedY);
+	float AfterX = 0.0f, AfterY = 0.0f;
+	ButtonPosition(Input, 1, &AfterX, &AfterY);
+	EXPECT_FLOAT_EQ(AfterX, ExpectedX);
+	EXPECT_FLOAT_EQ(AfterY, ExpectedY);
+	EXPECT_FLOAT_EQ(AfterY, CLayout::BUTTON_Y);
+	EXPECT_EQ(HitTestButton(Input, ExpectedX, ExpectedY), 1);
+	EXPECT_EQ(HitTestButton(Input, CLayout::VERIFICATION_CONFIRM_X, CLayout::VERIFICATION_CONFIRM_Y), -1);
+
+	// Defense-in-depth: even if BuildProjection is called directly with a stale
+	// m_VerificationVisible flag, seated table buttons remain on CLayout::BUTTON_Y.
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	CTestInput Test;
+	Test.SyncWithSession(Session);
+	Test.m_Input.m_VerificationVisible = true;
+	Test.m_Input.m_SpectatorView = true;
+	for(int Button = 0; Button < 4; Button++)
+	{
+		Test.m_Input.m_aButtons[Button] = true;
+		Test.m_Input.m_apButtonNames[Button] = "Play";
+	}
+	const CProjection Seated = BuildProjection(Session, 0, Test.m_Input);
+	int ButtonCount = 0;
+	for(const CVisualTee &Tee : Seated.m_Tees)
+	{
+		if(Tee.m_Role != EVisualRole::BUTTON || Tee.m_Slot < CVisualId::Button(0) ||
+			Tee.m_Slot >= CVisualId::Button(CVisualId::BUTTONS))
+			continue;
+		EXPECT_FLOAT_EQ(Tee.m_Y, CLayout::BUTTON_Y);
+		ButtonCount++;
+	}
+	EXPECT_EQ(ButtonCount, 4);
 }

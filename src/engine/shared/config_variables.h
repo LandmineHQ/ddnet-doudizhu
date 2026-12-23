@@ -276,7 +276,7 @@ MACRO_CONFIG_INT(SvWarmup, sv_warmup, 0, 0, 0, CFGFLAG_SERVER, "Number of second
 // a release, because this file is expanded into the shared config by both sides
 // and must stay free of extra includes.
 MACRO_CONFIG_STR(SvMotd, sv_motd, 900,
-	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -632,7 +632,7 @@ MACRO_CONFIG_INT(HttpAllowInsecure, http_allow_insecure, 0, 0, 1, CFGFLAG_CLIENT
 // Server only (CFGFLAG_SERVER). Keep the version in sync with
 // src/game/server/doudizhu/version.h when cutting a release.
 MACRO_CONFIG_STR(SvWelcome, sv_welcome, 256,
-	"Dou Dizhu v0.0.1-beta18 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.",
+	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.",
 	CFGFLAG_SERVER, "Message that will be displayed to players who join the server")
 MACRO_CONFIG_INT(SvReservedSlots, sv_reserved_slots, 0, 0, SERVER_MAX_CLIENTS, CFGFLAG_SERVER, "The number of slots that are reserved for special players")
 MACRO_CONFIG_STR(SvReservedSlotsPass, sv_reserved_slots_pass, 256, "", CFGFLAG_SERVER | CFGFLAG_NONTEEHISTORIC, "The password that is required to use a reserved slot")

@@ -418,22 +418,25 @@ void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bo
 	}
 }
 
-void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap)
+void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int ViewerClientId, int *pOutMap, bool PeopleBehindCards)
 {
 	if(pOutMap == nullptr)
 		return;
-	// Partition allowed slots into two priority tiers while keeping slot order
-	// strictly ascending within each tier:
+	// Partition allowed slots into two allocation-priority tiers while keeping
+	// slot order strictly ascending within each tier:
 	//   - Head: interactive cards, played cards, buttons, hint, bottom cards,
 	//     labels, leave, toggles, avatars, chat heads, spectators, plus the
 	//     seated delegate button when it borrows OpponentBack(0, 0) alone.
 	//   - Tail: opponent card backs (and the borrowed resource grid tail).
 	//
-	// Real clients are allocated from id 0 upwards. Anchoring projected slots
-	// to the top of the free id pool (head at the top, tail right below it)
-	// keeps cards, buttons, avatars and chat heads on stable snapshot ids when
-	// players join or leave at low ids, while preserving ascending draw order
-	// inside every overlapping card fan and dropping only tail slots when full.
+	// Selection keeps Head ahead of Tail so crowding only drops tail backs.
+	// Because the stock client draws tees in ascending client id order, kept
+	// slots are then anchored to the top of the free id pool in draw order:
+	//   - PeopleBehindCards == true: People (Avatar/Spectator) < Tail < UI head
+	//   - PeopleBehindCards == false: Tail < Head
+	// Anchoring UI head slots at the very top keeps cards, buttons and chat
+	// heads on stable snapshot ids when low-id players join or leave, while
+	// keeping opponent avatars and spectators behind overlapping cards.
 	const bool StandaloneDelegate =
 		pAllowed != nullptr &&
 		pAllowed[CVisualId::DelegateButton()] &&
@@ -466,20 +469,39 @@ void BuildVisualIdMapForSlots(const bool *pReserved, const bool *pAllowed, int V
 	}
 
 	const int HeadAssigned = std::min(HeadCount, FreeCount);
-	const int HeadStart = FreeCount - HeadAssigned;
-	for(int Index = 0; Index < HeadAssigned; Index++)
-		pOutMap[aHeadSlots[Index]] = aFreeIds[HeadStart + Index];
+	const int TailAssigned = std::min(TailCount, FreeCount - HeadAssigned);
 
-	const int RemainingFree = HeadStart;
-	const int TailAssigned = std::min(TailCount, RemainingFree);
-	const int TailStart = RemainingFree - TailAssigned;
+	const auto IsPeopleSlot = [](int Slot) {
+		return (Slot >= CVisualId::Avatar(0) && Slot < CVisualId::Avatar(CVisualId::AVATARS)) ||
+			(Slot >= CVisualId::Spectator(0) && Slot < CVisualId::Spectator(CVisualId::SPECTATOR_SLOTS));
+	};
+
+	int aPeopleSlots[CVisualId::COUNT];
+	int PeopleCount = 0;
+	int aUiSlots[CVisualId::COUNT];
+	int UiCount = 0;
+	for(int Index = 0; Index < HeadAssigned; Index++)
+	{
+		const int Slot = aHeadSlots[Index];
+		if(PeopleBehindCards && IsPeopleSlot(Slot))
+			aPeopleSlots[PeopleCount++] = Slot;
+		else
+			aUiSlots[UiCount++] = Slot;
+	}
+
+	const int TotalAssigned = PeopleCount + TailAssigned + UiCount;
+	const int Start = FreeCount - TotalAssigned;
+	for(int Index = 0; Index < PeopleCount; Index++)
+		pOutMap[aPeopleSlots[Index]] = aFreeIds[Start + Index];
 	for(int Index = 0; Index < TailAssigned; Index++)
-		pOutMap[aTailSlots[Index]] = aFreeIds[TailStart + Index];
+		pOutMap[aTailSlots[Index]] = aFreeIds[Start + PeopleCount + Index];
+	for(int Index = 0; Index < UiCount; Index++)
+		pOutMap[aUiSlots[Index]] = aFreeIds[Start + PeopleCount + TailAssigned + Index];
 }
 
 void BuildVisualIdMap(const bool *pReserved, int ViewerClientId, int *pOutMap)
 {
-	BuildVisualIdMapForSlots(pReserved, nullptr, ViewerClientId, pOutMap);
+	BuildVisualIdMapForSlots(pReserved, nullptr, ViewerClientId, pOutMap, true);
 }
 
 int RelativeSeat(int Seat, int ViewerSeat, int SeatCount)
@@ -633,6 +655,19 @@ void CLayout::SpectatorOffset(int Index, float *pX, float *pY)
 	const float Outward = SPECTATOR_ARC_RX * std::cos(Angle);
 	*pX = Right ? Outward : -Outward;
 	*pY = SPECTATOR_ARC_CENTER_Y - SPECTATOR_ARC_RY * std::sin(Angle);
+}
+
+void ResetProjectionViewFlags(CProjectionInput &Input)
+{
+	Input.m_LanguageRoomVisible = false;
+	Input.m_ResourceRoomVisible = false;
+	Input.m_LobbyVisible = false;
+	Input.m_SpectatorView = false;
+	Input.m_VerificationVisible = false;
+	Input.m_pVerification = nullptr;
+	Input.m_ResourceVisible = 0;
+	Input.m_ResourceSettled = 0;
+	Input.m_ResourceElapsed = 0;
 }
 
 void ButtonPosition(const CProjectionInput &Input, int Button, float *pX, float *pY)
@@ -1363,7 +1398,12 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 			break;
 
 		float OffsetX = 0.0f, OffsetY = 0.0f;
-		ButtonPosition(Input, Button, &OffsetX, &OffsetY);
+		// Seated table phase buttons always stay on the central row, even if a
+		// caller passes a CProjectionInput with a stale non-table view flag.
+		if(ViewerSeat >= 0)
+			CLayout::ButtonOffset(Button, &OffsetX, &OffsetY);
+		else
+			ButtonPosition(Input, Button, &OffsetX, &OffsetY);
 		const char *pLabel = Input.m_apButtonNames[Button] != nullptr ? Input.m_apButtonNames[Button] : "?";
 		AppendButton(Projection, Input, Button, CVisualId::Button(Button), pLabel, OffsetX, OffsetY);
 	}

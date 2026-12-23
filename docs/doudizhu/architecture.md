@@ -56,7 +56,8 @@ Snap(SnappingClient)
 
 - `CVisualId` 给每类对象一段固定的 id 区间：头像、手牌、按钮、资源条目、提示、验证候选。
 - `CVisualId::COUNT` 有 `static_assert(COUNT <= MAX_CLIENTS)` 兜底。
-- 每个真实客户端都由原版 `CPlayer::Snap` 输出 `ClientInfo`/`PlayerInfo` 留在计分板中，因此 `UpdateVisualIds` 保留所有在局真实客户端的 id，并按当前视角用 `BuildAllowedVisualSlots` 只映射该视角实际会用到的槽位；未使用的槽位保持 `-1`。`BuildVisualIdMapForSlots` 把可用槽位锚定在空闲 id 空间的高端并分为两级（头部交互槽与头像/旁观/聊天槽在顶，对手牌背紧贴其下，上桌视角单独借用的托管按钮随头部槽），两级内部都严格按槽位升序分配：服务端从低 id 端增删玩家时投影 id 不位移，重叠牌扇的升序绘制/命中层序不变，且占用超过空闲 id 时只从尾部截断对手牌背。
+- 每个真实客户端都由原版 `CPlayer::Snap` 输出 `ClientInfo`/`PlayerInfo` 留在计分板中，因此 `UpdateVisualIds` 保留所有在局真实客户端的 id，并按当前视角用 `BuildAllowedVisualSlots` 只映射该视角实际会用到的槽位；未使用的槽位保持 `-1`。`BuildVisualIdMapForSlots` 在分配优先级上保持头部槽位优先于尾部对手牌背（满员时只截断尾部牌背），同时匹配原版客户端按 `ClientId` 升序绘制的顺序，把保留下来的槽位锚定在空闲 id 空间高端并排为三层：人物槽（`Avatar`/`Spectator`，仅 `ViewProjectsPeople(View)` 为真即 `SEATED`/`SPECTATOR`/`LOBBY` 时）在最低段 → 对手牌背居中 → 其余 UI/交互槽（含单独借用的托管按钮）在最顶端。这样头像不会盖住牌面或按钮，重叠牌扇保持升序层序，且低 id 端增删玩家不会让 UI 槽位整体位移。`RESOURCE` 视图借用 `Avatar`/`Spectator` 放皮肤网格，`ViewProjectsPeople(RESOURCE)` 为 `false` 以维持原有层序。
+- 控制器复用的 `m_ProjectionInput` 在 `UpdateProjectionInput` 与 `UpdateLobbyProjectionInput` 开头统一调用 `ResetProjectionViewFlags`，清除包括 `m_VerificationVisible`/`m_pVerification` 在内的所有互斥视图标志，避免新进验证码房间的玩家污染上桌玩家的按钮位置（`ButtonPosition` 在 `m_VerificationVisible` 为真时会把槽位 1 移到确认坐标 `(0, 300)`）。`BuildProjection` 对 `ViewerSeat >= 0` 也直接使用 `CLayout::ButtonOffset` 作为纵深防御。
 - 座位标签的槽位是借来的：`SeatLabel(Relative)` 复用 `SeatToggle` 的区间，`SelfSeatLabel()` 复用 `SeatToggle(1)`。上桌和旁观视角都不投影 switch 按钮，所以这个借用不会冲突；大厅投影虽然会用到 switch，但不构造座位标签，因此跨视图复用成立。
 
 借用槽位时必须保证同一份快照里该 id 只出现一次，这一点有单元测试守着。
@@ -68,7 +69,7 @@ Snap(SnappingClient)
 | 对象 | 作用 | 关键处理 |
 | --- | --- | --- |
 | `CNetObj_ClientInfo` | 名称、皮肤、颜色 | 非人物对象的名称与氏族置空，避免名称牌盖住牌面 |
-| `CNetObj_PlayerInfo` | 队伍、分数 | 真实玩家由原版 `CPlayer::Snap` 输出（含尚未完成验证码的玩家）进入玩家列表；所有投影对象（头像、旁观头像、牌、按钮、聊天替身）统一用蓝队，不进入玩家或旁观列表；真实玩家的分数位显示积分（不计时间，也不写 clan），超出显示范围只截断显示值 |
+| `CNetObj_PlayerInfo` | 队伍、分数 | 真实玩家由原版 `CPlayer::Snap` 输出（含尚未完成验证码的玩家）进入玩家列表；所有投影对象（头像、旁观头像、牌、按钮、聊天替身）统一用蓝队，不进入玩家或旁观列表（原版 0.6 客户端旁观菜单 `CSpectator::OnRender` 仍会列出所有非 `TEAM_SPECTATORS` 项，属不改客户端前提下的既有协议限制）；真实玩家的分数位显示积分（不计时间，也不写 clan），超出显示范围只截断显示值 |
 | `CNetObj_Character` | 坐标、朝向、动作 | 所有投影对象 `m_Weapon = -1`、`m_AttackTick = 0`，不画武器与攻击动画；非旁观人物 `m_Direction/m_Jumped` 归零防抖动，旁观头像同步真实角色的方向与跳跃；所有人物投影（`AVATAR`、`LOBBY_AVATAR`、`SPECTATOR_AVATAR`）携带其真实角色的眼表情 `DetermineEyeEmote`，牌与按钮保持中性 |
 | `CNetObj_DDNetCharacter` | 冻结、朝向向量 | `m_Flags = 0` 避免半透明或禁move 的渲染，`m_JumpedTotal = 0` 让客户端采用 `m_TargetX/Y` |
 
@@ -98,7 +99,7 @@ Snap(SnappingClient)
 
 投影内部的所有坐标都是相对坐标，`SnapProjection` 在写快照时加上当前区域的锚点。这让同一份几何可以在不同区域复用，也让投影转储文件里的坐标是客户端真正收到的世界坐标。
 
-材质房间和大厅是唯二可以走动的房间：两者都有地板，角色在那里保留左右移动与跳跃，投影也锚定在区域而不是角色身上，所以角色走动不会带动画面。真实玩家的 `CPlayer` 对象对所有收发视角都放行以进入计分板；可走动房间另外用 `SnapCharacter` 向同房间的观察者放行彼此的原生角色，因此站在原地能看到旁边的人。同房间可见角色的规则仍按最低 id 选人设上限（材质房 35 位同伴、大厅 66 位同伴，由槽位布局推导），超出的后来者不显示角色；所有真实客户端 id 仍由 `UpdateVisualIds` 保留给计分板。放行的角色仍然无碰撞、无钩子、无武器，不会互相推挤或干扰按钮。
+材质房间和大厅是唯二可以走动的房间：两者都有地板，角色在那里保留左右移动与跳跃，投影也锚定在区域而不是角色身上，所以角色走动不会带动画面。真实玩家的 `CPlayer` 对象对所有收发视角都放行以进入计分板；可走动房间另外用 `SnapCharacter` 向同房间的观察者放行彼此的原生角色，因此站在原地能看到旁边的人。同房间可见角色的规则仍按最低 id 选人设上限（材质房 35 位同伴、大厅 66 位同伴，由槽位布局推导），超出的后来者不显示角色；所有真实客户端 id 仍由 `UpdateVisualIds` 保留给计分板。放行的角色仍然无碰撞、无钩子、无武器，不会互相推挤或干扰按钮。`CanSpawn` 与 `UpdateCharacterInteraction` 通过 `CanSpawnControllerCharacter` / `IsWalkableCharacterInteraction` 拒绝 `TEAM_SPECTATORS` 与 `!ClientIngame` 客户端：既防止旁观队伍角色出生在房间里产生不可见碰撞体（`CCharacter::TickDeferred` 会把其 `m_Pos` 改成瞄准目标而 `m_Core.m_Pos` 仍留在地板），也保证重连中间态（`ClientRejoinCallback`）残留的角色被每 tick 中性化。
 
 语言选择房间、验证码房间、牌桌与旁观视图是固定构图：角色被钉在锚点上，每 tick 重新放回，只呈现自己与投影对象，看不到其他房间或同房间的人。这也意味着五个区域彼此隔离，不会透过墙看到对方。
 
