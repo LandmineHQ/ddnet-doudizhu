@@ -355,3 +355,15 @@ TEST(DouDizhuInteraction, CharacterSpawnAndWalkableInteractionRejectSpectatorsAn
 	EXPECT_FALSE(IsWalkableCharacterInteraction(false, true, true));
 	EXPECT_FALSE(IsWalkableCharacterInteraction(false, false, false));
 }
+
+TEST(DouDizhuInteraction, ItemHitTargetClientIdOnlyMatchesHumanTarget)
+{
+	EXPECT_EQ(ResolveItemTargetClientId(1, -1, 7, false, false, true), 7);
+	EXPECT_EQ(ResolveItemTargetClientId(1, -1, 7, true, false, true), -1);
+	EXPECT_EQ(ResolveItemTargetClientId(1, -1, 7, false, true, true), -1);
+	EXPECT_EQ(ResolveItemTargetClientId(1, -1, 7, false, false, false), -1);
+	EXPECT_EQ(ResolveItemTargetClientId(0, 9, 4, false, false, true), 4);
+	EXPECT_EQ(ResolveItemTargetClientId(0, 9, -1, true, false, true), -1);
+	EXPECT_EQ(ResolveItemTargetClientId(-1, 12, -1, false, false, false), 12);
+	EXPECT_EQ(ResolveItemTargetClientId(-1, -1, 5, false, false, true), -1);
+}

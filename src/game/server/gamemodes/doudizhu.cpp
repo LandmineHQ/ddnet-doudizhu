@@ -5382,22 +5382,32 @@ void CGameControllerDouDizhu::ProcessItemResults()
 			m_apItemProjectiles[SlotIndex] = new CItemProjectileEntity(&GameServer()->m_World, this, Result.m_ItemKind,
 				FromSeat, FromSlot, ToSeat, ToSlot);
 		}
-		char aBroadcastEn[192], aBroadcastZh[192];
 		const char *pItemEn = doudizhu::ItemEnglishName(Item);
 		const char *pItemZh = doudizhu::ItemChineseName(Item);
-		str_format(aBroadcastEn, sizeof(aBroadcastEn), "%s threw %s at %s (-%d beans)", Server()->ClientName(Result.m_ClientId),
-			pItemEn, Result.m_aTargetName, Result.m_Price);
-		str_format(aBroadcastZh, sizeof(aBroadcastZh), "%s 向 %s 扔了%s（-%d 欢乐豆）", Server()->ClientName(Result.m_ClientId),
-			Result.m_aTargetName, pItemZh, Result.m_Price);
-		for(int Viewer = 0; Viewer < MAX_CLIENTS; Viewer++)
+		const int SeatClient = (Result.m_TargetSeat >= 0 && Result.m_TargetSeat < m_Session.SeatCount()) ?
+			m_Session.ClientInSeat(Result.m_TargetSeat) :
+			-1;
+		const bool SeatBot = Result.m_TargetSeat >= 0 && Result.m_TargetSeat < m_Session.SeatCount() &&
+			m_Session.IsBot(Result.m_TargetSeat);
+		const bool SeatHandoff = Result.m_TargetSeat >= 0 && Result.m_TargetSeat < m_Session.SeatCount() &&
+			m_Session.IsHandoff(Result.m_TargetSeat);
+		const bool SeatConnected = Result.m_TargetSeat >= 0 && Result.m_TargetSeat < m_Session.SeatCount() &&
+			m_Session.Seat(Result.m_TargetSeat).m_Connected;
+		const int HitClient = doudizhu::ResolveItemTargetClientId(Result.m_TargetSeat, Result.m_TargetClient,
+			SeatClient, SeatBot, SeatHandoff, SeatConnected);
+		if(HitClient >= 0 && HitClient < MAX_CLIENTS &&
+			GameServer()->m_apPlayers[HitClient] != nullptr &&
+			Server()->ClientIngame(HitClient) &&
+			!Server()->IsSixup(HitClient) &&
+			Server()->ClientSupportsServerMaxClients(HitClient) &&
+			(m_aFlow[HitClient] == EClientFlow::SEATED || m_aFlow[HitClient] == EClientFlow::SPECTATOR || m_aFlow[HitClient] == EClientFlow::LOBBY) &&
+			str_comp(Server()->ClientName(HitClient), Result.m_aTargetName) == 0)
 		{
-			if(GameServer()->m_apPlayers[Viewer] == nullptr)
-				continue;
-			if(m_aFlow[Viewer] != EClientFlow::SEATED && m_aFlow[Viewer] != EClientFlow::SPECTATOR && m_aFlow[Viewer] != EClientFlow::LOBBY)
-				continue;
-			if(!Server()->ClientIngame(Viewer) || Server()->IsSixup(Viewer) || !Server()->ClientSupportsServerMaxClients(Viewer))
-				continue;
-			GameServer()->SendBroadcast(LanguageFor(Viewer) == ELanguage::ZH ? aBroadcastZh : aBroadcastEn, Viewer, true);
+			char aHitEn[192], aHitZh[192];
+			str_format(aHitEn, sizeof(aHitEn), "%s threw %s at you", Server()->ClientName(Result.m_ClientId), pItemEn);
+			str_format(aHitZh, sizeof(aHitZh), "%s 向你扔了%s", Server()->ClientName(Result.m_ClientId), pItemZh);
+			GameServer()->SendBroadcast(LanguageFor(HitClient) == ELanguage::ZH ? aHitZh : aHitEn, HitClient, true);
+			QueueSystemWhisper(HitClient, aHitEn, aHitZh);
 		}
 		char aEn[160], aZh[160];
 		str_format(aEn, sizeof(aEn), "doudizhu: bought %s for %d beans. Balance: %lld", pItemEn, Result.m_Price,

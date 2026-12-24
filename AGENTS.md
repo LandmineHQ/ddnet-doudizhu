@@ -146,7 +146,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 原生粒子/状态：只用事件型 `CreatePlayerSpawn`（上桌）、`CreateDeath`（下桌，ClientId 传原真人）、`CreateBirthdayEffect`（托管开启）、`CreateFinishEffect`（恢复）、`CreateHammerHit`（命中），每个真实 viewer 建 `CClientMask` 并按自身 flow 的 `TABLE_ORIGIN` 或 `LOBBY_ORIGIN` 算坐标；禁止 `CreateExplosion`（会遍历角色并可能 `TakeDamage`）。
 - 道具：鸡蛋 10 豆、西红柿 25 豆，可重复使用、允许扣成负数、无最低余额门槛。旁观者可点有效桌上三座或前五真实旁观头像；上桌玩家可点旁观头像（自己的 Auto/Resume 优先）；空座、超出前五的 overflow 与无效目标不能购买。购买只在 FirePressed 边沿提交，每客户端同一时刻最多一个 pending；未 loaded 或队列满拒绝。
 - 投掷物：`CItemProjectileEntity` 继承 `CPickup`（`POWERUP_HEALTH`、`PICKUPFLAG_NO_PREDICT`、`Type()` 非 `POWERUP_FREEZE`），纯展示，不碰撞、不参与物理、不触发 `TakeDamage`/爆炸；以独立 `SnapNewId` 发 `ClientInfo/PlayerInfo/Character/DDNetCharacter`，皮肤 `ddz1_item_egg`/`ddz1_item_tomato`，按 viewer 的座位/旁观弧坐标做线性+正弦弧轨迹。
-- 积分幂等：道具扣款复用 `%s_ddz_hands`/`%s_ddz_points` 同一事务账本，key 形如 `item-<nonce>-<client>-<seq>`，与手号前缀区分；`WriteSettlement` 仅在新插入账本行时扣款，数据库读回值回填缓存；只有 `m_NormalCommitted` 且 `m_ItemCommitted` 后 controller 才取到成功结果、播放投掷与广播；失败/备份行不视为成功，同 key 重放不重复扣款。
+- 积分幂等：道具扣款复用 `%s_ddz_hands`/`%s_ddz_points` 同一事务账本，key 形如 `item-<nonce>-<client>-<seq>`，与手号前缀区分；`WriteSettlement` 仅在新插入账本行时扣款，数据库读回值回填缓存；只有 `m_NormalCommitted` 且 `m_ItemCommitted` 后 controller 才取到成功结果并播放投掷动画；失败/备份行不视为成功，同 key 重放不重复扣款。道具通知只发给当事双方：投掷者收扣豆与余额系统私聊，被砸到的真人目标（经 `ResolveItemTargetClientId` 与名字校验）收系统私聊和单独 `SendBroadcast`，不对其他在桌/旁观/大厅玩家发消息或占 broadcast。
 - 资源清单：109 张全部发布，每语言房间加载 84 项（59 公共 + 25 本地化按钮，含 `Auto`/`Resume` 与 2 张共享道具皮肤）。`resources.h/.cpp`、`generate_assets.py`、`check_skins.py`、`check_projection.py` 与相关单测必须同步数量与索引。
 - 真实客户端粒子观感、皮肤像素与点击手感不能用服务端断言证明；未做真人验收时应明确说明。
 

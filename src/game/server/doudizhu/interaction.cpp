@@ -270,6 +270,18 @@ bool ResolveItemTrajectory(int ViewerSeat, int SeatCount, int FromSeat, int From
 	return true;
 }
 
+int ResolveItemTargetClientId(int TargetSeat, int TargetClient, int SeatClient,
+	bool SeatBot, bool SeatHandoff, bool SeatConnected)
+{
+	if(TargetSeat >= 0)
+	{
+		if(SeatBot || SeatHandoff || !SeatConnected)
+			return -1;
+		return SeatClient;
+	}
+	return TargetClient;
+}
+
 vec2 SeatEffectPosition(int ViewerSeat, int Seat, int SeatCount)
 {
 	if(SeatCount <= 0 || Seat < 0 || Seat >= SeatCount || ViewerSeat < -1 || ViewerSeat >= SeatCount)

@@ -104,6 +104,12 @@ CItemTarget ResolveSeatedItemTarget(float TargetX, float TargetY,
 bool ResolveItemTrajectory(int ViewerSeat, int SeatCount, int FromSeat, int FromSpectatorSlot,
 	int ToSeat, int ToSpectatorSlot, float Elapsed, float Duration, vec2 *pOut);
 
+// Resolves the real client id hit by a thrown item so notifications only reach
+// the target (and never bystanders). Seat targets require a connected non-bot,
+// non-handoff human; spectator targets use TargetClient directly.
+int ResolveItemTargetClientId(int TargetSeat, int TargetClient, int SeatClient,
+	bool SeatBot, bool SeatHandoff, bool SeatConnected);
+
 // Effects are per viewer: a seat is rotated with the viewer, the watcher arc is
 // fixed, and the lobby has its own thumbnail coordinates. Only real event
 // geometry is calculated here; the server decides which native event to emit.
