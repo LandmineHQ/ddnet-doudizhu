@@ -165,10 +165,12 @@ bool LoadName(CPointsDb &Db, const char *pName, CLoadOutcome *pOutcome)
 	return Success;
 }
 
-bool QueryName(CPointsDb &Db, const char *pName, CQueryOutcome *pOutcome)
+bool QueryName(CPointsDb &Db, const char *pName, CQueryOutcome *pOutcome,
+	EPointsQueryKind Kind = EPointsQueryKind::RANK)
 {
 	auto pShared = std::make_shared<CPointsQueryResult>();
 	CPointsQueryRequest Request(pShared);
+	Request.m_Kind = Kind;
 	str_copy(Request.m_aName, pName);
 	const bool Success = CPoints::QueryPlayer(Db.Conn(), &Request, Db.Error(), Db.ErrorSize());
 	pOutcome->m_Success = Success;
@@ -413,6 +415,145 @@ TEST(DouDizhuPoints, QueryReportsRankWithTiesSharingAPosition)
 	ASSERT_TRUE(QueryName(Db, "tie", &Tie)) << Db.Error();
 	EXPECT_EQ(Tie.m_Points, 50);
 	EXPECT_EQ(Tie.m_Rank, 2);
+}
+
+TEST(DouDizhuPoints, QueryPointsReturnsExactBeansWithoutScanningRank)
+{
+	CPointsDb Db;
+	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
+	CWriteOutcome Result;
+	ASSERT_TRUE(WriteHand(Db, MakeSettlement("hand-1", "top", 100, "other", -20), &Result)) << Db.Error();
+
+	CQueryOutcome Top;
+	ASSERT_TRUE(QueryName(Db, "top", &Top, EPointsQueryKind::POINTS)) << Db.Error();
+	EXPECT_TRUE(Top.m_Found);
+	EXPECT_EQ(Top.m_Points, 100);
+	EXPECT_EQ(Top.m_Rank, 0);
+
+	CQueryOutcome Other;
+	ASSERT_TRUE(QueryName(Db, "other", &Other, EPointsQueryKind::POINTS)) << Db.Error();
+	EXPECT_TRUE(Other.m_Found);
+	EXPECT_EQ(Other.m_Points, -20);
+	EXPECT_EQ(Other.m_Rank, 0);
+}
+
+TEST(DouDizhuPoints, ParsesPointsAndRankChatCommands)
+{
+	EPointsQueryKind Kind = EPointsQueryKind::RANK;
+	char aTarget[MAX_NAME_LENGTH];
+	bool TooLong = true;
+
+	ASSERT_TRUE(ParsePointsChatCommand("points", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::POINTS);
+	EXPECT_STREQ(aTarget, "");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("POINTS   ", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::POINTS);
+	EXPECT_STREQ(aTarget, "");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("points   Alice  ", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::POINTS);
+	EXPECT_STREQ(aTarget, "Alice");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("points\tAlice Bob", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::POINTS);
+	EXPECT_STREQ(aTarget, "Alice Bob");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("rank", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::RANK);
+	EXPECT_STREQ(aTarget, "");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("RANK  bob\t", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::RANK);
+	EXPECT_STREQ(aTarget, "bob");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("points 123456789012345", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::POINTS);
+	EXPECT_STREQ(aTarget, "123456789012345");
+	EXPECT_FALSE(TooLong);
+
+	ASSERT_TRUE(ParsePointsChatCommand("rank 1234567890123456", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_EQ(Kind, EPointsQueryKind::RANK);
+	EXPECT_STREQ(aTarget, "");
+	EXPECT_TRUE(TooLong);
+
+	EXPECT_FALSE(ParsePointsChatCommand(nullptr, &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_FALSE(ParsePointsChatCommand("", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_FALSE(ParsePointsChatCommand("pointsfoo", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_FALSE(ParsePointsChatCommand("pointslist alice", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_FALSE(ParsePointsChatCommand("rankteam alice", &Kind, aTarget, sizeof(aTarget), &TooLong));
+	EXPECT_FALSE(ParsePointsChatCommand("rankfoo", &Kind, aTarget, sizeof(aTarget), &TooLong));
+}
+
+TEST(DouDizhuPoints, FormatsPointsAndRankMessagesSeparately)
+{
+	char aEn[256];
+	char aZh[256];
+
+	CPointsQueryResult PointsFound;
+	PointsFound.m_Success = true;
+	PointsFound.m_Kind = EPointsQueryKind::POINTS;
+	PointsFound.m_Found = true;
+	PointsFound.m_Points = 123456;
+	str_copy(PointsFound.m_aName, "Alice");
+	FormatPointsQueryMessage(PointsFound, aEn, sizeof(aEn), aZh, sizeof(aZh));
+	EXPECT_STREQ(aEn, "Alice: 123456 beans");
+	EXPECT_STREQ(aZh, "Alice：123456 欢乐豆");
+
+	CPointsQueryResult RankFound;
+	RankFound.m_Success = true;
+	RankFound.m_Kind = EPointsQueryKind::RANK;
+	RankFound.m_Found = true;
+	RankFound.m_Rank = 3;
+	str_copy(RankFound.m_aName, "Bob");
+	FormatPointsQueryMessage(RankFound, aEn, sizeof(aEn), aZh, sizeof(aZh));
+	EXPECT_STREQ(aEn, "Bob: rank #3");
+	EXPECT_STREQ(aZh, "Bob：欢乐豆排名第 3");
+
+	CPointsQueryResult PointsMissing;
+	PointsMissing.m_Success = true;
+	PointsMissing.m_Kind = EPointsQueryKind::POINTS;
+	PointsMissing.m_Found = false;
+	str_copy(PointsMissing.m_aName, "Ghost");
+	FormatPointsQueryMessage(PointsMissing, aEn, sizeof(aEn), aZh, sizeof(aZh));
+	EXPECT_STREQ(aEn, "Ghost has no Dou Dizhu beans yet.");
+	EXPECT_STREQ(aZh, "Ghost 还没有欢乐豆记录。");
+
+	CPointsQueryResult RankMissing;
+	RankMissing.m_Success = true;
+	RankMissing.m_Kind = EPointsQueryKind::RANK;
+	RankMissing.m_Found = false;
+	str_copy(RankMissing.m_aName, "Ghost");
+	FormatPointsQueryMessage(RankMissing, aEn, sizeof(aEn), aZh, sizeof(aZh));
+	EXPECT_STREQ(aEn, "Ghost has no Dou Dizhu rank yet.");
+	EXPECT_STREQ(aZh, "Ghost 还没有斗地主排名。");
+
+	CPointsQueryResult RankError;
+	RankError.m_Success = false;
+	RankError.m_Kind = EPointsQueryKind::RANK;
+	FormatPointsQueryMessage(RankError, aEn, sizeof(aEn), aZh, sizeof(aZh));
+	EXPECT_STREQ(aEn, "/rank is temporarily unavailable, try again in a moment.");
+	EXPECT_STREQ(aZh, "/rank 暂时不可用，请稍后再试。");
+}
+
+TEST(DouDizhuPoints, QueryValidatesBindingPendingAndTargetLength)
+{
+	CPoints Points(nullptr);
+	EXPECT_FALSE(Points.Query(0, 100, EPointsQueryKind::POINTS, "alice"));
+
+	Points.Load(0, "alice", 100);
+	EXPECT_FALSE(Points.Query(0, 100, EPointsQueryKind::RANK, "1234567890123456"));
+	EXPECT_FALSE(Points.QueryPending(0));
+
+	EXPECT_TRUE(Points.Query(0, 100, EPointsQueryKind::RANK, "bob"));
+	EXPECT_TRUE(Points.QueryPending(0));
+	EXPECT_FALSE(Points.Query(0, 200, EPointsQueryKind::POINTS, "carol"));
 }
 
 TEST(DouDizhuPoints, QueryOfAnUnknownNameIsNotFound)

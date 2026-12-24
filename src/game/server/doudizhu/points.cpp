@@ -12,6 +12,21 @@ namespace doudizhu
 {
 namespace
 {
+bool IsAsciiSpace(char C)
+{
+	return C == ' ' || C == '\t' || C == '\r' || C == '\n';
+}
+
+const char *MatchCommandPrefix(const char *pText, const char *pCommand)
+{
+	const int Len = str_length(pCommand);
+	if(str_comp_nocase_num(pText, pCommand, Len) != 0)
+		return nullptr;
+	if(pText[Len] == '\0' || IsAsciiSpace(pText[Len]))
+		return pText + Len;
+	return nullptr;
+}
+
 int64_t SaturatingAddPoints(int64_t A, int64_t B)
 {
 	if(B > 0 && A > INT64_MAX - B)
@@ -144,6 +159,93 @@ bool WriteSettlementImpl(IDbConnection *pConnection, const CPointsWriteRequest *
 	CPointsWriteResult *pResult, Write W, char *pError, int ErrorSize);
 } // namespace
 
+bool ParsePointsChatCommand(const char *pText, EPointsQueryKind *pKind, char *pTargetName, int TargetNameSize,
+	bool *pTooLong)
+{
+	if(pTooLong != nullptr)
+		*pTooLong = false;
+	if(pTargetName != nullptr && TargetNameSize > 0)
+		pTargetName[0] = '\0';
+	if(pText == nullptr)
+		return false;
+
+	EPointsQueryKind Kind = EPointsQueryKind::POINTS;
+	const char *pRest = MatchCommandPrefix(pText, "points");
+	if(pRest == nullptr)
+	{
+		pRest = MatchCommandPrefix(pText, "rank");
+		if(pRest == nullptr)
+			return false;
+		Kind = EPointsQueryKind::RANK;
+	}
+
+	if(pKind != nullptr)
+		*pKind = Kind;
+
+	while(IsAsciiSpace(*pRest))
+		pRest++;
+	int Len = str_length(pRest);
+	while(Len > 0 && IsAsciiSpace(pRest[Len - 1]))
+		Len--;
+
+	if(Len == 0 || pTargetName == nullptr || TargetNameSize <= 0)
+		return true;
+	if(Len >= TargetNameSize)
+	{
+		if(pTooLong != nullptr)
+			*pTooLong = true;
+		return true;
+	}
+	str_copy(pTargetName, pRest, Len + 1);
+	return true;
+}
+
+void FormatPointsQueryMessage(const CPointsQueryResult &Result, char *pEnglish, int EnglishSize,
+	char *pChinese, int ChineseSize)
+{
+	if(!Result.m_Success)
+	{
+		const char *pCmd = Result.m_Kind == EPointsQueryKind::RANK ? "/rank" : "/points";
+		if(pEnglish != nullptr)
+			str_format(pEnglish, EnglishSize, "%s is temporarily unavailable, try again in a moment.", pCmd);
+		if(pChinese != nullptr)
+			str_format(pChinese, ChineseSize, "%s 暂时不可用，请稍后再试。", pCmd);
+		return;
+	}
+	if(!Result.m_Found)
+	{
+		if(Result.m_Kind == EPointsQueryKind::RANK)
+		{
+			if(pEnglish != nullptr)
+				str_format(pEnglish, EnglishSize, "%s has no Dou Dizhu rank yet.", Result.m_aName);
+			if(pChinese != nullptr)
+				str_format(pChinese, ChineseSize, "%s 还没有斗地主排名。", Result.m_aName);
+		}
+		else
+		{
+			if(pEnglish != nullptr)
+				str_format(pEnglish, EnglishSize, "%s has no Dou Dizhu beans yet.", Result.m_aName);
+			if(pChinese != nullptr)
+				str_format(pChinese, ChineseSize, "%s 还没有欢乐豆记录。", Result.m_aName);
+		}
+		return;
+	}
+	if(Result.m_Kind == EPointsQueryKind::RANK)
+	{
+		if(pEnglish != nullptr)
+			str_format(pEnglish, EnglishSize, "%s: rank #%d", Result.m_aName, Result.m_Rank);
+		if(pChinese != nullptr)
+			str_format(pChinese, ChineseSize, "%s：欢乐豆排名第 %d", Result.m_aName, Result.m_Rank);
+	}
+	else
+	{
+		if(pEnglish != nullptr)
+			str_format(pEnglish, EnglishSize, "%s: %" PRId64 " beans", Result.m_aName, Result.m_Points);
+		if(pChinese != nullptr)
+			str_format(pChinese, ChineseSize, "%s：%" PRId64 " 欢乐豆", Result.m_aName, Result.m_Points);
+	}
+}
+
 int ClampPointsForDisplay(int64_t Points)
 {
 	if(Points < POINTS_DISPLAY_MIN)
@@ -206,6 +308,7 @@ bool CPoints::QueryPlayer(IDbConnection *pConnection, const ISqlData *pData, cha
 
 	pResult->m_ClientId = pRequest->m_ClientId;
 	pResult->m_Generation = pRequest->m_Generation;
+	pResult->m_Kind = pRequest->m_Kind;
 	str_copy(pResult->m_aName, pRequest->m_aName, sizeof(pResult->m_aName));
 
 	bool Found = false;
@@ -215,6 +318,14 @@ bool CPoints::QueryPlayer(IDbConnection *pConnection, const ISqlData *pData, cha
 	if(!Found)
 	{
 		pResult->m_Found = false;
+		return true;
+	}
+
+	if(pRequest->m_Kind != EPointsQueryKind::RANK)
+	{
+		pResult->m_Found = true;
+		pResult->m_Points = Points;
+		pResult->m_Rank = 0;
 		return true;
 	}
 
@@ -521,7 +632,7 @@ void CPoints::ProcessLoads(int NowTick)
 	}
 }
 
-bool CPoints::Query(int ClientId, int NowTick)
+bool CPoints::Query(int ClientId, int NowTick, EPointsQueryKind Kind, const char *pTargetName)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
@@ -532,7 +643,12 @@ bool CPoints::Query(int ClientId, int NowTick)
 		return false;
 	if(NowTick - State.m_LastQueryTick < m_QueryRateTicks)
 		return false;
+	const char *pEffectiveTarget = (pTargetName != nullptr && pTargetName[0] != '\0') ? pTargetName : State.m_aName;
+	if(str_length(pEffectiveTarget) >= static_cast<int>(sizeof(State.m_aQueryName)))
+		return false;
 	State.m_LastQueryTick = NowTick;
+	State.m_QueryKind = Kind;
+	str_copy(State.m_aQueryName, pEffectiveTarget, sizeof(State.m_aQueryName));
 	StartQuery(ClientId, NowTick);
 	return true;
 }
@@ -552,7 +668,8 @@ void CPoints::StartQuery(int ClientId, int NowTick)
 	auto pRequest = std::make_unique<CPointsQueryRequest>(pResult);
 	pRequest->m_ClientId = ClientId;
 	pRequest->m_Generation = State.m_Generation;
-	str_copy(pRequest->m_aName, State.m_aName);
+	pRequest->m_Kind = State.m_QueryKind;
+	str_copy(pRequest->m_aName, State.m_aQueryName);
 	State.m_pQuery = pResult;
 	if(m_pPool != nullptr)
 		m_pPool->Execute(&CPoints::QueryPlayer, std::move(pRequest), "ddz query points");
@@ -567,33 +684,18 @@ void CPoints::ProcessQueries()
 			continue;
 		const CPointsQueryResult &Result = *State.m_pQuery;
 		if(Result.m_ClientId != Client || Result.m_Generation != State.m_Generation ||
-			str_comp(Result.m_aName, State.m_aName) != 0)
+			Result.m_Kind != State.m_QueryKind || str_comp(Result.m_aName, State.m_aQueryName) != 0)
 		{
 			State.m_pQuery = nullptr;
-			continue;
-		}
-		if(!State.m_pQuery->m_Success)
-		{
-			QueueMessage(Client,
-				"/points is temporarily unavailable, try again in a moment.",
-				"/points 暂时不可用，请稍后再试。");
-			State.m_pQuery = nullptr;
+			State.m_aQueryName[0] = '\0';
 			continue;
 		}
 		char aEnglish[256];
 		char aChinese[256];
-		if(!Result.m_Found)
-		{
-			str_format(aEnglish, sizeof(aEnglish), "%s has no Dou Dizhu points yet.", State.m_aName);
-			str_format(aChinese, sizeof(aChinese), "%s 还没有斗地主积分。", State.m_aName);
-		}
-		else
-		{
-			str_format(aEnglish, sizeof(aEnglish), "%s: %" PRId64 " beans, rank #%d", State.m_aName, Result.m_Points, Result.m_Rank);
-			str_format(aChinese, sizeof(aChinese), "%s：%" PRId64 " 欢乐豆，排名第 %d", State.m_aName, Result.m_Points, Result.m_Rank);
-		}
+		FormatPointsQueryMessage(Result, aEnglish, sizeof(aEnglish), aChinese, sizeof(aChinese));
 		QueueMessage(Client, aEnglish, aChinese);
 		State.m_pQuery = nullptr;
+		State.m_aQueryName[0] = '\0';
 	}
 }
 

@@ -19,6 +19,22 @@ namespace doudizhu
 constexpr int POINTS_DISPLAY_MIN = -999;
 constexpr int POINTS_DISPLAY_MAX = 99999;
 
+enum class EPointsQueryKind
+{
+	POINTS,
+	RANK,
+};
+
+// Parses `/points [player_name]` and `/rank [player_name]` chat command text
+// (without the leading `/`). Returns false for unrelated commands so stock
+// commands such as `/pointsfoo` or `/rankteam` fall through untouched.
+// An empty `pTargetName` means the caller's own bound name. When the trimmed
+// target does not fit in `TargetNameSize`, the function still returns true,
+// clears `pTargetName`, and sets `*pTooLong = true` instead of truncating to a
+// prefix name.
+bool ParsePointsChatCommand(const char *pText, EPointsQueryKind *pKind, char *pTargetName, int TargetNameSize,
+	bool *pTooLong = nullptr);
+
 int ClampPointsForDisplay(int64_t Points);
 
 // One seat's share of a settled hand. The name is the exact player name the
@@ -60,12 +76,16 @@ struct CPointsQueryResult : ISqlResult
 {
 	int m_ClientId = -1;
 	int m_Generation = 0;
+	EPointsQueryKind m_Kind = EPointsQueryKind::POINTS;
 	char m_aName[MAX_NAME_LENGTH] = "";
 	bool m_Found = false;
 	int64_t m_Points = 0;
 	int m_Rank = 0;
 	char m_aError[128] = "";
 };
+
+void FormatPointsQueryMessage(const CPointsQueryResult &Result, char *pEnglish, int EnglishSize,
+	char *pChinese, int ChineseSize);
 
 // Item purchase metadata carried by the same idempotent ledger write path as a
 // settled hand. `m_aKey` is the ledger idempotency key of the purchase; the
@@ -143,6 +163,7 @@ struct CPointsQueryRequest : ISqlData
 		ISqlData(std::move(pResult)) {}
 	int m_ClientId = -1;
 	int m_Generation = 0;
+	EPointsQueryKind m_Kind = EPointsQueryKind::POINTS;
 	char m_aName[MAX_NAME_LENGTH] = "";
 };
 
@@ -194,10 +215,11 @@ public:
 	// owner may still be connected under another client id.
 	bool ScoreForName(const char *pName, int64_t *pPoints) const;
 
-	// Starts a `/points` query. Rate limited per client; returns false when the
-	// query was suppressed or no request could be created. The answer is
-	// delivered through TakeMessage.
-	bool Query(int ClientId, int NowTick);
+	// Starts a `/points` or `/rank` query. When `pTargetName` is null or empty,
+	// the caller's own bound name is queried. Rate limited per client; returns
+	// false when the query was suppressed or no request could be created. The
+	// answer is delivered through TakeMessage.
+	bool Query(int ClientId, int NowTick, EPointsQueryKind Kind = EPointsQueryKind::POINTS, const char *pTargetName = nullptr);
 	bool TakeMessage(int *pClientId, char *pEnglish, int EnglishSize, char *pChinese, int ChineseSize);
 	bool QueryPending(int ClientId) const;
 
@@ -241,6 +263,8 @@ private:
 		int64_t m_Points = 0;
 		int m_LoadSerial = 0;
 		int m_LastQueryTick = -100000;
+		EPointsQueryKind m_QueryKind = EPointsQueryKind::POINTS;
+		char m_aQueryName[MAX_NAME_LENGTH] = "";
 		std::shared_ptr<CPointsLoadResult> m_pLoad;
 		std::shared_ptr<CPointsQueryResult> m_pQuery;
 		int m_LoadAttempts = 0;

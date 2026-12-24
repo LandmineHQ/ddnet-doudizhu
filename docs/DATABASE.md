@@ -90,5 +90,6 @@ after a lost commit response could otherwise credit the hand twice. Resolving
 such a row is a manual step.
 
 The client scoreboard is an integer field with a limited range. Values outside
-`[-999, 99999]` are clamped for display only; `/points` reports the stored value
-and the rank, where players with equal totals share a rank.
+`[-999, 99999]` are clamped for display only; `/points [player_name]` reports
+the exact stored beans and `/rank [player_name]` reports the rank, where players
+with equal totals share a rank.

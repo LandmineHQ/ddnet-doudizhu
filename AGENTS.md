@@ -97,7 +97,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 皮肤材质名（`ddz1_*`）、按钮图标上的字、玩家昵称、AI 名字与自由聊天不翻译；它们是资源标识或玩家数据。
 - 模组自己的文字按收件人语言取一份，不要堆叠双语：`doudizhu::Text(Language, en, zh)`，错误串用 `LocalizeError`。新增规则错误时必须同时补上 `localization.cpp` 的中文条目，否则中文玩家会看到英文原文。
 - 语言由玩家在进服语言选择房间选择（左侧中国球 skin `china` 名称「中文」，右侧美国球 skin `united_states` 名称 `English`，配 broadcast 提示），也可随时经 F3 投票菜单切换；不能用"读取了客户端界面语言"表述（0.6 协议不携带）。
-- `/lang` 聊天指令已删除；`HandleChatCommand` 只保留 `/points`，调用点仍在 `OnSayNetMessage` 斜杠分支最前。
+- `/lang` 聊天指令已删除；`HandleChatCommand` 只保留 `/points` 与 `/rank`（均支持可选精确玩家名参数），调用点仍在 `OnSayNetMessage` 斜杠分支最前。
 - MOTD 必须在 `OnClientEnter` 发送，`ClientCountry` 在更早的 start info 处理中才写入，放到 `OnClientConnected` 会读到未知地区。
 - `sv_motd` / `sv_welcome` 只在配置仍精确等于 `config_variables.h` 里的内置双语默认值时替换为单语；任何自定义字符串原样下发，不要改写。
 - 所有文本文件使用 UTF-8。`data/autoexec_server.cfg` 是 CRLF，编辑时保持原换行风格，避免整文件 diff。
@@ -155,11 +155,11 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 积分使用模组自己的三张表 `%s_ddz_points` / `%s_ddz_hands` / `%s_ddz_hands_backup`，DDL 在 `IDbConnection::FormatCreateDouDizhu*`。不得读写跑图积分（`record_points` / `%s_points`），也不得把 `CSeatState::m_Score` 当作长期积分 —— 它只是本张桌子的累计值。
 - 按精确玩家名保存（`BINARY` / `utf8mb4_bin` 比较），重连后按名字恢复。同名继承不是身份认证，文档与提示里不能写成防冒名。
 - 写入以 `(HandId, Name)` 为幂等键：同一手重复提交不得重复计分，同一键不同 delta 视为冲突并整体回滚，总分饱和而非回绕。主库失败时保留备份行，不自动回搬，需人工核查。
-- 积分用客户端整数分数栏显示：`ScoreUsesTime()` 返回 `false`，不显示时间，不写 clan。显示值截断在 `[POINTS_DISPLAY_MIN, POINTS_DISPLAY_MAX]`，即 `[-999, 99999]`；精确值与排名由 `/points` 给出。
+- 积分用客户端整数分数栏显示：`ScoreUsesTime()` 返回 `false`，不显示时间，不写 clan。显示值截断在 `[POINTS_DISPLAY_MIN, POINTS_DISPLAY_MAX]`，即 `[-999, 99999]`；精确欢乐豆由 `/points [player_name]` 给出，排名由 `/rank [player_name]` 给出。
 - 负分合法：不阻止上桌、准备或继续扣分，没有破产判定。
 - `sv_ddz_base_score`（默认 10）与 `sv_ddz_max_multiplier`（默认 64）只在 `LOBBY` 生效；手牌进行中调用 `SetStakeConfig` 必须返回 `false` 且不改变当前配置。农民的单独加倍作用在自己那份底注上，位于封顶之外；三家增减始终零和。
 - 积分增减用系统私聊（`TEAM_WHISPER_RECV`，作者 `系统`/`system`），正文不重复发送人名；入服时的积分说明用普通消息。
-- `/points` 走控制器 `HandleChatCommand`，调用点在 `OnSayNetMessage` 的斜杠命令分支（`gamecontext.cpp`）。该调用在普通聊天的广播、禁言与刷屏检查之前，也先于斜杠消息按长度计算的刷屏检查；因此禁言玩家仍能查分。移动调用点会改变这条命令的可用性。
+- `/points [player_name]` 与 `/rank [player_name]` 走控制器 `HandleChatCommand`（经 `ParsePointsChatCommand` 精确匹配命令词并拒绝 `/pointsfoo`、`/rankteam` 等无关指令，避免落入原版跑图命令），调用点在 `OnSayNetMessage` 的斜杠命令分支（`gamecontext.cpp`）。该调用在普通聊天的广播、禁言与刷屏检查之前，也先于斜杠消息按长度计算的刷屏检查；因此禁言玩家仍能查分与排名。移动调用点会改变这两条命令的可用性。不带参数查询自己，带参数按精确字节玩家名查询他人；超长名称直接返回过长提示而不截断成前缀名。`/points` 仅查欢乐豆（跳过全表排名计数），`/rank` 按 `Points > ?` 计算并列排名。
 - 表结构与四阶段写入的说明在 `docs/DATABASE.md`。
 - 投影检查器 `tools/doudizhu/check_projection.py` 里的常量必须与 C++ 侧一致；改了几何就同步改检查器与其单测，否则验收会在错误的坐标上通过。
 

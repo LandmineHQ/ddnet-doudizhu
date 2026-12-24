@@ -132,7 +132,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta20 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +144,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta19 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta20 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -1520,8 +1520,8 @@ void CGameControllerDouDizhu::Tick()
 			if(str_comp(m_Points->BoundName(Client), pName) != 0)
 				m_Points->Load(Client, pName, NowTick);
 		}
-		// Answers of `/points` are plain server lines: they are a reply the player
-		// asked for, not guidance of the game type.
+		// Answers of `/points` and `/rank` are plain server lines: they are a
+		// reply the player asked for, not guidance of the game type.
 		while(true)
 		{
 			int MsgClient = -1;
@@ -2769,13 +2769,27 @@ bool CGameControllerDouDizhu::HandleChatCommand(int ClientId, const char *pText)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS || pText == nullptr)
 		return false;
-	// Only `points` alone or with one argument belongs to this game type.
-	// `/pointsfoo` and `/pointslist` fall through to the stock path.
-	if(str_comp_nocase(pText, "points") != 0 && str_startswith_nocase(pText, "points ") == nullptr)
+	doudizhu::EPointsQueryKind Kind = doudizhu::EPointsQueryKind::POINTS;
+	char aTargetName[MAX_NAME_LENGTH];
+	bool TooLong = false;
+	// Only `points` / `rank` alone or with an argument belong to this game type.
+	// `/pointsfoo`, `/pointslist`, `/rankteam`, and similar fall through to stock.
+	if(!doudizhu::ParsePointsChatCommand(pText, &Kind, aTargetName, sizeof(aTargetName), &TooLong))
 		return false;
-	if(m_Points == nullptr || !m_Points->Query(ClientId, Server()->Tick()))
-		SayLang(ClientId, "/points is cooling down or unavailable, try again shortly.",
-			"/points 正在冷却或暂不可用，请稍后再试。");
+	if(TooLong)
+	{
+		SayLang(ClientId, "Player name is too long.", "玩家名称过长。");
+		return true;
+	}
+	if(m_Points == nullptr || !m_Points->Query(ClientId, Server()->Tick(), Kind, aTargetName))
+	{
+		if(Kind == doudizhu::EPointsQueryKind::RANK)
+			SayLang(ClientId, "/rank is cooling down or unavailable, try again shortly.",
+				"/rank 正在冷却或暂不可用，请稍后再试。");
+		else
+			SayLang(ClientId, "/points is cooling down or unavailable, try again shortly.",
+				"/points 正在冷却或暂不可用，请稍后再试。");
+	}
 	return true;
 }
 
