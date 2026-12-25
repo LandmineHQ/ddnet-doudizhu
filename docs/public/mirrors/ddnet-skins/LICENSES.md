@@ -5,13 +5,19 @@ database: both its `normal` entries (served from the default
 `cl_skin_download_url`) and its `community` entries (served from
 `cl_skin_community_download_url`), generated from <https://skins.ddnet.org/skin/skins.json>; it
 is not a re-licensing of them.
+Each entry is also published into the other skin root (`skins/` and
+`skins/community/`, plus `uhd/` when present) unless the other category
+defines the same name ignoring case, in which case each category keeps its
+own file. That keeps skins available regardless of
+`cl_download_community_skins`, because the client picks one base URL and
+never falls back to the other.
 Each skin keeps the creator and license label the official catalog publishes.
 Where that label is `unknown`, this mirror makes no claim about reuse.
 
 Catalog version: `1.0.0`  
 Catalog SHA-256: `82334f0bc263d2ff7a9a428d24ea54be0e49d7a9c68fe3239ed0c724036a2849`  
 Entries mirrored: 2239  
-Images: 3144
+Images: 3144 upstream (6288 published across skins/ and skins/community/)
 
 | Skin | Type | Creator | License | UHD | Source |
 | --- | --- | --- | --- | --- | --- |

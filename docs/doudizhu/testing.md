@@ -33,7 +33,7 @@ python -m unittest tools.doudizhu.test_check_projection tools.doudizhu.test_pack
 
 - `test_check_projection` 用合成投影行验证检查器本身的规则：三身份、相对座位、透明皮肤、提示长度上限、variance 与 landlord 一致性、三条资源提示与 LOAD 同行（`RESOURCE_HINT_Y = BUTTON_Y`）、以及中英两版标注与「超出5个」溢出文案。
 - `test_package_assets` 用临时目录构造一份缩小的合成清单（65 张最小合法 PNG，8 个按钮标签）验证打包器的成员数、固定时间戳、可复现性、缺图/多图/错画布/非 PNG/截断 PNG/缺地图/重复清单等失败路径，以及 `ddz1_*` 同时发布到 `skins/` 与 `skins/community/`：两目录各与合成清单项数相同、内容一致、过期文件各自清理、重复运行幂等。合成清单只为覆盖路径，与真实的 109 张清单无关，断言一律以清单长度而不是硬编码数字为准。
-- `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 `normal` 与 `community` 双类型镜像：两类各自的标准/UHD 路径、community 图片从 `/community/` 前缀请求、同名皮肤在两个分类各留一份、只有 community 记录的目录也能镜像、重跑零下载、上游图片替换、community 副本丢失后恢复、目录删减只删对应图片、下载失败保留上一版镜像、坏 community PNG 与截断 PNG 在发布前拒收、大小写冲突（含 community 内）、`ddz1_*` 与手写文件不被删除、路径穿越与命名空间冲突、空目录、非法类型，以及 `check_mirror` 对缺失、篡改与未知类型的检出。没有任何测试访问外网。
+- `test_sync_official_skins` 用进程内的 HTTP 夹具模拟官方目录，验证 `normal` 与 `community` 双类型及跨类双向发布：两类各自的标准/UHD 主路径会同步生成到另一皮肤目录（且不产生额外 HTTP 下载）、community 图片从 `/community/` 前缀请求、同名及大小写变体在两个分类各留一份且不互相覆盖、只有 community 记录的目录也能镜像、重跑零下载、上游图片替换同步更新跨类副本、缺失/被篡改的跨类副本在重跑或离线 `materialize_local_mirrors` 时恢复、目录增删与同名跨类切换正确清理或替换、下载失败保留上一版镜像、坏 community PNG 与截断 PNG 在发布前拒收、大小写冲突（含 community 内）、`ddz1_*` 与手写文件不被删除、路径穿越与命名空间冲突、空目录、非法类型，以及 `check_mirror` 对主路径与跨类副本的缺失、篡改与未知类型的检出。没有任何测试访问外网。
 - `test_check_server_package` 在临时目录合成最小 ZIP 与 tar.xz，验证服务端包校验器：合法包通过，缺地图、缺 `data/mapres/` 标记、`mapres` 内出现图片、混入皮肤/字体/音频/根级精灵、混入客户端可执行文件、多个顶层目录、缺词表、缺 `maps7`、路径穿越、空归档与未知扩展名都失败。
 - `test_container_entrypoint` 用临时目录直接运行 `tools/doudizhu/container-entrypoint.sh`，验证容器入口：首次启动补齐模板、已有文件不被覆盖、删除后重启补回、新版本新增文件进入旧卷、卷内额外文件保留、空 `mapres` 重建、嵌套目录逐级创建、同名目录/符号链接/文件占目录/不可写目录均非零退出且不启动服务端、参数透传。Windows 开发机用 Git 自带的 `sh.exe` 运行，不可写目录用例在 Windows 上跳过。
 

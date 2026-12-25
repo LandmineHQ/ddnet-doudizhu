@@ -113,7 +113,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - community 基址留空而普通基址有值时，由 `doudizhu::ResolveSkinDownloadUrls`（`src/game/server/doudizhu/resources.{h,cpp}`）按 `普通基址 + community/` 推导，缺尾斜杠先补齐；两个基址都空时，`SendSkinReminder` 只告知客户端未配置地址（不退回硬编码域名）；入服欢迎文本与 `/info` 则退回 `version.h` 的公开 URL。新增下发路径必须走这个函数，不要在各处重复拼接。
 - 私聊里分独立消息下发：一条操作说明（按 F1 后依次输入下列配置），之后每个有值的基址各一条，只含对应的 `cl_skin_*_download_url <base>` 一行。
 - 这些私聊走「收到私聊」通道 `TEAM_WHISPER_RECV`（客户端会高亮并带提示音），不用 `SendChatTarget`；发送人是服务端为该快照构造的系统身份，中文客户端显示 `系统`，其余显示 `system`，不借用任何真实玩家 id。普通流程提示（上座、准备、阶段状态、错误原因）仍走 `SayLang` 的普通服务器消息。
-- 官方镜像覆盖 `normal` 与 `community` 两类记录，布局为 `skins/<name>.png`、`skins/uhd/<name>.png`、`skins/community/<name>.png`、`skins/community/uhd/<name>.png`。同步是事务性的：先全量下载并校验，再落盘；失败保留上一版。
+- 官方镜像覆盖 `normal` 与 `community` 两类记录，且每条记录（含标准与 UHD，包括语言选择房间使用的 `china` 与 `united_states`）同时发布到两套根路径：`skins/<name>.png`、`skins/uhd/<name>.png`、`skins/community/<name>.png`、`skins/community/uhd/<name>.png`，否则客户端按 `cl_download_community_skins` 二选一基址时仍会 404。若两个分类定义同名（忽略大小写）皮肤，则各自保留自己的上游文件而不互相覆盖。该布局由 `sync_official_skins.py --check-only` 与 `check_site_output.py --mirror-dir` 逐张校验。同步是事务性的：先全量下载并校验，再落盘；失败保留上一版。
 - 镜像已经完整时不要重跑联网同步去"确认"。用 `--check-only`。重复下载既慢又会让上游变更混进无关改动。
 - 材质地址只存在于配置与 `version.h` 的对外 URL，不在别处硬编码域名；换托管地址是部署决策，不是代码改动。
 

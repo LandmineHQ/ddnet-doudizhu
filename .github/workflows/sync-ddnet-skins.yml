@@ -2,11 +2,13 @@ name: Sync DDNet skin mirror
 
 # The documentation site is also the skin host the server config points clients
 # at. Both the Dou Dizhu card art (`ddz1_*`) and a mirror of the official DDNet
-# skin database live under `skins/`: the `normal` entries at `skins/<name>.png`
-# and the `community` entries at `skins/community/<name>.png`, matching
-# `cl_skin_download_url` and `cl_skin_community_download_url`. A client with the
-# community download switch on takes every skin from the second base URL, so the
-# card art is published there too.
+# skin database live under `skins/`. Every official entry (`normal` and
+# `community`, including UHD variants) is published in both `skins/` and
+# `skins/community/` (and `uhd/` / `community/uhd/`) so a client works
+# regardless of `cl_download_community_skins`: the client selects one base URL
+# and never falls back to the other. If both categories define the same name
+# ignoring case, each keeps its own upstream file. The Dou Dizhu card art is
+# published in both roots too.
 #
 # The mirror is refreshed here, once a day, rather than on every build: the
 # upstream catalog changes rarely and the checkout would otherwise carry a

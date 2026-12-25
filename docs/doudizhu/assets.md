@@ -81,16 +81,17 @@ docs/public/skins/community/ddz1_*.png    同一批 109 张，供 community 基�
 客户端被指向本服务器后，`cl_skin_download_url` 只有一个基址，不会先试这里、失败再回退到 DDNet 官方数据库。玩家的皮肤若只存在于官方库，缺文件时客户端只会画默认 tee。`docs/public/skins/` 因此同时存放官方库的静态镜像，目录结构沿用官方路径，不需要任何重定向：
 
 ```
-docs/public/skins/<name>.png                   官方 normal 皮肤
+docs/public/skins/<name>.png                   官方 normal 皮肤（也包含跨类发布的 community 皮肤）
 docs/public/skins/uhd/<name>.png               同一张皮肤的 UHD 版本
-docs/public/skins/community/<name>.png         官方 community 皮肤
-docs/public/skins/community/uhd/<name>.png     同一张社区皮肤的 UHD 版本
-docs/public/skins/community/ddz1_*.png         自定义牌面（80 张，见上一节）
+docs/public/skins/community/<name>.png         官方 community 皮肤（也包含跨类发布的 normal 皮肤）
+docs/public/skins/community/uhd/<name>.png     同一张皮肤的 UHD 版本
+docs/public/skins/ddz1_*.png                   自定义牌面（109 张，见上一节）
+docs/public/skins/community/ddz1_*.png         同一批自定义牌面（109 张）
 ```
 
-`normal` 与 `community` 两类都要镜像。官方库把社区投稿放在独立的 `community` 子路径下，客户端用 `cl_skin_community_download_url` 指向它；只镜像 `normal` 时，凡是皮肤来自社区库的玩家在本服务器都会退回默认 tee。
+客户端在 `cl_download_community_skins 0` 时只请求 `cl_skin_download_url`（`skins/`），在开启 `cl_download_community_skins 1` 时只请求 `cl_skin_community_download_url`（`skins/community/`），两者是二选一，不会在缺文件时回退到另一个基址。因此官方库的每一张皮肤（`normal` 与 `community`，含 UHD 版本，语言选择房间使用的 `china` 与 `united_states` 也在内）都会同时发布到 `skins/` 与 `skins/community/` 两处；若官方目录中同一名称（忽略大小写）同时存在于两个分类，两个分类各自保留自己的上游文件，不互相覆盖，避免在大小写不敏感的检出环境中冲突。
 
-镜像由 `tools/doudizhu/sync_official_skins.py` 生成，数据源是官方站自己的目录 `<https://skins.ddnet.org/skin/skins.json>`。2026-12-12 快照：目录共 2176 条记录，其中 1005 条 `normal`、1171 条 `community`；镜像产出 3045 个 PNG，即 normal 1005 张 + UHD 297 张、community 1171 张 + UHD 572 张。自定义牌面另占 `skins/community/` 的 80 个名字。
+镜像由 `tools/doudizhu/sync_official_skins.py` 生成，数据源是官方站自己的目录 `<https://skins.ddnet.org/skin/skins.json>`。2026-12-25 快照：目录共 2239 条记录，其中 1005 条 `normal`、1234 条 `community`；上游图片 3144 个（normal 1005 + UHD 297、community 1234 + UHD 608），加上 3144 个跨类副本后站点共发布 6288 个官方镜像 PNG（`skins/` 与 `skins/community/` 各 3144 个）。自定义牌面另在两处各占 109 个名字。
 
 同步是事务性的：所有新文件先下载并逐张校验（PNG 签名、chunk 链到 IEND、大小上限 20 MiB），全部通过后才落盘。中途任何失败都返回非零并保留上一版镜像，不会发布一个缺牌的目录。重跑时对已有文件发 `If-None-Match` 条件请求，官方返回 304 就不重复下载；上游图片被替换时返回 200 与新字节，脚本据此更新。
 
@@ -152,6 +153,9 @@ python tools/doudizhu/check_build_outputs.py \
 
 # 刷新官方皮肤镜像（需要网络，约 3000 张图片、normal 与 community 两个分类）
 python tools/doudizhu/sync_official_skins.py
+
+# 离线把现有镜像逐条补齐到另一皮肤目录（不联网）
+python tools/doudizhu/sync_official_skins.py --sync-local-copies
 
 # 只校验现有镜像与清单是否一致，不联网
 python tools/doudizhu/sync_official_skins.py --check-only

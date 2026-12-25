@@ -156,7 +156,7 @@ sv_ddz_skin_community_download_url "https://landminehq.github.io/ddnet-doudizhu/
 
 地址只存在于配置，不存在于二进制。C++ 代码里没有任何部署域名，改配置即可换材质源，配置项到客户端指令的归一化集中在 `doudizhu::ResolveSkinDownloadUrls`。
 
-同一个基址还托管官方 DDNet 皮肤库的静态镜像，覆盖目录中的 `normal` 与 `community` 两类记录：前者在 `skins/<name>.png` 与 `skins/uhd/<name>.png`，后者在 `skins/community/<name>.png` 与 `skins/community/uhd/<name>.png`。这不需要客户端改动，也不需要任何重定向：玩家穿官方库里的皮肤时，客户端请求的就是这些路径。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步，也可以用 `python tools/doudizhu/sync_official_skins.py` 手动刷新。
+同一个基址还托管官方 DDNet 皮肤库的静态镜像，覆盖目录中的 `normal` 与 `community` 两类记录。客户端按 `cl_download_community_skins` 只选一个基址且不回退，因此两条记录及其 UHD 版本都会同时发布在两套路径下：`skins/<name>.png` / `skins/uhd/<name>.png` 与 `skins/community/<name>.png` / `skins/community/uhd/<name>.png`（若同名皮肤同时存在于两个分类，则各自保留自己的文件）。这不需要客户端改动，也不需要任何重定向：玩家穿官方库里的皮肤（包括语言选择房间的 `china` 与 `united_states`）时，无论是否开启 community 皮肤下载，客户端请求的路径都有对应文件。镜像由 `.github/workflows/sync-ddnet-skins.yml` 每日 UTC 02:00 同步，也可以用 `python tools/doudizhu/sync_official_skins.py` 手动刷新。
 
 ### 私聊下发的消息
 

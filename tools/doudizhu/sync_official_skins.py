@@ -16,8 +16,13 @@ That is exactly the URL layout of the official client defaults
 `cl_skin_download_url` and `cl_skin_community_download_url`, so no client change
 and no redirect is required. A client with `cl_download_community_skins 0`
 requests the first pair; one with the switch on requests the second pair. The
-Dou Dizhu card art keeps its own `ddz1_*` namespace and is not touched by this
-script.
+client chooses exactly one base and never falls back to the other. To make
+every skin work regardless of that switch, each official entry is also
+cross-published into the other root (standard and UHD, when present). If both
+categories define a name that is equal ignoring case, each category keeps its
+own upstream file instead, so no skin is overwritten and Windows/macOS
+checkouts do not collide. The Dou Dizhu card art keeps its own `ddz1_*`
+namespace and is not touched by this script.
 
 Source of truth is the catalog the official site itself loads,
 `<source-base>/skins.json`, plus one PNG per catalog entry. Each mirrored PNG is
@@ -37,6 +42,7 @@ the change go through the normal build and GitHub Pages deployment.
 
 Usage:
     python tools/doudizhu/sync_official_skins.py
+    python tools/doudizhu/sync_official_skins.py --sync-local-copies
     python tools/doudizhu/sync_official_skins.py --check-only
 """
 
@@ -90,6 +96,62 @@ INVALID_NAME = re.compile(r"[\x00-\x1f\x7f/\\]")
 # normal database, which is what `cl_skin_download_url` points at; `community`
 # is the second database behind `cl_skin_community_download_url`.
 TYPE_DIRS = {"normal": "", "community": "community"}
+# The other root each entry is cross-published into: a client with
+# `cl_download_community_skins 1` only requests `community/`, and a client
+# without it only requests the normal root.
+OTHER_TYPES = {"normal": "community", "community": "normal"}
+
+
+def _relative_path(skin_type: str, name: str, *, uhd: bool = False) -> str:
+    base = TYPE_DIRS[skin_type]
+    prefix = f"{base}/" if base else ""
+    return f"{prefix}uhd/{name}.png" if uhd else f"{prefix}{name}.png"
+
+
+def cross_category_mirrors(records: list[dict]) -> dict[str, tuple[str, str]]:
+    """Published path -> (source path, sha256) for cross-category copies.
+
+    Every official entry is published into the other skin root so a client
+    chooses either URL base and still finds the skin. If the other category
+    defines the same name ignoring case, neither entry is mirrored: each keeps
+    its own upstream file and a case-insensitive checkout stays collision free.
+    """
+    names_by_type: dict[str, set[str]] = {skin_type: set() for skin_type in ALLOWED_TYPES}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        skin_type = record.get("type")
+        name = record.get("name")
+        if skin_type in names_by_type and isinstance(name, str) and name:
+            names_by_type[skin_type].add(name.casefold())
+    mirrors: dict[str, tuple[str, str]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        skin_type = record.get("type")
+        name = record.get("name")
+        if skin_type not in OTHER_TYPES or not isinstance(name, str) or not name:
+            continue
+        other_type = OTHER_TYPES[skin_type]
+        if name.casefold() in names_by_type[other_type]:
+            continue
+        for key, is_uhd in (("standard", False), ("uhd", True)):
+            item = record.get(key)
+            if not isinstance(item, dict):
+                continue
+            source = item.get("path")
+            digest = item.get("sha256")
+            if not isinstance(source, str) or not isinstance(digest, str):
+                continue
+            mirrors[_relative_path(other_type, name, uhd=is_uhd)] = (source, digest)
+    return mirrors
+
+
+def managed_paths(manifest: dict) -> set[str]:
+    """Every published path the previous manifest owned, primary and mirror."""
+    records = manifest.get("skins")
+    mirrors = cross_category_mirrors(records if isinstance(records, list) else [])
+    return set(previous_images(manifest)) | set(mirrors)
 
 
 class SyncError(RuntimeError):
@@ -113,11 +175,9 @@ class SkinEntry:
 
     def relative_paths(self) -> list[str]:
         """Site relative paths this entry occupies, standard first, then UHD."""
-        base = TYPE_DIRS[self.type]
-        paths = [f"{base + '/' if base else ''}{self.name}.png"]
+        paths = [_relative_path(self.type, self.name)]
         if self.uhd:
-            uhd = f"{base + '/' if base else ''}uhd/{self.name}.png"
-            paths.append(uhd)
+            paths.append(_relative_path(self.type, self.name, uhd=True))
         return paths
 
 
@@ -377,6 +437,8 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _licenses_markdown(catalog: Catalog, manifest: dict) -> str:
+    upstream_images = sum(len(entry.relative_paths()) for entry in catalog.entries)
+    published_images = upstream_images + len(cross_category_mirrors(manifest["skins"]))
     lines = [
         "# DDNet skin mirror",
         "",
@@ -385,13 +447,19 @@ def _licenses_markdown(catalog: Catalog, manifest: dict) -> str:
         "`cl_skin_download_url`) and its `community` entries (served from",
         f"`cl_skin_community_download_url`), generated from <{catalog.catalog_url}>; it",
         "is not a re-licensing of them.",
+        "Each entry is also published into the other skin root (`skins/` and",
+        "`skins/community/`, plus `uhd/` when present) unless the other category",
+        "defines the same name ignoring case, in which case each category keeps its",
+        "own file. That keeps skins available regardless of",
+        "`cl_download_community_skins`, because the client picks one base URL and",
+        "never falls back to the other.",
         "Each skin keeps the creator and license label the official catalog publishes.",
         "Where that label is `unknown`, this mirror makes no claim about reuse.",
         "",
         f"Catalog version: `{catalog.upstream_version or 'unspecified'}`  ",
         f"Catalog SHA-256: `{_sha256(catalog.raw)}`  ",
         f"Entries mirrored: {len(catalog.entries)}  ",
-        "Images: " + str(sum(len(entry.relative_paths()) for entry in catalog.entries)),
+        f"Images: {upstream_images} upstream ({published_images} published across skins/ and skins/community/)",
         "",
         "| Skin | Type | Creator | License | UHD | Source |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -482,7 +550,6 @@ def sync(
     for entry in catalog.entries:
         for relative, url in png_urls(catalog, entry).items():
             jobs.append((url, relative))
-    expected_paths = {relative for _, relative in jobs}
 
     staged: dict[str, bytes] = {}
     validators: dict[str, tuple[str | None, str | None]] = {}
@@ -595,11 +662,33 @@ def sync(
             }
         records[standard_relative] = record
 
-    manifest = _manifest_document(catalog, list(records.values()))
+    records_list = list(records.values())
+    mirrors = cross_category_mirrors(records_list)
+    expected_paths = {relative for _, relative in jobs} | set(mirrors)
+
+    # Publish every entry into both skin roots locally from the verified bytes.
+    # No extra HTTP request is made for these copies: the primary image is
+    # already upstream-verified (or matches the previous manifest via 304).
+    for dest_relative, (src_relative, digest) in mirrors.items():
+        dest_path = pages_public_dir / "skins" / dest_relative
+        if dest_path.is_file() and _sha256(dest_path.read_bytes()) == digest:
+            result.unchanged.append(dest_relative)
+            continue
+        data = staged.get(src_relative)
+        if data is None:
+            data = (pages_public_dir / "skins" / src_relative).read_bytes()
+        staged[dest_relative] = data
+        if dest_path.is_file():
+            result.updated.append(dest_relative)
+        else:
+            result.added.append(dest_relative)
+
+    manifest = _manifest_document(catalog, records_list)
     # Anything the previous manifest published that the new catalog no longer
-    # lists is removed. Files outside that managed set (`ddz1_*` card art,
-    # anything a human added) are never candidates.
-    managed = set(previous_images(previous)) | set(staged)
+    # lists is removed, including cross-category copies of removed entries.
+    # Files outside that managed set (`ddz1_*` card art, anything a human
+    # added) are never candidates.
+    managed = managed_paths(previous) | set(staged)
     removed = {path for path in managed if path not in expected_paths and (pages_public_dir / "skins" / path).is_file()}
     result.removed = sorted(removed)
 
@@ -614,7 +703,8 @@ def sync(
     _write_atomic(mirror_dir / LICENSES_NAME, _licenses_markdown(catalog, manifest).encode("utf-8"))
     result.catalog_sha256 = _sha256(catalog.raw)
     log(
-        f"mirror: {len(records)} skins, {len(jobs)} images, "
+        f"mirror: {len(records)} skins, {len(expected_paths)} published images "
+        f"({len(jobs)} upstream + {len(mirrors)} cross-category copies), "
         f"{len(result.added)} added, {len(result.updated)} updated, {len(result.removed)} removed, "
         f"{len(result.unchanged)} unchanged, {result.downloaded_bytes} bytes downloaded"
     )
@@ -648,6 +738,10 @@ def check_mirror(pages_public_dir: Path, mirror_dir: Path) -> None:
             if not isinstance(relative, str) or not isinstance(digest, str):
                 raise SyncError(f"{manifest_path}: malformed {key} record")
             expected[relative] = digest
+    for dest_relative, (_, digest) in cross_category_mirrors(records).items():
+        if dest_relative in expected:
+            raise SyncError(f"{manifest_path}: cross-category mirror collides with {dest_relative}")
+        expected[dest_relative] = digest
     problems: list[str] = []
     for relative, digest in sorted(expected.items()):
         path = pages_public_dir / "skins" / relative
@@ -663,7 +757,90 @@ def check_mirror(pages_public_dir: Path, mirror_dir: Path) -> None:
         raw_sha = _sha256((mirror_dir / RAW_CATALOG_NAME).read_bytes())
         if manifest.get("catalog_sha256") and raw_sha != manifest["catalog_sha256"]:
             raise SyncError(f"{mirror_dir}/{RAW_CATALOG_NAME} does not match manifest catalog_sha256")
-    print(f"mirror: {len(expected)} images across {len(records)} catalog entries verified")
+    upstream_images = sum(1 for record in records for key in ("standard", "uhd") if isinstance(record.get(key), dict))
+    print(
+        f"mirror: {len(expected)} images ({upstream_images} upstream + "
+        f"{len(expected) - upstream_images} cross-category copies) across {len(records)} catalog entries verified"
+    )
+
+
+def materialize_local_mirrors(pages_public_dir: Path, mirror_dir: Path, log=_default_log) -> SyncResult:
+    """Write missing cross-category copies offline from the existing manifest.
+
+    Every primary image is checked against its manifest SHA-256 before anything
+    is written, so a corrupt or incomplete primary tree cannot be propagated
+    into the other root. No network access is performed.
+    """
+    manifest_path = mirror_dir / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise SyncError(f"{manifest_path}: missing mirror manifest")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records = manifest.get("skins")
+    if not isinstance(records, list) or not records:
+        raise SyncError(f"{manifest_path}: has no skin records")
+    leaked = sorted({str(record.get("type")) for record in records if record.get("type") not in ALLOWED_TYPES})
+    if leaked:
+        raise SyncError(f"{manifest_path}: mirror contains types outside {ALLOWED_TYPES}: {leaked}")
+
+    primary: dict[str, str] = {}
+    for record in records:
+        for key in ("standard", "uhd"):
+            item = record.get(key)
+            if not isinstance(item, dict):
+                continue
+            relative = item.get("path")
+            digest = item.get("sha256")
+            if not isinstance(relative, str) or not isinstance(digest, str):
+                raise SyncError(f"{manifest_path}: malformed {key} record")
+            primary[relative] = digest
+
+    skins_root = pages_public_dir / "skins"
+    problems: list[str] = []
+    for relative, digest in sorted(primary.items()):
+        path = skins_root / relative
+        if not path.is_file():
+            problems.append(f"missing primary {relative}")
+            continue
+        actual = _sha256(path.read_bytes())
+        if actual != digest:
+            problems.append(f"primary {relative} is {actual}, manifest says {digest}")
+    if problems:
+        raise SyncError(f"{skins_root} does not match the mirror manifest: {problems[:8]}")
+
+    mirrors = cross_category_mirrors(records)
+    result = SyncResult(mirror_dir=mirror_dir, catalog_sha256=str(manifest.get("catalog_sha256", "")))
+    staged: dict[str, bytes] = {}
+    for dest_relative, (src_relative, digest) in mirrors.items():
+        dest_path = skins_root / dest_relative
+        if dest_path.is_file() and _sha256(dest_path.read_bytes()) == digest:
+            result.unchanged.append(dest_relative)
+            continue
+        data = (skins_root / src_relative).read_bytes()
+        if _sha256(data) != digest:
+            raise SyncError(f"{skins_root / src_relative}: changed while mirroring to {dest_relative}")
+        staged[dest_relative] = data
+        if dest_path.is_file():
+            result.updated.append(dest_relative)
+        else:
+            result.added.append(dest_relative)
+
+    for relative, data in staged.items():
+        _write_atomic(skins_root / relative, data)
+
+    raw_path = mirror_dir / RAW_CATALOG_NAME
+    if raw_path.is_file():
+        raw = raw_path.read_bytes()
+        raw_sha = _sha256(raw)
+        if manifest.get("catalog_sha256") and raw_sha != manifest["catalog_sha256"]:
+            raise SyncError(f"{raw_path} does not match manifest catalog_sha256")
+        catalog = parse_catalog(raw, str(manifest.get("catalog_url", "")), str(manifest.get("source_base", DEFAULT_SOURCE_BASE)))
+        _write_atomic(mirror_dir / LICENSES_NAME, _licenses_markdown(catalog, manifest).encode("utf-8"))
+
+    log(
+        f"local mirror: {len(mirrors)} cross-category copies across {len(records)} entries, "
+        f"{len(result.added)} added, {len(result.updated)} updated, {len(result.unchanged)} unchanged"
+    )
+    return result
 
 
 def main() -> int:
@@ -674,13 +851,23 @@ def main() -> int:
     parser.add_argument("--allow-http", action="store_true", help="accept a plain http source (local fixtures only)")
     parser.add_argument("--workers", type=int, default=MAX_WORKERS, help=f"parallel downloads, at most {MAX_WORKERS}")
     parser.add_argument("--check-only", action="store_true", help="verify the existing mirror, download nothing")
+    parser.add_argument(
+        "--sync-local-copies",
+        action="store_true",
+        help="materialize missing/outdated cross-category mirror copies offline from the existing manifest",
+    )
     args = parser.parse_args()
 
     mirror_dir = Path(args.mirror_dir)
     pages_public_dir = Path(args.pages_public_dir)
     try:
+        if args.check_only and args.sync_local_copies:
+            raise SyncError("--check-only and --sync-local-copies cannot be combined")
         if args.check_only:
             check_mirror(pages_public_dir, mirror_dir)
+            return 0
+        if args.sync_local_copies:
+            materialize_local_mirrors(pages_public_dir, mirror_dir)
             return 0
         sync(
             mirror_dir=mirror_dir,
