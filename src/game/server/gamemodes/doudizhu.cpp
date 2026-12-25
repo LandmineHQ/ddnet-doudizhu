@@ -143,7 +143,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta21 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta22 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -155,7 +155,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta21 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta22 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -446,9 +446,7 @@ void CGameControllerDouDizhu::OnReset()
 	m_NoticeActionCount = 0;
 	for(int Seat = 0; Seat < doudizhu::TABLE_SEATS; Seat++)
 		m_apReadyHearts[Seat] = nullptr;
-	for(int Index = 0; Index < 16; Index++)
-		m_apItemProjectiles[Index] = nullptr;
-	m_NextItemProjectile = 0;
+	m_ItemProjectiles.Reset();
 }
 
 void CGameControllerDouDizhu::ClearSelection(int Seat)
@@ -1546,6 +1544,7 @@ void CGameControllerDouDizhu::Tick()
 		}
 		ProcessItemResults();
 	}
+	TickItemProjectiles(Server()->Tick());
 	const doudizhu::ESessionState PreviousState = m_Session.State();
 	m_Session.Tick();
 	// A player action can deal the next hand without a controller tick in between,
@@ -2134,6 +2133,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	m_aLanguageChosen[ClientId] = false;
 	m_aNextLanguageBroadcastTick[ClientId] = 0;
 	m_aItemWheel[ClientId].Clear();
+	m_ItemProjectiles.ClearViewer(ClientId);
 	m_aItemNonce[ClientId] = static_cast<uint32_t>(secure_rand_below(1 << 30));
 	m_aItemSequence[ClientId] = 0;
 	m_aItemPending[ClientId] = false;
@@ -2167,6 +2167,7 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 		HandOffSeat(ClientId, Seat);
 	}
 	m_aItemWheel[ClientId].Clear();
+	m_ItemProjectiles.ClearViewer(ClientId);
 	m_aItemPending[ClientId] = false;
 
 	// The cache binding belongs to the connection: a later occupant of this client
@@ -2398,15 +2399,18 @@ bool CGameControllerDouDizhu::SnapPlayer(int SnappingClient, CPlayer *pPlayer) c
 
 bool CGameControllerDouDizhu::SnapCharacter(int SnappingClient, CCharacter *pCharacter) const
 {
+	if(pCharacter == nullptr || pCharacter->GetPlayer() == nullptr)
+		return false;
+	const int CharClientId = pCharacter->GetPlayer()->GetCid();
+	if(!Server()->ClientIngame(CharClientId))
+		return false;
 	if(SnappingClient < 0)
 		return true;
 	if(Server()->IsSixup(SnappingClient))
 		return true;
-	if(pCharacter == nullptr || pCharacter->GetPlayer() == nullptr)
+	if(CharClientId == SnappingClient)
 		return true;
-	if(pCharacter->GetPlayer()->GetCid() == SnappingClient)
-		return true;
-	return IsVisibleRoomPeer(SnappingClient, pCharacter->GetPlayer()->GetCid());
+	return IsVisibleRoomPeer(SnappingClient, CharClientId);
 }
 
 // A client counts as a peer of the walkable room Flow when it really stands in
@@ -4336,7 +4340,7 @@ void CGameControllerDouDizhu::SnapChatIdentity(int Id, const doudizhu::CVisualId
 // the verification room and the resource room leaves them free, so a line of a
 // player, of a spectator or of the server author is projected the same way and
 // the flow of the viewer does not matter here.
-void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick)
+void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick, bool *pUsedSnapIds)
 {
 	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
 		return;
@@ -4357,8 +4361,10 @@ void CGameControllerDouDizhu::SnapChatHeads(int ViewerClientId, int ServerTick)
 		if(Oldest < 0)
 			continue;
 		const int Id = m_aChatHeadId[ViewerClientId][Slot];
-		if(Id < 0)
+		if(Id < 0 || Id >= MAX_CLIENTS || (pUsedSnapIds != nullptr && pUsedSnapIds[Id]))
 			continue;
+		if(pUsedSnapIds != nullptr)
+			pUsedSnapIds[Id] = true;
 		const CQueuedChat &Message = m_aQueuedChat[Oldest];
 		SnapChatIdentity(Id, Message.m_Identity);
 		if(m_aChatHeadSequence[ViewerClientId][Slot] != Message.m_Sequence)
@@ -5255,6 +5261,102 @@ void CGameControllerDouDizhu::ClearItemWheel(int ClientId)
 	m_aItemWheel[ClientId].Clear();
 }
 
+void CGameControllerDouDizhu::TickItemProjectiles(int NowTick)
+{
+	doudizhu::CItemProjectileImpact aImpacts[doudizhu::CItemProjectilePool::MAX_ACTIVE];
+	const int Count = m_ItemProjectiles.Tick(NowTick, aImpacts, doudizhu::CItemProjectilePool::MAX_ACTIVE);
+	for(int Index = 0; Index < Count; Index++)
+		ItemImpact(aImpacts[Index].m_FromSeat, aImpacts[Index].m_FromSpectatorSlot, aImpacts[Index].m_ToSeat, aImpacts[Index].m_ToSpectatorSlot);
+}
+
+void CGameControllerDouDizhu::SnapItemProjectiles(int SnappingClient, EClientFlow Flow, int ServerTick, bool *pUsedSnapIds)
+{
+	if(SnappingClient < 0 || SnappingClient >= MAX_CLIENTS)
+		return;
+	if(Flow != EClientFlow::SEATED && Flow != EClientFlow::SPECTATOR)
+	{
+		m_ItemProjectiles.ClearViewer(SnappingClient);
+		return;
+	}
+	if(GameServer()->GetClientVersion(SnappingClient) < VERSION_DDNET_ENTITY_NETOBJS ||
+		!Server()->ClientSupportsServerMaxClients(SnappingClient))
+	{
+		m_ItemProjectiles.ClearViewer(SnappingClient);
+		return;
+	}
+
+	// Reserve real players, projected UI slots and every id already emitted in
+	// this snapshot. A projectile id must never share a snapshot key with any
+	// other object, and must stay inside [0, MAX_CLIENTS).
+	bool aReserved[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		aReserved[Client] = pUsedSnapIds != nullptr ? pUsedSnapIds[Client] : m_aClientOccupied[Client];
+	aReserved[SnappingClient] = true;
+	for(int Slot = 0; Slot < doudizhu::CVisualId::COUNT; Slot++)
+	{
+		const int VisualId = m_aVisualId[Slot];
+		if(VisualId >= 0 && VisualId < MAX_CLIENTS)
+			aReserved[VisualId] = true;
+	}
+
+	int aSnapIds[doudizhu::CItemProjectilePool::MAX_ACTIVE];
+	m_ItemProjectiles.ResolveViewerSnapIds(SnappingClient, aReserved, aSnapIds);
+	for(int Index = 0; Index < doudizhu::CItemProjectilePool::MAX_ACTIVE; Index++)
+	{
+		const int Id = aSnapIds[Index];
+		if(Id < 0 || Id >= MAX_CLIENTS || (pUsedSnapIds != nullptr && pUsedSnapIds[Id]))
+			continue;
+		const doudizhu::CActiveItemProjectile &Proj = m_ItemProjectiles.Slot(Index);
+		if(!Proj.m_Active)
+			continue;
+		const int Elapsed = std::max(0, ServerTick - Proj.m_StartTick);
+		vec2 Pos;
+		if(!ItemPositionForViewer(SnappingClient, Proj.m_FromSeat, Proj.m_FromSpectatorSlot, Proj.m_ToSeat, Proj.m_ToSpectatorSlot,
+			   static_cast<float>(Elapsed), static_cast<float>(doudizhu::CItemProjectilePool::FLIGHT_TICKS), &Pos))
+			continue;
+		if(pUsedSnapIds != nullptr)
+			pUsedSnapIds[Id] = true;
+		const vec2 World = doudizhu::TABLE_ORIGIN + Pos;
+
+		CNetObj_ClientInfo ClientInfo = {};
+		StrToInts(ClientInfo.m_aName, std::size(ClientInfo.m_aName), "");
+		StrToInts(ClientInfo.m_aClan, std::size(ClientInfo.m_aClan), "");
+		ClientInfo.m_Country = -1;
+		StrToInts(ClientInfo.m_aSkin, std::size(ClientInfo.m_aSkin),
+			doudizhu::ItemSkinName(static_cast<doudizhu::EItemKind>(Proj.m_ItemKind)));
+		ClientInfo.m_UseCustomColor = 0;
+		ClientInfo.m_ColorBody = 0;
+		ClientInfo.m_ColorFeet = 0;
+		Server()->SnapNewItem(Id, ClientInfo);
+
+		CNetObj_PlayerInfo PlayerInfo = {};
+		PlayerInfo.m_Local = 0;
+		PlayerInfo.m_ClientId = Id;
+		PlayerInfo.m_Team = TEAM_BLUE;
+		PlayerInfo.m_Score = 0;
+		PlayerInfo.m_Latency = 0;
+		Server()->SnapNewItem(Id, PlayerInfo);
+
+		CNetObj_Character Character;
+		doudizhu::FillProjectedCharacter(Character, round_to_int(World.x), round_to_int(World.y), 0, 0, 0, EMOTE_NORMAL);
+		Server()->SnapNewItem(Id, Character);
+
+		CNetObj_DDNetCharacter DDNetCharacter = {};
+		DDNetCharacter.m_Flags = doudizhu::ProjectedCharacterFlags();
+		DDNetCharacter.m_FreezeEnd = 0;
+		DDNetCharacter.m_Jumps = 2;
+		DDNetCharacter.m_TeleCheckpoint = -1;
+		DDNetCharacter.m_StrongWeakId = Id;
+		DDNetCharacter.m_JumpedTotal = 0;
+		DDNetCharacter.m_NinjaActivationTick = -1;
+		DDNetCharacter.m_FreezeStart = 0;
+		DDNetCharacter.m_TargetX = 0;
+		DDNetCharacter.m_TargetY = 100;
+		DDNetCharacter.m_TuneZoneOverride = TuneZone::OVERRIDE_NONE;
+		Server()->SnapNewItem(Id, DDNetCharacter);
+	}
+}
+
 void CGameControllerDouDizhu::UpdateItemWheelHover(int ClientId, int NowTick, bool RefreshSpectators)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS || GameServer()->m_apPlayers[ClientId] == nullptr)
@@ -5511,9 +5613,9 @@ void CGameControllerDouDizhu::ProcessItemResults()
 		}
 		if(FromSeat >= 0 || FromSlot >= 0)
 		{
-			const int SlotIndex = m_NextItemProjectile++ % 16;
-			m_apItemProjectiles[SlotIndex] = new CItemProjectileEntity(&GameServer()->m_World, this, Result.m_ItemKind,
-				FromSeat, FromSlot, ToSeat, ToSlot);
+			doudizhu::CItemProjectileImpact Evicted;
+			if(m_ItemProjectiles.Spawn(Result.m_ItemKind, FromSeat, FromSlot, ToSeat, ToSlot, Server()->Tick(), &Evicted))
+				ItemImpact(Evicted.m_FromSeat, Evicted.m_FromSpectatorSlot, Evicted.m_ToSeat, Evicted.m_ToSpectatorSlot);
 		}
 		const char *pItemEn = doudizhu::ItemEnglishName(Item);
 		const char *pItemZh = doudizhu::ItemChineseName(Item);
@@ -5807,6 +5909,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	if(Seat >= 0)
 		HandOffSeat(ClientId, Seat);
 	m_aItemWheel[ClientId].Clear();
+	m_ItemProjectiles.ClearViewer(ClientId);
 	m_aItemPending[ClientId] = false;
 
 	// The rooms belong to the connection. Clearing the resource room is what makes
@@ -6838,12 +6941,21 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 			&m_aEmoticonRoutes[SnappingClient]);
 	}
 
-	SnapProjection(SnappingClient, Projection);
+	bool aUsedSnapIds[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		aUsedSnapIds[Client] = m_aClientOccupied[Client];
+	if(SnappingClient >= 0 && SnappingClient < MAX_CLIENTS)
+		aUsedSnapIds[SnappingClient] = true;
+
+	SnapProjection(SnappingClient, Projection, aUsedSnapIds);
 
 	// Chat stand-ins are snapped in the same tick as the rest of the view, so a
 	// queued line can be delivered once the receiver has had the identity.
 	if(SnappingClient >= 0)
-		SnapChatHeads(SnappingClient, ServerTick);
+	{
+		SnapChatHeads(SnappingClient, ServerTick, aUsedSnapIds);
+		SnapItemProjectiles(SnappingClient, Flow, ServerTick, aUsedSnapIds);
+	}
 
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
 		DumpProjectionForTest(SnappingClient, Projection);
@@ -6851,7 +6963,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	m_ProjectionClientId = -1;
 }
 
-void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjection &Projection)
+void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjection &Projection, bool *pUsedSnapIds)
 {
 	const vec2 Origin = doudizhu::RegionOrigin(m_ProjectionRegion);
 	for(const CVisualTee &Tee : Projection.m_Tees)
@@ -6863,6 +6975,14 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		// a spectator has no real avatar of its own.
 		if(Tee.m_Role == EVisualRole::AVATAR && Tee.m_RelativeSeat == 0 && Tee.m_Id == SnappingClient)
 			continue;
+		// Defense in depth: no projected object may ever emit a snapshot id
+		// outside [0, MAX_CLIENTS) or duplicate an id already emitted in this
+		// snapshot (a duplicate key breaks the client snapshot CRC and forces a
+		// full-snapshot resync storm).
+		if(Tee.m_Id < 0 || Tee.m_Id >= MAX_CLIENTS || (pUsedSnapIds != nullptr && pUsedSnapIds[Tee.m_Id]))
+			continue;
+		if(pUsedSnapIds != nullptr)
+			pUsedSnapIds[Tee.m_Id] = true;
 
 		// Only an object that stands for a person carries its name; a card, a
 		// button and a resource entry keep theirs empty so no name plate covers
@@ -6891,37 +7011,20 @@ void CGameControllerDouDizhu::SnapProjection(int SnappingClient, const CProjecti
 		PlayerInfo.m_Latency = 0;
 		Server()->SnapNewItem(Tee.m_Id, PlayerInfo);
 
-		CNetObj_Character Character = {};
-		Character.m_Tick = Server()->Tick();
-		Character.m_X = round_to_int(Tee.m_X + Origin.x);
-		Character.m_Y = round_to_int(Tee.m_Y + Origin.y);
-		Character.m_VelX = 0;
-		Character.m_VelY = 0;
-		Character.m_Angle = round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f);
 		// Only a spectator avatar carries its pose (direction, jump) and eye emote
 		// over from the real character. Every other projected tee is a card, a
 		// button or an object that has to stay neutral, because a moving body
-		// would cover its own art.
-		Character.m_Direction = IsSpectatorPerson ? Tee.m_Direction : 0;
-		Character.m_Jumped = IsSpectatorPerson ? Tee.m_Jumped : 0;
-		Character.m_HookedPlayer = -1;
-		Character.m_HookState = 0;
-		Character.m_HookTick = 0;
-		Character.m_HookX = round_to_int(Tee.m_X + Origin.x);
-		Character.m_HookY = round_to_int(Tee.m_Y + Origin.y);
-		Character.m_HookDx = 0;
-		Character.m_HookDy = 0;
-		Character.m_PlayerFlags = 0;
-		Character.m_Health = 10;
-		Character.m_Armor = 0;
-		Character.m_AmmoCount = -1;
-		// No projected object carries a weapon or attack animation. A negative
-		// weapon makes the client skip the weapon sprite entirely, which keeps a
-		// hammer off a card face and off a watcher avatar that came from the
-		// walkable lobby with its real character still armed.
-		Character.m_Weapon = -1;
-		Character.m_Emote = (IsSpectatorPerson || IsTablePerson) ? Tee.m_Emote : EMOTE_NORMAL;
-		Character.m_AttackTick = 0;
+		// would cover its own art. m_Tick stays 0 and the idle hook coordinates
+		// stay 0 so stationary projections delta-compress to zero bytes instead
+		// of being re-sent every snapshot tick.
+		CNetObj_Character Character;
+		doudizhu::FillProjectedCharacter(Character,
+			round_to_int(Tee.m_X + Origin.x),
+			round_to_int(Tee.m_Y + Origin.y),
+			round_to_int(angle(vec2(Tee.m_TargetX, Tee.m_TargetY)) * 256.0f),
+			IsSpectatorPerson ? Tee.m_Direction : 0,
+			IsSpectatorPerson ? Tee.m_Jumped : 0,
+			(IsSpectatorPerson || IsTablePerson) ? Tee.m_Emote : EMOTE_NORMAL);
 		Server()->SnapNewItem(Tee.m_Id, Character);
 
 		CNetObj_DDNetCharacter DDNetCharacter = {};

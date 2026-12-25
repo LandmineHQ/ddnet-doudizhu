@@ -1,125 +1,216 @@
 #include "item_projectile.h"
 
-#include <game/server/doudizhu/interaction.h>
-#include <game/server/doudizhu/presentation.h>
-#include <game/server/doudizhu/regions.h>
-#include <game/server/gamecontext.h>
-#include <game/server/gamemodes/doudizhu.h>
-
-#include <base/str.h>
-
-#include <generated/protocol.h>
-#include <game/mapitems.h>
-
-#include <cmath>
-
-CItemProjectileEntity::CItemProjectileEntity(CGameWorld *pGameWorld, CGameControllerDouDizhu *pController, int ItemKind,
-	int FromSeat, int FromSpectatorSlot, int ToSeat, int ToSpectatorSlot) :
-	CPickup(pGameWorld, POWERUP_HEALTH, 0, LAYER_GAME, 0, PICKUPFLAG_NO_PREDICT),
-	m_pController(pController),
-	m_ItemKind(ItemKind),
-	m_FromSeat(FromSeat),
-	m_FromSpectatorSlot(FromSpectatorSlot),
-	m_ToSeat(ToSeat),
-	m_ToSpectatorSlot(ToSpectatorSlot),
-	m_StartTick(0),
-	m_Impacted(false)
+namespace doudizhu
 {
-	m_StartTick = GameServer()->Server()->Tick();
+namespace
+{
+constexpr int INVALID_ID = -1;
 }
 
-void CItemProjectileEntity::Reset()
+void CItemProjectilePool::Reset()
 {
-	m_MarkedForDestroy = true;
-}
-
-void CItemProjectileEntity::Tick()
-{
-	if(m_pController == nullptr)
+	for(CActiveItemProjectile &Slot : m_aSlots)
+		Slot = CActiveItemProjectile{};
+	for(auto &aBindings : m_aViewerBindings)
 	{
-		m_MarkedForDestroy = true;
-		return;
+		for(CViewerBinding &Binding : aBindings)
+			Binding = CViewerBinding{};
 	}
-	if(m_Impacted || GameServer()->Server()->Tick() - m_StartTick < FLIGHT_TICKS)
-		return;
-	m_Impacted = true;
-	m_pController->ItemImpact(m_FromSeat, m_FromSpectatorSlot, m_ToSeat, m_ToSpectatorSlot);
-	m_MarkedForDestroy = true;
+	m_NextSerial = 1;
 }
 
-void CItemProjectileEntity::TickPaused()
+void CItemProjectilePool::ClearViewer(int ViewerClientId)
 {
+	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS)
+		return;
+	for(CViewerBinding &Binding : m_aViewerBindings[ViewerClientId])
+		Binding = CViewerBinding{};
 }
 
-void CItemProjectileEntity::Snap(int SnappingClient)
+bool CItemProjectilePool::Spawn(int ItemKind, int FromSeat, int FromSpectatorSlot, int ToSeat, int ToSpectatorSlot,
+	int StartTick, CItemProjectileImpact *pEvictedImpact)
 {
-	if(m_pController == nullptr || !GetId().has_value())
-		return;
-	if(SnappingClient < 0)
-		return;
-	if(GameServer()->GetClientVersion(SnappingClient) < VERSION_DDNET_ENTITY_NETOBJS ||
-		!GameServer()->Server()->ClientSupportsServerMaxClients(SnappingClient))
-		return;
-	const int Elapsed = GameServer()->Server()->Tick() - m_StartTick;
-	vec2 Pos;
-	if(!m_pController->ItemPositionForViewer(SnappingClient, m_FromSeat, m_FromSpectatorSlot, m_ToSeat, m_ToSpectatorSlot,
-		   static_cast<float>(Elapsed), static_cast<float>(FLIGHT_TICKS), &Pos))
-		return;
-	const int Id = GetId().value();
-	const vec2 World = doudizhu::TABLE_ORIGIN + Pos;
+	int Chosen = -1;
+	for(int Index = 0; Index < MAX_ACTIVE; Index++)
+	{
+		if(!m_aSlots[Index].m_Active)
+		{
+			Chosen = Index;
+			break;
+		}
+	}
 
-	CNetObj_ClientInfo ClientInfo = {};
-	CNetObj_PlayerInfo PlayerInfo = {};
-	PlayerInfo.m_ClientId = Id;
-	PlayerInfo.m_Team = TEAM_BLUE;
-	PlayerInfo.m_Latency = 0;
-	CNetObj_Character Character = {};
-	Character.m_Tick = GameServer()->Server()->Tick();
-	Character.m_X = round_to_int(World.x);
-	Character.m_Y = round_to_int(World.y);
-	Character.m_VelX = 0;
-	Character.m_VelY = 0;
-	Character.m_Angle = 0;
-	Character.m_Direction = 0;
-	Character.m_Jumped = 0;
-	Character.m_HookedPlayer = -1;
-	Character.m_HookState = 0;
-	Character.m_HookTick = 0;
-	Character.m_HookX = round_to_int(World.x);
-	Character.m_HookY = round_to_int(World.y);
-	Character.m_HookDx = 0;
-	Character.m_HookDy = 0;
-	Character.m_PlayerFlags = 0;
-	Character.m_Health = 10;
-	Character.m_Armor = 0;
-	Character.m_AmmoCount = -1;
-	Character.m_Weapon = -1;
-	Character.m_Emote = EMOTE_NORMAL;
-	Character.m_AttackTick = 0;
-	CNetObj_DDNetCharacter DDNetCharacter = {};
-	DDNetCharacter.m_Flags = doudizhu::ProjectedCharacterFlags();
-	DDNetCharacter.m_FreezeEnd = 0;
-	DDNetCharacter.m_Jumps = 2;
-	DDNetCharacter.m_TeleCheckpoint = -1;
-	DDNetCharacter.m_StrongWeakId = Id;
-	DDNetCharacter.m_JumpedTotal = 0;
-	DDNetCharacter.m_NinjaActivationTick = -1;
-	DDNetCharacter.m_FreezeStart = 0;
-	DDNetCharacter.m_TargetX = 0;
-	DDNetCharacter.m_TargetY = 100;
-	DDNetCharacter.m_TuneZoneOverride = TuneZone::OVERRIDE_NONE;
+	bool Evicted = false;
+	if(Chosen < 0)
+	{
+		Chosen = 0;
+		for(int Index = 1; Index < MAX_ACTIVE; Index++)
+		{
+			if(m_aSlots[Index].m_StartTick < m_aSlots[Chosen].m_StartTick ||
+				(m_aSlots[Index].m_StartTick == m_aSlots[Chosen].m_StartTick &&
+					m_aSlots[Index].m_Serial < m_aSlots[Chosen].m_Serial))
+				Chosen = Index;
+		}
+		if(pEvictedImpact != nullptr)
+		{
+			pEvictedImpact->m_FromSeat = m_aSlots[Chosen].m_FromSeat;
+			pEvictedImpact->m_FromSpectatorSlot = m_aSlots[Chosen].m_FromSpectatorSlot;
+			pEvictedImpact->m_ToSeat = m_aSlots[Chosen].m_ToSeat;
+			pEvictedImpact->m_ToSpectatorSlot = m_aSlots[Chosen].m_ToSpectatorSlot;
+		}
+		Evicted = true;
+	}
 
-	StrToInts(ClientInfo.m_aName, std::size(ClientInfo.m_aName), "");
-	StrToInts(ClientInfo.m_aClan, std::size(ClientInfo.m_aClan), "");
-	ClientInfo.m_Country = -1;
-	StrToInts(ClientInfo.m_aSkin, std::size(ClientInfo.m_aSkin),
-		doudizhu::ItemSkinName(static_cast<doudizhu::EItemKind>(m_ItemKind)));
-	ClientInfo.m_UseCustomColor = 0;
-	ClientInfo.m_ColorBody = 0;
-	ClientInfo.m_ColorFeet = 0;
-
-	GameServer()->Server()->SnapNewItem(Id, ClientInfo);
-	GameServer()->Server()->SnapNewItem(Id, PlayerInfo);
-	GameServer()->Server()->SnapNewItem(Id, Character);
-	GameServer()->Server()->SnapNewItem(Id, DDNetCharacter);
+	CActiveItemProjectile &Slot = m_aSlots[Chosen];
+	Slot.m_Active = true;
+	Slot.m_Serial = m_NextSerial++;
+	if(m_NextSerial == 0)
+		m_NextSerial = 1;
+	Slot.m_ItemKind = ItemKind;
+	Slot.m_FromSeat = FromSeat;
+	Slot.m_FromSpectatorSlot = FromSpectatorSlot;
+	Slot.m_ToSeat = ToSeat;
+	Slot.m_ToSpectatorSlot = ToSpectatorSlot;
+	Slot.m_StartTick = StartTick;
+	return Evicted;
 }
+
+int CItemProjectilePool::Tick(int NowTick, CItemProjectileImpact *pOutImpacts, int MaxImpacts)
+{
+	int Count = 0;
+	for(int Index = 0; Index < MAX_ACTIVE; Index++)
+	{
+		CActiveItemProjectile &Slot = m_aSlots[Index];
+		if(!Slot.m_Active || NowTick - Slot.m_StartTick < FLIGHT_TICKS)
+			continue;
+		if(pOutImpacts != nullptr && Count < MaxImpacts)
+		{
+			pOutImpacts[Count].m_FromSeat = Slot.m_FromSeat;
+			pOutImpacts[Count].m_FromSpectatorSlot = Slot.m_FromSpectatorSlot;
+			pOutImpacts[Count].m_ToSeat = Slot.m_ToSeat;
+			pOutImpacts[Count].m_ToSpectatorSlot = Slot.m_ToSpectatorSlot;
+			Count++;
+		}
+		Slot = CActiveItemProjectile{};
+	}
+	return Count;
+}
+
+void CItemProjectilePool::ResolveViewerSnapIds(int ViewerClientId, const bool *pReservedIds, int *pOutSnapIds)
+{
+	if(pOutSnapIds == nullptr)
+		return;
+	for(int Index = 0; Index < MAX_ACTIVE; Index++)
+		pOutSnapIds[Index] = INVALID_ID;
+	if(ViewerClientId < 0 || ViewerClientId >= MAX_CLIENTS || pReservedIds == nullptr)
+		return;
+
+	bool aClaimed[MAX_CLIENTS] = {};
+	int aAvoidId[MAX_ACTIVE];
+	for(int &Avoid : aAvoidId)
+		Avoid = INVALID_ID;
+
+	// Pass 1: preserve bound ids for still-active projectiles whose id is still
+	// unreserved and unclaimed. A replacement projectile in the same slot
+	// remembers the old id for this tick so it does not appear to teleport as a
+	// continuous streak from the evicted projectile's landing point.
+	for(int SlotIndex = 0; SlotIndex < MAX_ACTIVE; SlotIndex++)
+	{
+		CViewerBinding &Binding = m_aViewerBindings[ViewerClientId][SlotIndex];
+		const CActiveItemProjectile &Slot = m_aSlots[SlotIndex];
+		if(!Slot.m_Active)
+		{
+			Binding = CViewerBinding{};
+			continue;
+		}
+		if(Binding.m_Serial == Slot.m_Serial)
+		{
+			if(Binding.m_SnapId >= 0 && Binding.m_SnapId < MAX_CLIENTS &&
+				!pReservedIds[Binding.m_SnapId] && !aClaimed[Binding.m_SnapId])
+			{
+				pOutSnapIds[SlotIndex] = Binding.m_SnapId;
+				aClaimed[Binding.m_SnapId] = true;
+			}
+			else
+				Binding = CViewerBinding{};
+		}
+		else
+		{
+			aAvoidId[SlotIndex] = Binding.m_SnapId;
+			Binding = CViewerBinding{};
+		}
+	}
+
+	// Pass 2: assign from the top of the free gap downward. Staying away from
+	// low ids keeps newly joining players (who occupy the lowest free ids)
+	// from immediately colliding with a projectile in flight.
+	for(int SlotIndex = 0; SlotIndex < MAX_ACTIVE; SlotIndex++)
+	{
+		const CActiveItemProjectile &Slot = m_aSlots[SlotIndex];
+		if(!Slot.m_Active || pOutSnapIds[SlotIndex] >= 0)
+			continue;
+
+		int Chosen = INVALID_ID;
+		int Fallback = INVALID_ID;
+		for(int Id = MAX_CLIENTS - 1; Id >= 0; Id--)
+		{
+			if(pReservedIds[Id] || aClaimed[Id])
+				continue;
+			if(Id != aAvoidId[SlotIndex])
+			{
+				Chosen = Id;
+				break;
+			}
+			Fallback = Id;
+		}
+		if(Chosen < 0)
+			Chosen = Fallback;
+		if(Chosen < 0)
+			continue;
+
+		m_aViewerBindings[ViewerClientId][SlotIndex].m_Serial = Slot.m_Serial;
+		m_aViewerBindings[ViewerClientId][SlotIndex].m_SnapId = Chosen;
+		pOutSnapIds[SlotIndex] = Chosen;
+		aClaimed[Chosen] = true;
+	}
+}
+
+int CItemProjectilePool::ActiveCount() const
+{
+	int Count = 0;
+	for(const CActiveItemProjectile &Slot : m_aSlots)
+	{
+		if(Slot.m_Active)
+			Count++;
+	}
+	return Count;
+}
+
+void FillProjectedCharacter(CNetObj_Character &Out, int X, int Y, int Angle,
+	int Direction, int Jumped, int Emote)
+{
+	Out = CNetObj_Character{};
+	Out.m_Tick = 0;
+	Out.m_X = X;
+	Out.m_Y = Y;
+	Out.m_VelX = 0;
+	Out.m_VelY = 0;
+	Out.m_Angle = Angle;
+	Out.m_Direction = Direction;
+	Out.m_Jumped = Jumped;
+	Out.m_HookedPlayer = -1;
+	Out.m_HookState = 0;
+	Out.m_HookTick = 0;
+	Out.m_HookX = 0;
+	Out.m_HookY = 0;
+	Out.m_HookDx = 0;
+	Out.m_HookDy = 0;
+	Out.m_PlayerFlags = 0;
+	Out.m_Health = 10;
+	Out.m_Armor = 0;
+	Out.m_AmmoCount = -1;
+	Out.m_Weapon = -1;
+	Out.m_Emote = Emote;
+	Out.m_AttackTick = 0;
+}
+} // namespace doudizhu

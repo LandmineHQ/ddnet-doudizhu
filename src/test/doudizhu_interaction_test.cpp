@@ -1,16 +1,22 @@
 #include "test.h"
 
+#include <game/gamecore.h>
 #include <game/server/doudizhu/bot.h>
 #include <game/server/doudizhu/interaction.h>
+#include <game/server/doudizhu/item_projectile.h>
 #include <game/server/doudizhu/presentation.h>
 
 #include <base/str.h>
 
+#include <engine/shared/protocol.h>
+#include <engine/shared/snapshot.h>
 #include <generated/protocol.h>
 
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <map>
+#include <memory>
 
 using namespace doudizhu;
 
@@ -517,4 +523,302 @@ TEST(DouDizhuInteraction, ItemHitTargetClientIdOnlyMatchesHumanTarget)
 	EXPECT_EQ(ResolveItemTargetClientId(0, 9, -1, true, false, true), -1);
 	EXPECT_EQ(ResolveItemTargetClientId(-1, 12, -1, false, false, false), 12);
 	EXPECT_EQ(ResolveItemTargetClientId(-1, -1, 5, false, false, true), -1);
+}
+
+TEST(DouDizhuInteraction, ItemProjectilePoolStableDisjointIdsAndEviction)
+{
+	const int Viewer = 0;
+	bool aOccupied[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < 10; Client++)
+		aOccupied[Client] = true;
+	bool aAllowed[CVisualId::COUNT] = {};
+	BuildAllowedVisualSlots(EVisualView::SEATED, Viewer, 3, aAllowed);
+	int aVisualId[CVisualId::COUNT] = {};
+	BuildVisualIdMapForSlots(aOccupied, aAllowed, Viewer, aVisualId, ViewProjectsPeople(EVisualView::SEATED));
+
+	bool aReserved[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+		aReserved[Client] = aOccupied[Client];
+	for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+	{
+		if(aVisualId[Slot] >= 0 && aVisualId[Slot] < MAX_CLIENTS)
+			aReserved[aVisualId[Slot]] = true;
+	}
+	// With 10 real players (0..9) and the SEATED UI slots (21..127), ids
+	// 10..20 are the free gap.
+	CItemProjectilePool Pool;
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		EXPECT_FALSE(Pool.Spawn(Index % 2, 1, -1, 2, -1, 100 + Index));
+	EXPECT_EQ(Pool.ActiveCount(), CItemProjectilePool::MAX_ACTIVE);
+
+	int aSnapIds[CItemProjectilePool::MAX_ACTIVE];
+	Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+	bool aSeen[MAX_CLIENTS] = {};
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+	{
+		const int Id = aSnapIds[Index];
+		EXPECT_GE(Id, 10);
+		EXPECT_LE(Id, 20);
+		EXPECT_FALSE(aReserved[Id]);
+		EXPECT_FALSE(aSeen[Id]);
+		aSeen[Id] = true;
+	}
+	// Scanning downward puts the eight projectiles at 20..13, away from low ids.
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		EXPECT_EQ(aSnapIds[Index], 20 - Index);
+	// Several flight ticks and a new player joining at 10 leave every
+	// projectile on the same snapshot id (no flicker or rebind).
+	for(int Tick = 101; Tick <= 115; Tick++)
+	{
+		aReserved[10] = true;
+		Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+		for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+			EXPECT_EQ(aSnapIds[Index], 20 - Index);
+	}
+
+	// A new player takes projectile id 13: only that projectile moves away.
+	aReserved[13] = true;
+	Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+	{
+		if(Index == 7)
+		{
+			EXPECT_EQ(aSnapIds[Index], 12);
+		}
+		else
+		{
+			EXPECT_EQ(aSnapIds[Index], 20 - Index);
+		}
+	}
+
+	// Spawning a 9th projectile evicts the oldest one and reports its impact;
+	// the replacement does not immediately reuse the old slot's bound id.
+	CItemProjectileImpact Evicted;
+	EXPECT_TRUE(Pool.Spawn(0, 2, -1, 1, -1, 150, &Evicted));
+	EXPECT_EQ(Evicted.m_FromSeat, 1);
+	EXPECT_EQ(Evicted.m_ToSeat, 2);
+	Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+	EXPECT_EQ(aSnapIds[0], 11);
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+	{
+		const int Id = aSnapIds[Index];
+		EXPECT_GE(Id, 10);
+		EXPECT_LE(Id, 20);
+		EXPECT_FALSE(aReserved[Id]);
+		EXPECT_NE(Id, 13);
+	}
+
+	// Expiry produces impacts and clears the slots whose flight reached 16 ticks.
+	CItemProjectileImpact aImpacts[CItemProjectilePool::MAX_ACTIVE];
+	const int Expired = Pool.Tick(107 + CItemProjectilePool::FLIGHT_TICKS, aImpacts, CItemProjectilePool::MAX_ACTIVE);
+	EXPECT_EQ(Expired, CItemProjectilePool::MAX_ACTIVE - 1);
+	EXPECT_EQ(aImpacts[0].m_ToSeat, 2);
+	EXPECT_EQ(Pool.ActiveCount(), 1);
+	Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+	EXPECT_EQ(aSnapIds[0], 11);
+	for(int Index = 1; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		EXPECT_EQ(aSnapIds[Index], -1);
+
+	// Crowding out every free id yields -1 instead of colliding or overflowing
+	// MAX_CLIENTS; impacts still expire cleanly.
+	bool aFull[MAX_CLIENTS];
+	for(bool &Slot : aFull)
+		Slot = true;
+	Pool.ResolveViewerSnapIds(Viewer, aFull, aSnapIds);
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		EXPECT_EQ(aSnapIds[Index], -1);
+	EXPECT_EQ(Pool.Tick(150 + CItemProjectilePool::FLIGHT_TICKS, aImpacts, CItemProjectilePool::MAX_ACTIVE), 1);
+	EXPECT_EQ(Pool.ActiveCount(), 0);
+
+	// Spamming spawns and resolves never yields a duplicate or reserved id.
+	Pool.Reset();
+	for(int Iteration = 0; Iteration < 100; Iteration++)
+	{
+		Pool.Spawn(Iteration % 2, 1, -1, 2, -1, 200 + Iteration);
+		Pool.ResolveViewerSnapIds(Viewer, aReserved, aSnapIds);
+		bool aUsed[MAX_CLIENTS] = {};
+		for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		{
+			const int Id = aSnapIds[Index];
+			if(Id < 0)
+				continue;
+			EXPECT_LT(Id, MAX_CLIENTS);
+			EXPECT_FALSE(aReserved[Id]);
+			EXPECT_FALSE(aUsed[Id]);
+			aUsed[Id] = true;
+		}
+	}
+}
+
+TEST(DouDizhuInteraction, SnapshotDeltaZeroOnStationaryProjectionAndCrcMatchesWithProjectiles)
+{
+	// Two identical stationary frames must produce a zero-byte snapshot delta:
+	// projected cards/buttons/avatars carry m_Tick = 0 and idle hook fields, so
+	// the delta encoder skips their unchanged Character blocks entirely. All
+	// large snapshot buffers live on the heap to stay within the Windows test
+	// stack budget.
+	auto pDelta = std::make_unique<CSnapshotDelta>();
+	auto pBuilder = std::make_unique<CSnapshotBuilder>();
+	auto pPrev = std::make_unique<CSnapshotBuffer>();
+	auto pCur = std::make_unique<CSnapshotBuffer>();
+	auto pUnpacked = std::make_unique<CSnapshotBuffer>();
+	auto pDeltaBuf = std::make_unique<CSnapshotDeltaBuffer>();
+	const int RealPlayers = 3;
+	bool aOccupied[MAX_CLIENTS] = {};
+	for(int Client = 0; Client < RealPlayers; Client++)
+		aOccupied[Client] = true;
+	bool aAllowed[CVisualId::COUNT] = {};
+	BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
+	int aVisualId[CVisualId::COUNT] = {};
+	BuildVisualIdMapForSlots(aOccupied, aAllowed, 0, aVisualId, ViewProjectsPeople(EVisualView::SEATED));
+
+	auto BuildFrame = [&](int Tick, CSnapshotBuffer &Buffer, CItemProjectilePool &Pool, bool HasProjectiles, bool JoinOnThirteen) -> int {
+		pBuilder->Init();
+		auto EmitPlayer = [&](int Id, int X, int Y) {
+			CNetObj_ClientInfo Info = {};
+			StrToInts(Info.m_aName, std::size(Info.m_aName), "P");
+			StrToInts(Info.m_aSkin, std::size(Info.m_aSkin), "default");
+			pBuilder->NewItem(NETOBJTYPE_CLIENTINFO, Id, &Info, sizeof(Info));
+			CNetObj_PlayerInfo PInfo = {};
+			PInfo.m_ClientId = Id;
+			PInfo.m_Team = TEAM_BLUE;
+			pBuilder->NewItem(NETOBJTYPE_PLAYERINFO, Id, &PInfo, sizeof(PInfo));
+			CNetObj_Character Ch = {};
+			Ch.m_Tick = 0;
+			Ch.m_X = X;
+			Ch.m_Y = Y;
+			Ch.m_Weapon = -1;
+			pBuilder->NewItem(NETOBJTYPE_CHARACTER, Id, &Ch, sizeof(Ch));
+			CNetObj_DDNetCharacter DCh = {};
+			DCh.m_Flags = ProjectedCharacterFlags();
+			DCh.m_StrongWeakId = Id;
+			pBuilder->NewItem(NETOBJTYPE_DDNETCHARACTER, Id, &DCh, sizeof(DCh));
+		};
+		for(int Client = 0; Client < RealPlayers; Client++)
+			EmitPlayer(Client, 100 + Client * 10, 100);
+		if(JoinOnThirteen)
+			EmitPlayer(13, 140, 100);
+
+		bool aReserved[MAX_CLIENTS] = {};
+		for(int Client = 0; Client < RealPlayers; Client++)
+			aReserved[Client] = true;
+		if(JoinOnThirteen)
+			aReserved[13] = true;
+		for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+		{
+			if(aVisualId[Slot] >= 0 && aVisualId[Slot] < MAX_CLIENTS)
+				aReserved[aVisualId[Slot]] = true;
+		}
+
+		// Simulated projection: every allowed SEATED slot emits the same four
+		// objects with m_Tick = 0 (stationary cards, backs, buttons, avatars).
+		for(int Slot = 0; Slot < CVisualId::COUNT; Slot++)
+		{
+			const int Id = aVisualId[Slot];
+			if(Id < 0 || Id >= MAX_CLIENTS)
+				continue;
+			CNetObj_ClientInfo Info = {};
+			StrToInts(Info.m_aSkin, std::size(Info.m_aSkin), "ddz1_back");
+			pBuilder->NewItem(NETOBJTYPE_CLIENTINFO, Id, &Info, sizeof(Info));
+			CNetObj_PlayerInfo PInfo = {};
+			PInfo.m_ClientId = Id;
+			PInfo.m_Team = TEAM_BLUE;
+			pBuilder->NewItem(NETOBJTYPE_PLAYERINFO, Id, &PInfo, sizeof(PInfo));
+			CNetObj_Character Ch;
+			FillProjectedCharacter(Ch, 200 + Slot, 300, 0, 0, 0, EMOTE_NORMAL);
+			pBuilder->NewItem(NETOBJTYPE_CHARACTER, Id, &Ch, sizeof(Ch));
+			CNetObj_DDNetCharacter DCh = {};
+			DCh.m_Flags = ProjectedCharacterFlags();
+			DCh.m_StrongWeakId = Id;
+			pBuilder->NewItem(NETOBJTYPE_DDNETCHARACTER, Id, &DCh, sizeof(DCh));
+		}
+
+		if(HasProjectiles)
+		{
+			int aSnapIds[CItemProjectilePool::MAX_ACTIVE];
+			Pool.ResolveViewerSnapIds(0, aReserved, aSnapIds);
+			for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+			{
+				const int Id = aSnapIds[Index];
+				if(Id < 0)
+					continue;
+				const CActiveItemProjectile &Proj = Pool.Slot(Index);
+				if(!Proj.m_Active)
+					continue;
+				const int Elapsed = std::max(0, Tick - Proj.m_StartTick);
+				CNetObj_ClientInfo Info = {};
+				StrToInts(Info.m_aSkin, std::size(Info.m_aSkin), "ddz1_item_egg");
+				pBuilder->NewItem(NETOBJTYPE_CLIENTINFO, Id, &Info, sizeof(Info));
+				CNetObj_PlayerInfo PInfo = {};
+				PInfo.m_ClientId = Id;
+				PInfo.m_Team = TEAM_BLUE;
+				pBuilder->NewItem(NETOBJTYPE_PLAYERINFO, Id, &PInfo, sizeof(PInfo));
+				CNetObj_Character Ch;
+				FillProjectedCharacter(Ch, 300 + Elapsed, 200 + Elapsed * 2, 0, 0, 0, EMOTE_NORMAL);
+				pBuilder->NewItem(NETOBJTYPE_CHARACTER, Id, &Ch, sizeof(Ch));
+				CNetObj_DDNetCharacter DCh = {};
+				DCh.m_Flags = ProjectedCharacterFlags();
+				DCh.m_StrongWeakId = Id;
+				pBuilder->NewItem(NETOBJTYPE_DDNETCHARACTER, Id, &DCh, sizeof(DCh));
+			}
+		}
+		return pBuilder->Finish(&Buffer);
+	};
+
+	CItemProjectilePool EmptyPool;
+	BuildFrame(100, *pPrev, EmptyPool, false, false);
+	BuildFrame(102, *pCur, EmptyPool, false, false);
+	const int StationaryDelta = pDelta->CreateDelta(pPrev->AsSnapshot(), pCur->AsSnapshot(), pDeltaBuf.get());
+	EXPECT_EQ(StationaryDelta, 0);
+
+	// With 8 concurrent projectiles in flight, every frame must have unique
+	// (Type, Id) keys and round-trip through CreateDelta + UnpackDelta with an
+	// identical CRC, including a player joining on a bound projectile id.
+	CItemProjectilePool Pool;
+	for(int Index = 0; Index < CItemProjectilePool::MAX_ACTIVE; Index++)
+		Pool.Spawn(Index % 2, 1, -1, 2, -1, 100);
+	BuildFrame(100, *pPrev, Pool, true, false);
+	for(int Step = 1; Step <= CItemProjectilePool::FLIGHT_TICKS; Step++)
+	{
+		const int Tick = 100 + Step;
+		if(Tick == 100 + CItemProjectilePool::FLIGHT_TICKS)
+			break;
+		const bool JoinOnThirteen = Step >= 5;
+		const int Size = BuildFrame(Tick, *pCur, Pool, true, JoinOnThirteen);
+		EXPECT_GT(Size, 0);
+
+		// Every (Type, Id) key in the server snapshot must be unique.
+		std::map<int, int> Keys;
+		for(int Index = 0; Index < pCur->AsSnapshot()->NumItems(); Index++)
+		{
+			const CSnapshotItem *pItem = pCur->AsSnapshot()->GetItem(Index);
+			const int Key = (pItem->InternalType() << 16) | pItem->Id();
+			EXPECT_EQ(Keys[Key], 0) << "duplicate snapshot key type=" << pItem->InternalType() << " id=" << pItem->Id();
+			Keys[Key]++;
+		}
+
+		const int DeltaSize = pDelta->CreateDelta(pPrev->AsSnapshot(), pCur->AsSnapshot(), pDeltaBuf.get());
+		EXPECT_GT(DeltaSize, 0);
+		const int UnpackedSize = pDelta->UnpackDelta(pPrev->AsSnapshot(), pUnpacked.get(), pDeltaBuf->m_aData, DeltaSize);
+		EXPECT_GE(UnpackedSize, 0);
+		EXPECT_EQ(pUnpacked->AsSnapshot()->Crc(), pCur->AsSnapshot()->Crc());
+		// Stationary cards/buttons/avatars and projectile identity blocks never
+		// change; only the 8 moving projectile Character blocks update.
+		if(Step != 5)
+		{
+			EXPECT_EQ(reinterpret_cast<const CSnapshotDelta::CData *>(pDeltaBuf->m_aData)->m_NumUpdateItems, CItemProjectilePool::MAX_ACTIVE);
+		}
+		*pPrev = *pCur;
+	}
+
+	// Expiry tick: all 8 projectiles vanish from the snapshot; the delta still
+	// round-trips with matching CRC.
+	CItemProjectileImpact aImpacts[CItemProjectilePool::MAX_ACTIVE];
+	EXPECT_EQ(Pool.Tick(100 + CItemProjectilePool::FLIGHT_TICKS, aImpacts, CItemProjectilePool::MAX_ACTIVE), CItemProjectilePool::MAX_ACTIVE);
+	BuildFrame(100 + CItemProjectilePool::FLIGHT_TICKS, *pCur, Pool, true, true);
+	const int FinalDeltaSize = pDelta->CreateDelta(pPrev->AsSnapshot(), pCur->AsSnapshot(), pDeltaBuf.get());
+	EXPECT_GT(FinalDeltaSize, 0);
+	const int FinalUnpackedSize = pDelta->UnpackDelta(pPrev->AsSnapshot(), pUnpacked.get(), pDeltaBuf->m_aData, FinalDeltaSize);
+	EXPECT_GE(FinalUnpackedSize, 0);
+	EXPECT_EQ(pUnpacked->AsSnapshot()->Crc(), pCur->AsSnapshot()->Crc());
 }

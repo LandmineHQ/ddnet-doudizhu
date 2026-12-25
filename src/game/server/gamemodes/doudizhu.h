@@ -6,6 +6,7 @@
 #include <game/server/doudizhu/display.h>
 #include <game/server/doudizhu/input.h>
 #include <game/server/doudizhu/interaction.h>
+#include <game/server/doudizhu/item_projectile.h>
 #include <game/server/doudizhu/points.h>
 #include <game/server/doudizhu/presentation.h>
 #include <game/server/doudizhu/regions.h>
@@ -22,7 +23,6 @@ class CGameContext;
 class CPlayer;
 class CCharacter;
 class CReadyHeartEntity;
-class CItemProjectileEntity;
 
 // What one connected client is looking at. The flow decides the region, the
 // projection and which input path the client gets; the session's seat is a
@@ -359,7 +359,7 @@ private:
 	// Snaps the stand-in of every line that still has a pending receiver for this
 	// viewer, and records the tick it did so at. Every view uses the same chat
 	// slots, so the flow of the viewer does not change what is projected here.
-	void SnapChatHeads(int ViewerClientId, int ServerTick);
+	void SnapChatHeads(int ViewerClientId, int ServerTick, bool *pUsedSnapIds);
 	// Client info and player info only: the chat avatar needs a name and a skin,
 	// and a tee in the world would be drawn over the table.
 	void SnapChatIdentity(int Id, const doudizhu::CVisualIdentity &Identity);
@@ -468,11 +468,13 @@ private:
 	uint32_t m_aItemNonce[MAX_CLIENTS] = {};
 	uint32_t m_aItemSequence[MAX_CLIENTS] = {};
 	bool m_aItemPending[MAX_CLIENTS] = {};
-	// Item projectile entities are display-only and destroy themselves. The
-	// pointer ring is cleared on reset; an entity may already be gone, so it is
-	// never used as an owning pointer.
-	CItemProjectileEntity *m_apItemProjectiles[16] = {};
-	int m_NextItemProjectile = 0;
+	// Display-only item projectiles live in a bounded controller pool with no
+	// game-world entity and no SnapNewId allocation: each viewer resolves stable
+	// snapshot ids in [0, MAX_CLIENTS) strictly disjoint from real players and
+	// projected UI slots.
+	doudizhu::CItemProjectilePool m_ItemProjectiles;
+	void TickItemProjectiles(int NowTick);
+	void SnapItemProjectiles(int SnappingClient, EClientFlow Flow, int ServerTick, bool *pUsedSnapIds);
 	void DriveButtonForTest(int ClientId);
 	bool SeatDelegated(int Seat) const;
 	bool IsSeatDriven(int Seat) const;
@@ -582,7 +584,7 @@ private:
 	void ApplyHint(int Seat);
 	// Presses a button of the current non table view.
 	bool TryPressRoomButton(int ClientId, const vec2 &ViewerRelativeTarget);
-	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection);
+	void SnapProjection(int SnappingClient, const doudizhu::CProjection &Projection, bool *pUsedSnapIds);
 	void UpdateVisualIds(int ViewerClientId);
 	// Last fire counter the client's character accepted, or the last raw player
 	// input while no live character exists yet.
