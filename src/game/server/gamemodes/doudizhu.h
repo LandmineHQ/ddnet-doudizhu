@@ -459,8 +459,9 @@ private:
 	bool m_aSeatDrivenDisplay[doudizhu::MAX_SEATS] = {};
 	doudizhu::CBotThinkGate m_BotThink;
 	int m_BotRetryTick = -1;
-	// Item mode per client. NONE when no throwable is armed.
-	doudizhu::EItemMode m_aItemMode[MAX_CLIENTS] = {};
+	// Hover-triggered item wheel per client. Inactive by default; opened only
+	// while the cursor hovers a valid opponent seat or spectator.
+	doudizhu::CItemWheelState m_aItemWheel[MAX_CLIENTS] = {};
 	// Private per-connection nonce mixed into the idempotent item purchase key;
 	// the sequence advances on every submitted purchase so a retry of the same
 	// click can reuse the key while a new click can never collide.
@@ -480,8 +481,11 @@ private:
 	// Emits one native, event-only table/lobby effect for one seat. Kind:
 	// 0 spawn, 1 death, 2 birthday (delegate on), 3 finish (delegate off).
 	void EmitSeatEffect(int Seat, int ClientId, int Kind);
-	void SelectItemMode(int ClientId, int ItemKind);
-	bool TryPurchaseItem(int ClientId, const vec2 &ViewerTarget);
+	void ClearItemWheel(int ClientId);
+	void UpdateItemWheelHover(int ClientId, int NowTick, bool RefreshSpectators);
+	void ApplyItemWheelToProjectionInput(int ClientId);
+	bool HandleItemWheelClick(int ClientId, const vec2 &ViewerTarget, int NowTick);
+	bool TryPurchaseItem(int ClientId, doudizhu::EItemKind Item, const doudizhu::CItemTarget &Target);
 	void ProcessItemResults();
 
 	int m_aTestProjectionLastTick[MAX_CLIENTS + 1];

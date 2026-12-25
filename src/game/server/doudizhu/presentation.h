@@ -55,6 +55,10 @@ enum class EVisualRole : uint8_t
 	// One of the two countryball options of the entry language selection room.
 	// It carries a readable name (the language name) and its countryball skin.
 	LANGUAGE_OPTION,
+	// One of the two hover-triggered item wheel options (egg or tomato). It
+	// carries a localized price name plate and the shared item skin, and is
+	// only projected for the one viewer whose cursor hovers a valid target.
+	ITEM_OPTION,
 };
 
 const char *VisualRoleName(EVisualRole Role);
@@ -207,6 +211,15 @@ struct CVisualId
 			SPECTATOR_SLOTS + RelativeSeat * MAX_OPPONENT_BACKS + Index;
 	}
 	static constexpr int DelegateButton() { return OpponentBack(0, 0); }
+	// The two hover-triggered item wheel options (egg at index 0, tomato at 1).
+	// They borrow the second and third lobby AI switch slots: both table views
+	// disable the lobby switches (and the first switch slot already carries the
+	// viewer's own seat label), so the two slots stay free in SEATED and
+	// SPECTATOR. They live in the UI head tier right below DelegateButton(), so
+	// the wheel draws above avatars, spectators, cards and phase buttons without
+	// adding a segment to COUNT.
+	static constexpr int ITEM_WHEEL_OPTIONS = 2;
+	static constexpr int ItemWheelOption(int Index) { return SeatToggle(Index + 2); }
 
 	// The resource room replaces the whole table for the viewer inside it, so its
 	// entries borrow table slots instead of reserving a segment of their own. A
@@ -311,6 +324,14 @@ struct CVisualId
 	// The only button a spectator can press.
 	static constexpr int SpectatorLeaveButton() { return Button(1); }
 };
+
+// The two item wheel options borrow Key slots 2 and 3 of the lobby AI switch
+// range, which are never projected in the seated or spectator table views.
+static_assert(CVisualId::ItemWheelOption(0) == CVisualId::SeatToggle(2) &&
+	CVisualId::ItemWheelOption(1) == CVisualId::SeatToggle(3),
+	"item wheel options must borrow the free lobby switch slots");
+static_assert(CVisualId::ItemWheelOption(0) != CVisualId::SelfSeatLabel(),
+	"item wheel options must not collide with the own seat label");
 
 // Highest logical slot the resource room view needs a mapped id for: its 84
 // borrowed grid entries, the room button, the three hint lines and the four
@@ -637,6 +658,13 @@ struct CProjectionInput
 	bool m_SpectatorView = false;
 	// True when the viewer stands in the lobby and sees the thumbnail table.
 	bool m_LobbyVisible = false;
+	// Private hover-triggered item wheel (egg and tomato) of a table viewer.
+	// Only the viewer whose cursor hovers a valid target fills these; every
+	// other snapshot leaves them cleared.
+	bool m_ItemWheelVisible = false;
+	bool m_ItemWheelTargetIsSpectator = false;
+	int m_ItemWheelTargetSeat = -1;
+	int m_ItemWheelTargetSpectatorSlot = -1;
 	// True when the viewer answers the card code. The pointer is the challenge of
 	// this one client; every other view leaves it null, so a code card can never
 	// leak into a table, lobby or spectator snapshot.
@@ -925,6 +953,17 @@ struct CLayout
 	static constexpr float LANGUAGE_OPTION_Y = 0.0f;
 	static void LanguageOptionOffset(int Index, float *pX, float *pY);
 	static void ResourceSkinOffset(int Index, int Count, float *pX, float *pY);
+	// Hover-triggered item wheel around a hovered opponent seat or spectator.
+	// Egg (0) always sits above tomato (1); right-side targets mirror inward to
+	// the left so neither option crosses an outer edge or overlaps a neighbor.
+	static constexpr float ITEM_TARGET_HIT_RADIUS = 44.0f;
+	static constexpr float ITEM_OPTION_HIT_RADIUS = 32.0f;
+	static constexpr float ITEM_SEAT_WHEEL_RADIUS = 86.0f;
+	static constexpr float ITEM_SEAT_WHEEL_HALF_ANGLE_DEG = 28.0f;
+	static constexpr float ITEM_SPECTATOR_WHEEL_RADIUS = 90.0f;
+	static constexpr float ITEM_SPECTATOR_WHEEL_HALF_ANGLE_DEG = 26.0f;
+	static constexpr float ITEM_SPECTATOR_INWARD_Y = -40.0f;
+	static void ItemWheelOptionOffset(bool IsSpectatorTarget, float TargetX, float TargetY, int OptionIndex, float *pX, float *pY);
 };
 
 // Relative seat as seen by a viewer: 0 is the viewer itself, then the table is
@@ -1084,6 +1123,9 @@ bool HitTestDelegateButton(const CProjectionInput &Input, float TargetX, float T
 // Spectator LEAVE hit test. It is deliberately not part of the central button
 // row: the centre seat of a spectator view owns that space.
 bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float TargetY);
+// Item wheel option hit test. Returns 0 for egg, 1 for tomato, or -1 when the
+// cursor does not fall on either option of the hovered target's wheel.
+int HitTestItemWheelOption(bool IsSpectatorTarget, float TargetX, float TargetY, float CursorX, float CursorY);
 
 // Display identity of the seat the server drives at the given level. The
 // legacy overload without a level is kept for callers that only need a valid

@@ -4443,30 +4443,34 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 	};
 	// Seated view: own hand, played, 4 buttons, hint, bottom, 2 seat labels, own
 	// label, table leave, 2 opponent avatars, 4 chat heads, 6 spectator slots,
-	// delegate button, 2 x 20 opponent backs = 105 slots (with 3 seats).
+	// delegate button, 2 item wheel options, 2 x 20 opponent backs = 107 slots
+	// (with 3 seats).
 	{
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::SEATED, 0, 3, aAllowed);
-		EXPECT_EQ(CountAllowed(aAllowed), 105);
+		EXPECT_EQ(CountAllowed(aAllowed), 107);
 		EXPECT_TRUE(aAllowed[CVisualId::OwnCard(0)]);
 		EXPECT_TRUE(aAllowed[CVisualId::DelegateButton()]);
+		EXPECT_TRUE(aAllowed[CVisualId::ItemWheelOption(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::ItemWheelOption(1)]);
 		EXPECT_FALSE(aAllowed[CVisualId::Avatar(0)]);
 		EXPECT_TRUE(aAllowed[CVisualId::Avatar(1)]);
 		EXPECT_TRUE(aAllowed[CVisualId::Avatar(2)]);
-		EXPECT_FALSE(aAllowed[CVisualId::SeatToggle(2)]);
 		EXPECT_FALSE(aAllowed[CVisualId::OpponentBack(0, 1)]);
 		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(1, 0)]);
 		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(2, MAX_OPPONENT_BACKS - 1)]);
 	}
 	// Spectator view: played, 1 button, bottom, 3 labels, 3 avatars, 4 chat, 6
-	// watcher slots, 3 x 20 backs = 100 slots.
+	// watcher slots, 2 item wheel options, 3 x 20 backs = 102 slots.
 	{
 		bool aAllowed[CVisualId::COUNT] = {};
 		BuildAllowedVisualSlots(EVisualView::SPECTATOR, -1, 3, aAllowed);
-		EXPECT_EQ(CountAllowed(aAllowed), 100);
+		EXPECT_EQ(CountAllowed(aAllowed), 102);
 		EXPECT_FALSE(aAllowed[CVisualId::OwnCard(0)]);
 		EXPECT_TRUE(aAllowed[CVisualId::Avatar(0)]);
 		EXPECT_TRUE(aAllowed[CVisualId::OpponentBack(0, 0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::ItemWheelOption(0)]);
+		EXPECT_TRUE(aAllowed[CVisualId::ItemWheelOption(1)]);
 	}
 	// Lobby: 3 avatars, 2 buttons, 3 toggles, 4 chat heads = 12.
 	{
@@ -4511,16 +4515,17 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 			else
 				EXPECT_GE(aMap[Slot], 0) << "allowed slot " << Slot << " lost its id";
 		}
-		// With 3 reserved ids (0..2) and 125 free ids, the 105 seated slots
-		// split into 8 people slots (23..30), 40 opponent-back tail slots
-		// (31..70) and 57 UI head slots incl. standalone delegate button (71..127).
+		// With 3 reserved ids (0..2) and 125 free ids, the 107 seated slots
+		// split into 8 people slots (21..28), 40 opponent-back tail slots
+		// (29..68) and 59 UI head slots incl. standalone delegate button and
+		// the two item wheel options (69..127).
 		EXPECT_EQ(aMap[CVisualId::DelegateButton()], MAX_CLIENTS - 1);
-		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], MAX_CLIENTS - 57);
-		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], MAX_CLIENTS - 56);
-		EXPECT_EQ(aMap[CVisualId::OpponentBack(1, 0)], MAX_CLIENTS - 97);
-		EXPECT_EQ(aMap[CVisualId::Avatar(1)], MAX_CLIENTS - 105);
-		EXPECT_EQ(aMap[CVisualId::Avatar(2)], MAX_CLIENTS - 104);
-		EXPECT_EQ(aMap[CVisualId::Spectator(0)], MAX_CLIENTS - 103);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(0)], MAX_CLIENTS - 59);
+		EXPECT_EQ(aMap[CVisualId::OwnCard(1)], MAX_CLIENTS - 58);
+		EXPECT_EQ(aMap[CVisualId::OpponentBack(1, 0)], MAX_CLIENTS - 99);
+		EXPECT_EQ(aMap[CVisualId::Avatar(1)], MAX_CLIENTS - 107);
+		EXPECT_EQ(aMap[CVisualId::Avatar(2)], MAX_CLIENTS - 106);
+		EXPECT_EQ(aMap[CVisualId::Spectator(0)], MAX_CLIENTS - 105);
 		EXPECT_LT(aMap[CVisualId::Avatar(1)], aMap[CVisualId::Avatar(2)]);
 		EXPECT_LT(aMap[CVisualId::Avatar(2)], aMap[CVisualId::Spectator(0)]);
 		EXPECT_LT(aMap[CVisualId::Spectator(0)], aMap[CVisualId::Spectator(CVisualId::SPECTATOR_SLOTS - 1)]);
@@ -4530,7 +4535,9 @@ TEST(DouDizhuPresentation, AllowedVisualSlotsMatchEachView)
 		EXPECT_LT(aMap[CVisualId::OwnCard(0)], aMap[CVisualId::OwnCard(1)]);
 		EXPECT_LT(aMap[CVisualId::OwnCard(CVisualId::OWN_CARDS - 1)], aMap[CVisualId::PlayedCard(0)]);
 		EXPECT_LT(aMap[CVisualId::PlayedCard(CVisualId::PLAYED_CARDS - 1)], aMap[CVisualId::Button(0)]);
-		EXPECT_LT(aMap[CVisualId::Button(CVisualId::BUTTONS - 1)], aMap[CVisualId::DelegateButton()]);
+		EXPECT_LT(aMap[CVisualId::Button(CVisualId::BUTTONS - 1)], aMap[CVisualId::ItemWheelOption(0)]);
+		EXPECT_LT(aMap[CVisualId::ItemWheelOption(0)], aMap[CVisualId::ItemWheelOption(1)]);
+		EXPECT_LT(aMap[CVisualId::ItemWheelOption(1)], aMap[CVisualId::DelegateButton()]);
 	}
 	// RESOURCE borrows Avatar/Spectator slots for its grid and must keep them in
 	// the head tier above OpponentBack tail slots.
@@ -5424,8 +5431,8 @@ TEST(DouDizhuPresentation, VisualIdMapStaysStableWhenPlayersJoinAndLeave)
 		const char *m_pName;
 	};
 	const SViewCase aCases[] = {
-		{EVisualView::SEATED, 0, 0, 22, "seated"},
-		{EVisualView::SPECTATOR, 0, -1, 27, "spectator"},
+		{EVisualView::SEATED, 0, 0, 20, "seated"},
+		{EVisualView::SPECTATOR, 0, -1, 25, "spectator"},
 		{EVisualView::LOBBY, 0, -1, 50, "lobby"},
 		{EVisualView::RESOURCE, 0, -1, 35, "resource"},
 		{EVisualView::VERIFICATION, 0, -1, 50, "verification"},
@@ -5616,6 +5623,10 @@ TEST(DouDizhuPresentation, ResetProjectionViewFlagsClearsStaleVerificationButton
 	EXPECT_EQ(Input.m_ResourceVisible, 0);
 	EXPECT_EQ(Input.m_ResourceSettled, 0);
 	EXPECT_EQ(Input.m_ResourceElapsed, 0);
+	EXPECT_FALSE(Input.m_ItemWheelVisible);
+	EXPECT_FALSE(Input.m_ItemWheelTargetIsSpectator);
+	EXPECT_EQ(Input.m_ItemWheelTargetSeat, -1);
+	EXPECT_EQ(Input.m_ItemWheelTargetSpectatorSlot, -1);
 
 	float ExpectedX = 0.0f, ExpectedY = 0.0f;
 	CLayout::ButtonOffset(1, &ExpectedX, &ExpectedY);
@@ -5651,4 +5662,219 @@ TEST(DouDizhuPresentation, ResetProjectionViewFlagsClearsStaleVerificationButton
 		ButtonCount++;
 	}
 	EXPECT_EQ(ButtonCount, 4);
+}
+
+TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
+{
+	EXPECT_TRUE(RoleShowsName(EVisualRole::ITEM_OPTION));
+	EXPECT_STREQ(VisualRoleName(EVisualRole::ITEM_OPTION), "item-option");
+	EXPECT_EQ(CVisualId::ItemWheelOption(0), CVisualId::SeatToggle(2));
+	EXPECT_EQ(CVisualId::ItemWheelOption(1), CVisualId::SeatToggle(3));
+	EXPECT_NE(CVisualId::ItemWheelOption(0), CVisualId::SelfSeatLabel());
+	EXPECT_NE(CVisualId::ItemWheelOption(1), CVisualId::SelfSeatLabel());
+
+	CTableSession Session;
+	ASSERT_NO_FATAL_FAILURE(StartPlaying(Session));
+	CTestInput Table;
+	Table.SyncWithSession(Session);
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		Table.m_Input.m_aSpectators[Index].m_ClientId = 50 + Index;
+		Table.m_Input.m_aSpectators[Index].m_Identity.m_Valid = true;
+		str_format(Table.m_Input.m_aSpectators[Index].m_Identity.m_aName,
+			sizeof(Table.m_Input.m_aSpectators[Index].m_Identity.m_aName), "Watcher%d", Index);
+	}
+	Table.m_Input.m_SpectatorCount = CVisualId::SPECTATORS_SHOWN;
+
+	// Seated viewer 0 hovering opponent seat 1 sees both options with localized prices.
+	Table.m_Input.m_ItemWheelVisible = true;
+	Table.m_Input.m_ItemWheelTargetIsSpectator = false;
+	Table.m_Input.m_ItemWheelTargetSeat = 1;
+	Table.m_Input.m_ItemWheelTargetSpectatorSlot = -1;
+	Table.m_Input.m_Language = ELanguage::ZH;
+	const CProjection SeatedZh = BuildProjection(Session, 0, Table.m_Input);
+	ASSERT_EQ(CountRole(SeatedZh, EVisualRole::ITEM_OPTION), CVisualId::ITEM_WHEEL_OPTIONS);
+	const CVisualTee *pEgg = nullptr;
+	const CVisualTee *pTomato = nullptr;
+	for(const CVisualTee &Tee : SeatedZh.m_Tees)
+	{
+		if(Tee.m_Role != EVisualRole::ITEM_OPTION)
+			continue;
+		EXPECT_NE(Tee.m_Id, 0);
+		EXPECT_GE(Tee.m_Slot, CVisualId::ItemWheelOption(0));
+		EXPECT_LE(Tee.m_Slot, CVisualId::ItemWheelOption(1));
+		EXPECT_EQ(Tee.m_Seat, -1);
+		EXPECT_EQ(Tee.m_Weapon, -1);
+		if(Tee.m_Slot == CVisualId::ItemWheelOption(0))
+		{
+			EXPECT_EQ(Tee.m_CardIndex, 0);
+			EXPECT_STREQ(Tee.m_aSkin, "ddz1_item_egg");
+			EXPECT_STREQ(Tee.m_aName, "10豆");
+			pEgg = &Tee;
+		}
+		else
+		{
+			EXPECT_EQ(Tee.m_CardIndex, 1);
+			EXPECT_STREQ(Tee.m_aSkin, "ddz1_item_tomato");
+			EXPECT_STREQ(Tee.m_aName, "25豆");
+			pTomato = &Tee;
+		}
+	}
+	ASSERT_NE(pEgg, nullptr);
+	ASSERT_NE(pTomato, nullptr);
+	EXPECT_LT(pEgg->m_Y, pTomato->m_Y) << "egg must sit above tomato";
+
+	// English labels carry plain numbers.
+	Table.m_Input.m_Language = ELanguage::EN;
+	const CProjection SeatedEn = BuildProjection(Session, 0, Table.m_Input);
+	int Options = 0;
+	for(const CVisualTee &Tee : SeatedEn.m_Tees)
+	{
+		if(Tee.m_Role != EVisualRole::ITEM_OPTION)
+			continue;
+		EXPECT_STREQ(Tee.m_aName, Tee.m_Slot == CVisualId::ItemWheelOption(0) ? "10" : "25");
+		Options++;
+	}
+	EXPECT_EQ(Options, CVisualId::ITEM_WHEEL_OPTIONS);
+	Table.m_Input.m_Language = ELanguage::ZH;
+
+	// Private: a seated viewer's own seat has no wheel; spectator flow is public but
+	// only projects what the input asks for (and only the listed top-5 watchers).
+	{
+		CProjectionInput Own = Table.m_Input;
+		Own.m_ItemWheelTargetSeat = 0;
+		EXPECT_EQ(CountRole(BuildProjection(Session, 0, Own), EVisualRole::ITEM_OPTION), 0)
+			<< "a seated viewer cannot open the wheel on their own seat";
+		Own.m_ItemWheelVisible = false;
+		EXPECT_EQ(CountRole(BuildProjection(Session, 0, Own), EVisualRole::ITEM_OPTION), 0);
+		ResetProjectionViewFlags(Own);
+		EXPECT_FALSE(Own.m_ItemWheelVisible);
+		EXPECT_FALSE(Own.m_ItemWheelTargetIsSpectator);
+		EXPECT_EQ(Own.m_ItemWheelTargetSeat, -1);
+		EXPECT_EQ(Own.m_ItemWheelTargetSpectatorSlot, -1);
+	}
+
+	// Spectator view can open the wheel on a seat and on a real listed watcher.
+	{
+		CTestInput Spectator;
+		Spectator.SyncWithSession(Session);
+		Spectator.m_Input.m_SpectatorCount = CVisualId::SPECTATORS_SHOWN;
+		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			Spectator.m_Input.m_aSpectators[Index].m_ClientId = 50 + Index;
+			Spectator.m_Input.m_aSpectators[Index].m_Identity.m_Valid = true;
+			str_format(Spectator.m_Input.m_aSpectators[Index].m_Identity.m_aName,
+				sizeof(Spectator.m_Input.m_aSpectators[Index].m_Identity.m_aName), "Watcher%d", Index);
+		}
+		Spectator.m_Input.m_ItemWheelVisible = true;
+		Spectator.m_Input.m_ItemWheelTargetIsSpectator = false;
+		Spectator.m_Input.m_ItemWheelTargetSeat = 2;
+		EXPECT_EQ(CountRole(BuildProjection(Session, -1, Spectator.m_Input), EVisualRole::ITEM_OPTION), CVisualId::ITEM_WHEEL_OPTIONS);
+
+		Spectator.m_Input.m_ItemWheelTargetIsSpectator = true;
+		Spectator.m_Input.m_ItemWheelTargetSpectatorSlot = CVisualId::SPECTATORS_SHOWN - 1;
+		EXPECT_EQ(CountRole(BuildProjection(Session, -1, Spectator.m_Input), EVisualRole::ITEM_OPTION), CVisualId::ITEM_WHEEL_OPTIONS);
+
+		// Overflow index (5) or unlisted slot is not a real target.
+		Spectator.m_Input.m_ItemWheelTargetSpectatorSlot = CVisualId::SPECTATOR_OVERFLOW;
+		EXPECT_EQ(CountRole(BuildProjection(Session, -1, Spectator.m_Input), EVisualRole::ITEM_OPTION), 0);
+	}
+
+	// Geometry: every seat and listed spectator target keeps its two options
+	// clear of each other, the target, neighbors, Leave, Delegate, phase buttons
+	// and hand cards. Right-side targets mirror left-side ones across x = 0.
+	const auto CheckWheel = [](bool IsSpectator, float TargetX, float TargetY, const char *pLabel) {
+		float EggX = 0.0f, EggY = 0.0f, TomatoX = 0.0f, TomatoY = 0.0f;
+		CLayout::ItemWheelOptionOffset(IsSpectator, TargetX, TargetY, 0, &EggX, &EggY);
+		CLayout::ItemWheelOptionOffset(IsSpectator, TargetX, TargetY, 1, &TomatoX, &TomatoY);
+		EXPECT_LT(EggY, TomatoY) << pLabel;
+		const float OptionGap = length(vec2(TomatoX - EggX, TomatoY - EggY));
+		EXPECT_GT(OptionGap, 2.0f * CLayout::ITEM_OPTION_HIT_RADIUS) << pLabel;
+		EXPECT_GT(length(vec2(EggX - TargetX, EggY - TargetY)),
+			CLayout::ITEM_TARGET_HIT_RADIUS + CLayout::ITEM_OPTION_HIT_RADIUS) << pLabel;
+		EXPECT_GT(length(vec2(TomatoX - TargetX, TomatoY - TargetY)),
+			CLayout::ITEM_TARGET_HIT_RADIUS + CLayout::ITEM_OPTION_HIT_RADIUS) << pLabel;
+		// Hit testing resolves egg, tomato and misses the target centre.
+		EXPECT_EQ(HitTestItemWheelOption(IsSpectator, TargetX, TargetY, EggX, EggY), 0) << pLabel;
+		EXPECT_EQ(HitTestItemWheelOption(IsSpectator, TargetX, TargetY, TomatoX, TomatoY), 1) << pLabel;
+		EXPECT_EQ(HitTestItemWheelOption(IsSpectator, TargetX, TargetY, TargetX, TargetY), -1) << pLabel;
+	};
+
+	for(int Relative = 1; Relative < TABLE_SEATS; Relative++)
+	{
+		float SeatX = 0.0f, SeatY = 0.0f;
+		CLayout::SeatOffset(Relative, &SeatX, &SeatY);
+		CheckWheel(false, SeatX, SeatY, "seat");
+	}
+	for(int Slot = 0; Slot < CVisualId::SPECTATORS_SHOWN; Slot++)
+	{
+		float SpecX = 0.0f, SpecY = 0.0f;
+		CLayout::SpectatorOffset(Slot, &SpecX, &SpecY);
+		CheckWheel(true, SpecX, SpecY, "spectator");
+	}
+
+	// Mirror symmetry across x = 0.
+	{
+		float LeftX = 0.0f, LeftY = 0.0f, RightX = 0.0f, RightY = 0.0f;
+		CLayout::ItemWheelOptionOffset(false, -180.0f, -260.0f, 0, &LeftX, &LeftY);
+		CLayout::ItemWheelOptionOffset(false, 180.0f, -260.0f, 0, &RightX, &RightY);
+		EXPECT_FLOAT_EQ(LeftX, -RightX);
+		EXPECT_FLOAT_EQ(LeftY, RightY);
+	}
+
+	// No option overlaps any fixed UI control that could receive a click.
+	{
+		float aTargets[][2] = {
+			{CLayout::OTHER_RIGHT_X, CLayout::OTHER_Y},
+			{CLayout::OTHER_LEFT_X, CLayout::OTHER_Y},
+		};
+		for(int Target = 0; Target < 2; Target++)
+		{
+			for(int Option = 0; Option < CVisualId::ITEM_WHEEL_OPTIONS; Option++)
+			{
+				float OX = 0.0f, OY = 0.0f;
+				CLayout::ItemWheelOptionOffset(false, aTargets[Target][0], aTargets[Target][1], Option, &OX, &OY);
+				EXPECT_GT(length(vec2(OX - CLayout::TABLE_LEAVE_X, OY - CLayout::TABLE_LEAVE_Y)),
+					CLayout::ITEM_OPTION_HIT_RADIUS + CLayout::BUTTON_HIT_RADIUS);
+				EXPECT_GT(length(vec2(OX - CLayout::DELEGATE_BUTTON_X, OY - CLayout::DELEGATE_BUTTON_Y)),
+					CLayout::ITEM_OPTION_HIT_RADIUS + CLayout::BUTTON_HIT_RADIUS);
+				for(int Button = 0; Button < CVisualId::BUTTONS; Button++)
+				{
+					float BX = 0.0f, BY = 0.0f;
+					CLayout::ButtonOffset(Button, &BX, &BY);
+					EXPECT_GT(length(vec2(OX - BX, OY - BY)), CLayout::ITEM_OPTION_HIT_RADIUS + CLayout::BUTTON_HIT_RADIUS);
+				}
+				for(int Card = 0; Card < MAX_HAND_CARDS; Card++)
+				{
+					float CX = 0.0f, CY = 0.0f;
+					CLayout::HandCardOffset(Card, false, &CX, &CY);
+					const float DX = std::max(std::fabs(OX - CX) - CLayout::HAND_HIT_HALF_WIDTH, 0.0f);
+					const float DY = std::max(std::fabs(OY - CY) - CLayout::HAND_HIT_HALF_HEIGHT, 0.0f);
+					EXPECT_GT(std::hypot(DX, DY), CLayout::ITEM_OPTION_HIT_RADIUS) << "card " << Card;
+				}
+			}
+		}
+	}
+
+	// No option overlaps any other listed target avatar.
+	for(int Slot = 0; Slot < CVisualId::SPECTATORS_SHOWN; Slot++)
+	{
+		float SpecX = 0.0f, SpecY = 0.0f;
+		CLayout::SpectatorOffset(Slot, &SpecX, &SpecY);
+		for(int Option = 0; Option < CVisualId::ITEM_WHEEL_OPTIONS; Option++)
+		{
+			float OX = 0.0f, OY = 0.0f;
+			CLayout::ItemWheelOptionOffset(true, SpecX, SpecY, Option, &OX, &OY);
+			for(int Other = 0; Other < CVisualId::SPECTATORS_SHOWN; Other++)
+			{
+				if(Other == Slot)
+					continue;
+				float OtherX = 0.0f, OtherY = 0.0f;
+				CLayout::SpectatorOffset(Other, &OtherX, &OtherY);
+				EXPECT_GT(length(vec2(OX - OtherX, OY - OtherY)),
+					CLayout::ITEM_TARGET_HIT_RADIUS + CLayout::ITEM_OPTION_HIT_RADIUS)
+					<< "slot " << Slot << " option " << Option << " overlaps watcher " << Other;
+			}
+		}
+	}
 }

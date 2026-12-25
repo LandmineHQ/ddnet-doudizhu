@@ -56,24 +56,14 @@ enum class EItemKind : unsigned char
 	TOMATO,
 	COUNT,
 };
-enum class EItemMode : signed char
-{
-	NONE = -1,
-	EGG = 0,
-	TOMATO = 1,
-};
 constexpr int EGG_PRICE = 10;
 constexpr int TOMATO_PRICE = 25;
 int ItemPrice(EItemKind Item);
 const char *ItemToken(EItemKind Item);
-const char *ItemVoteToken(EItemKind Item);
 const char *ItemSkinName(EItemKind Item);
 const char *ItemEnglishName(EItemKind Item);
 const char *ItemChineseName(EItemKind Item);
-// Parses one menu command of the form "<prefix><item> <target>". The target
-// part is deliberately left to the caller so a menu token and a pending target
-// cannot be confused with each other.
-bool ParseItemCommand(const char *pCommand, const char *pPrefix, EItemKind *pItem, const char **ppTarget);
+const char *ItemPriceLabel(EItemKind Item, ELanguage Language);
 
 enum class EItemTargetKind : signed char
 {
@@ -88,15 +78,12 @@ struct CItemTarget
 	int m_ClientId = -1;
 };
 
-// A spectator can aim at the three seats or at one of the five listed watcher
-// avatars. A seated viewer toggles delegation on its own avatar before any
-// item target is resolved, so its own avatar is never a throw target.
-CItemTarget ResolveItemTarget(int ViewerSeat, float TargetX, float TargetY,
-	const CSpectatorVisual *pSpectators, int SpectatorCount);
-// Seated viewers may throw at one of the five listed watcher avatars. Seats
-// are the card table itself and are not item targets from a seated view.
-CItemTarget ResolveSeatedItemTarget(float TargetX, float TargetY,
-	const CSpectatorVisual *pSpectators, int SpectatorCount);
+// A seated viewer can aim at the other two seats or one of the five listed
+// watcher avatars; a spectator can aim at the three seats (skipping empty
+// seats) or any other listed watcher avatar. Self and overflow are never
+// targets.
+CItemTarget ResolveItemTarget(int ViewerSeat, int SeatCount, int ViewerClientId, float TargetX, float TargetY,
+	const bool *pSeatOccupied, const CSpectatorVisual *pSpectators, int SpectatorCount);
 // Viewer-relative point of a thrown item along a linear path with a sine arc.
 // A seat endpoint is given by Seat >= 0 (and SpectatorSlot == -1); a watcher
 // endpoint is given by SpectatorSlot >= 0 (and Seat == -1). Returns false for
@@ -109,6 +96,59 @@ bool ResolveItemTrajectory(int ViewerSeat, int SeatCount, int FromSeat, int From
 // non-handoff human; spectator targets use TargetClient directly.
 int ResolveItemTargetClientId(int TargetSeat, int TargetClient, int SeatClient,
 	bool SeatBot, bool SeatHandoff, bool SeatConnected);
+
+// Ticks the hover-triggered item wheel stays open after the cursor leaves both
+// the target tee and the two option tees. 50 ticks per second matches the
+// server tick rate.
+constexpr int ITEM_WHEEL_LEAVE_TICKS = 3 * 50;
+
+// Private per-viewer hover item wheel state. The wheel is open only while the
+// cursor hovers a valid target tee or one of the two options, plus a 3 second
+// grace window after leaving both.
+struct CItemWheelState
+{
+	bool m_Active = false;
+	EItemTargetKind m_TargetKind = EItemTargetKind::NONE;
+	int m_TargetSeat = -1;
+	int m_TargetClientId = -1;
+	// Snapshot of target identity taken when the wheel opened. If the seat
+	// owner, bot/handoff state, or display name changes, the wheel closes.
+	int m_TargetSeatClient = -1;
+	bool m_TargetSeatBot = false;
+	bool m_TargetSeatHandoff = false;
+	char m_aTargetName[MAX_NAME_LENGTH] = "";
+	int m_LastHoverTick = -1;
+
+	void Clear();
+};
+
+struct CItemWheelTargetInfo
+{
+	bool m_Valid = false;
+	bool m_IsSpectator = false;
+	int m_Seat = -1;
+	int m_SpectatorSlot = -1;
+	float m_TargetX = 0.0f;
+	float m_TargetY = 0.0f;
+};
+
+// Validates that an open wheel still points at the same valid target and
+// computes the target's viewer-relative position. Returns m_Valid = false when
+// the target left, changed owner/name, became empty, or is the viewer itself.
+CItemWheelTargetInfo ResolveActiveItemWheelTarget(const CItemWheelState &Wheel, int ViewerSeat, int SeatCount,
+	int ViewerClientId, const bool *pSeatOccupied, const int *pSeatClients, const bool *pSeatBots,
+	const bool *pSeatHandoffs, const CVisualIdentity *pSeatIdentities, const CSpectatorVisual *pSpectators,
+	int SpectatorCount);
+
+// Advances the hover-triggered item wheel state for one tick. Opening happens
+// immediately on hover over a valid target; switching to another valid target
+// also happens immediately. While the cursor stays on the target tee or on
+// either wheel option, the wheel stays open; once both are left it closes after
+// ITEM_WHEEL_LEAVE_TICKS.
+void StepItemWheelHover(CItemWheelState &Wheel, int NowTick, bool Allowed, int ViewerSeat, int SeatCount,
+	int ViewerClientId, float CursorX, float CursorY, const bool *pSeatOccupied, const int *pSeatClients,
+	const bool *pSeatBots, const bool *pSeatHandoffs, const CVisualIdentity *pSeatIdentities,
+	const CSpectatorVisual *pSpectators, int SpectatorCount);
 
 // Effects are per viewer: a seat is rotated with the viewer, the watcher arc is
 // fixed, and the lobby has its own thumbnail coordinates. Only real event

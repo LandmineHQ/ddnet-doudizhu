@@ -40,9 +40,12 @@ namespace
 // for a current client, but an old client only accepts 16 or 64 of them, so the
 // mapping is built per viewer instead of from a compile time constant.
 
-// Largest aiming distance the client can reach with the default
-// cl_mouse_max_distance. Everything clickable has to stay inside it.
-constexpr float MAX_AIM_DISTANCE = 360.0f;
+// Largest aiming distance the client can reach for regular table objects is 360
+// with the default cl_mouse_max_distance. The outer spectator arc sits at 485
+// to 499 from the origin, so zoomed-out or dyncam clients need a larger clamp
+// to hover and click outer-arc spectators; regular table objects stay inside
+// 360 and are unaffected.
+constexpr float MAX_AIM_DISTANCE = 1024.0f;
 
 // The DDNetCharacter target coordinates are integers. The client only uses
 // their direction, so a large factor keeps the direction accurate after the
@@ -96,6 +99,14 @@ bool HasUiFocus(int PlayerFlags)
 	return (PlayerFlags & (PLAYERFLAG_IN_MENU | PLAYERFLAG_CHATTING | PLAYERFLAG_SCOREBOARD)) != 0;
 }
 
+bool ItemWheelSeatOccupied(const doudizhu::CTableSession &Session, int Seat)
+{
+	if(Seat < 0 || Seat >= Session.SeatCount())
+		return false;
+	const doudizhu::CSeatState &State = Session.Seat(Seat);
+	return State.m_Bot ? State.m_Connected : (State.m_ClientId >= 0 && State.m_Connected);
+}
+
 const char *RelativeSeatLabel(int Relative)
 {
 	switch(Relative)
@@ -132,7 +143,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta20 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta21 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -144,7 +155,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta20 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta21 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -283,7 +294,7 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 		}
 		m_aLanguageChosen[Client] = false;
 		m_aNextLanguageBroadcastTick[Client] = 0;
-		m_aItemMode[Client] = doudizhu::EItemMode::NONE;
+		m_aItemWheel[Client].Clear();
 		m_aItemNonce[Client] = static_cast<uint32_t>(secure_rand_below(1 << 30));
 		m_aItemSequence[Client] = 0;
 		m_aItemPending[Client] = false;
@@ -362,7 +373,7 @@ void CGameControllerDouDizhu::OnReset()
 		m_aTestSpectatorActionCooldown[Client] = 0;
 		m_aSpectatorJumpTick[Client] = 0;
 		m_aEmoticonRoutes[Client].Clear();
-		m_aItemMode[Client] = doudizhu::EItemMode::NONE;
+		m_aItemWheel[Client].Clear();
 	}
 	m_TestProjectionHistoryCount = 0;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
@@ -1706,6 +1717,7 @@ void CGameControllerDouDizhu::Tick()
 		{
 			// A rejoining client keeps its CPlayer/CCharacter while STATE_CONNECTING;
 			// neutralize it every tick so it cannot collide invisibly in a walkable room.
+			ClearItemWheel(Client);
 			if(CCharacter *pChr = pPlayer->GetCharacter())
 			{
 				UpdateCharacterInteraction(pChr, m_aFlow[Client]);
@@ -1718,6 +1730,7 @@ void CGameControllerDouDizhu::Tick()
 		}
 		if(pPlayer->GetTeam() == TEAM_SPECTATORS)
 		{
+			ClearItemWheel(Client);
 			if(pPlayer->GetCharacter() != nullptr)
 				pPlayer->KillCharacter(WEAPON_GAME, false);
 			continue;
@@ -1727,6 +1740,27 @@ void CGameControllerDouDizhu::Tick()
 			UpdateCharacterInteraction(pChr, m_aFlow[Client]);
 	}
 	UpdateSeatIdentities();
+	if(PreviousState != ESessionState::LOBBY && m_Session.State() == ESessionState::LOBBY)
+	{
+		// A hand returned to the lobby (settlement or a redeal cap): close every
+		// open item wheel so no wheel outlives the table it was opened on.
+		for(int Client = 0; Client < MAX_CLIENTS; Client++)
+			ClearItemWheel(Client);
+	}
+	UpdateSpectatorVisuals();
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		CPlayer *pPlayer = GameServer()->m_apPlayers[Client];
+		if(pPlayer == nullptr || !Server()->ClientIngame(Client) || pPlayer->GetTeam() == TEAM_SPECTATORS)
+		{
+			ClearItemWheel(Client);
+			continue;
+		}
+		if(m_aFlow[Client] == EClientFlow::SEATED || m_aFlow[Client] == EClientFlow::SPECTATOR)
+			UpdateItemWheelHover(Client, Server()->Tick(), false);
+		else
+			ClearItemWheel(Client);
+	}
 	UpdateReadyHearts();
 	// A hand that settled in this tick is queued before the flows are reconciled:
 	// the settlement does not depend on a view, and a client that is moved back to
@@ -2099,7 +2133,7 @@ void CGameControllerDouDizhu::OnPlayerConnect(CPlayer *pPlayer)
 	// language does it proceed to the resource room (or the lobby if disabled).
 	m_aLanguageChosen[ClientId] = false;
 	m_aNextLanguageBroadcastTick[ClientId] = 0;
-	m_aItemMode[ClientId] = doudizhu::EItemMode::NONE;
+	m_aItemWheel[ClientId].Clear();
 	m_aItemNonce[ClientId] = static_cast<uint32_t>(secure_rand_below(1 << 30));
 	m_aItemSequence[ClientId] = 0;
 	m_aItemPending[ClientId] = false;
@@ -2132,7 +2166,7 @@ void CGameControllerDouDizhu::OnPlayerDisconnect(CPlayer *pPlayer, const char *p
 			EmitSeatEffect(Seat, ClientId, 1);
 		HandOffSeat(ClientId, Seat);
 	}
-	m_aItemMode[ClientId] = doudizhu::EItemMode::NONE;
+	m_aItemWheel[ClientId].Clear();
 	m_aItemPending[ClientId] = false;
 
 	// The cache binding belongs to the connection: a later occupant of this client
@@ -2823,16 +2857,6 @@ bool CGameControllerDouDizhu::HandleVoteOption(int ClientId, const char *pComman
 	if(str_comp_nocase(pCommand, "ddz_delegate") == 0)
 	{
 		ToggleSeatDelegate(ClientId);
-		return true;
-	}
-	if(str_comp_nocase(pCommand, "ddz_item_egg") == 0)
-	{
-		SelectItemMode(ClientId, static_cast<int>(doudizhu::EItemKind::EGG));
-		return true;
-	}
-	if(str_comp_nocase(pCommand, "ddz_item_tomato") == 0)
-	{
-		SelectItemMode(ClientId, static_cast<int>(doudizhu::EItemKind::TOMATO));
 		return true;
 	}
 	return false;
@@ -3930,6 +3954,7 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
+		ClearItemWheel(ClientId);
 		if(!m_aUiFocusHeld[ClientId])
 		{
 			// Keep the gates armed for the whole UI session and do not feed the
@@ -3941,6 +3966,7 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 		}
 		// A menu or the chat must not walk the tee either: the keys belong to the
 		// interface while it has focus.
+		ClearItemWheel(ClientId);
 		RebaseRoomFireFilter(ClientId);
 		// A jump that starts while the interface has focus is not a table action,
 		// but it is still a visible move of the watcher behind the interface.
@@ -3990,8 +4016,8 @@ bool CGameControllerDouDizhu::HandleLobbyInput(int ClientId, CNetObj_PlayerInput
 	{
 		const vec2 ViewerTarget = ViewerRelativeTarget(ClientId);
 		ConsumedByUi = TryPressRoomButton(ClientId, ViewerTarget);
-		if(!ConsumedByUi && m_aFlow[ClientId] == EClientFlow::SPECTATOR && m_aItemMode[ClientId] != doudizhu::EItemMode::NONE)
-			ConsumedByUi = TryPurchaseItem(ClientId, ViewerTarget);
+		if(!ConsumedByUi && m_aFlow[ClientId] == EClientFlow::SPECTATOR)
+			ConsumedByUi = HandleItemWheelClick(ClientId, ViewerTarget, Server()->Tick());
 	}
 
 	EndDrag(ClientId);
@@ -4999,6 +5025,7 @@ void CGameControllerDouDizhu::SetFlow(int ClientId, EClientFlow Flow)
 	m_aFlow[ClientId] = Flow;
 	m_aRegion[ClientId] = RegionForClient(ClientId);
 	m_aEmoticonRoutes[ClientId].Clear();
+	m_aItemWheel[ClientId].Clear();
 	if(Previous == EClientFlow::LANGUAGE && Flow != EClientFlow::LANGUAGE && GameServer()->m_apPlayers[ClientId] != nullptr)
 		GameServer()->SendBroadcast("", ClientId, true);
 	if(Flow == EClientFlow::LANGUAGE)
@@ -5221,54 +5248,144 @@ void CGameControllerDouDizhu::ItemImpact(int FromSeat, int FromSpectatorSlot, in
 	}
 }
 
-void CGameControllerDouDizhu::SelectItemMode(int ClientId, int ItemKind)
+void CGameControllerDouDizhu::ClearItemWheel(int ClientId)
 {
-	if(ClientId < 0 || ClientId >= MAX_CLIENTS || ItemKind < 0 || ItemKind >= static_cast<int>(doudizhu::EItemKind::COUNT))
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return;
-	if(GameServer()->m_apPlayers[ClientId] == nullptr)
-		return;
-	const EClientFlow Flow = m_aFlow[ClientId];
-	if(Flow != EClientFlow::SEATED && Flow != EClientFlow::SPECTATOR)
-	{
-		SayLang(ClientId, "doudizhu: throw items from the table seat or spectator view.", "斗地主：请入座或在旁观桌边使用道具。");
-		return;
-	}
-	const EItemKind Item = static_cast<EItemKind>(ItemKind);
-	if(m_aItemMode[ClientId] == static_cast<EItemMode>(ItemKind))
-	{
-		m_aItemMode[ClientId] = EItemMode::NONE;
-		QueueSystemWhisper(ClientId, "doudizhu: item mode cancelled.", "斗地主：已取消投掷模式。");
-		return;
-	}
-	m_aItemMode[ClientId] = static_cast<EItemMode>(ItemKind);
-	char aEn[192], aZh[192];
-	str_format(aEn, sizeof(aEn), "doudizhu: %s armed (%d beans). Click a seat or watcher avatar to throw; beans may go negative.",
-		doudizhu::ItemEnglishName(Item), doudizhu::ItemPrice(Item));
-	str_format(aZh, sizeof(aZh), "斗地主：已选择%s（%d 欢乐豆）。点击座位或旁观者头像投掷，欢乐豆可为负数。",
-		doudizhu::ItemChineseName(Item), doudizhu::ItemPrice(Item));
-	QueueSystemWhisper(ClientId, aEn, aZh);
+	m_aItemWheel[ClientId].Clear();
 }
 
-bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, const vec2 &ViewerTarget)
+void CGameControllerDouDizhu::UpdateItemWheelHover(int ClientId, int NowTick, bool RefreshSpectators)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS || GameServer()->m_apPlayers[ClientId] == nullptr)
+		return;
+	const EClientFlow Flow = m_aFlow[ClientId];
+	const bool Allowed = (Flow == EClientFlow::SEATED || Flow == EClientFlow::SPECTATOR) &&
+		!HasUiFocus(m_aLastInput[ClientId].m_PlayerFlags) && !m_aDragging[ClientId];
+	if(!Allowed)
+	{
+		m_aItemWheel[ClientId].Clear();
+		return;
+	}
+	const int ViewerSeat = Flow == EClientFlow::SEATED ? m_Session.SeatOfClient(ClientId) : -1;
+	if(Flow == EClientFlow::SEATED && ViewerSeat < 0)
+	{
+		m_aItemWheel[ClientId].Clear();
+		return;
+	}
+	if(RefreshSpectators)
+		UpdateSpectatorVisuals();
+	bool aOccupied[MAX_SEATS] = {};
+	int aClients[MAX_SEATS] = {-1, -1, -1, -1};
+	bool aBots[MAX_SEATS] = {};
+	bool aHandoffs[MAX_SEATS] = {};
+	const int SeatCount = std::min(m_Session.SeatCount(), TABLE_SEATS);
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+	{
+		const CSeatState &SeatState = m_Session.Seat(Seat);
+		aOccupied[Seat] = ItemWheelSeatOccupied(m_Session, Seat);
+		aClients[Seat] = SeatState.m_Bot ? -1 : SeatState.m_ClientId;
+		aBots[Seat] = m_Session.IsBot(Seat);
+		aHandoffs[Seat] = m_Session.IsHandoff(Seat);
+	}
+	const vec2 Target = ViewerRelativeTarget(ClientId);
+	StepItemWheelHover(m_aItemWheel[ClientId], NowTick, true, ViewerSeat, SeatCount, ClientId, Target.x, Target.y,
+		aOccupied, aClients, aBots, aHandoffs, m_aSeatIdentity, m_ProjectionInput.m_aSpectators,
+		m_ProjectionInput.m_SpectatorCount);
+}
+
+void CGameControllerDouDizhu::ApplyItemWheelToProjectionInput(int ClientId)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
+		return;
+	m_ProjectionInput.m_ItemWheelVisible = false;
+	m_ProjectionInput.m_ItemWheelTargetIsSpectator = false;
+	m_ProjectionInput.m_ItemWheelTargetSeat = -1;
+	m_ProjectionInput.m_ItemWheelTargetSpectatorSlot = -1;
+	const CItemWheelState &Wheel = m_aItemWheel[ClientId];
+	if(!Wheel.m_Active)
+		return;
+	const int ViewerSeat = m_aFlow[ClientId] == EClientFlow::SEATED ? m_Session.SeatOfClient(ClientId) : -1;
+	const int SeatCount = std::min(m_Session.SeatCount(), TABLE_SEATS);
+	bool aOccupied[MAX_SEATS] = {};
+	int aClients[MAX_SEATS] = {-1, -1, -1, -1};
+	bool aBots[MAX_SEATS] = {};
+	bool aHandoffs[MAX_SEATS] = {};
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+	{
+		const CSeatState &SeatState = m_Session.Seat(Seat);
+		aOccupied[Seat] = ItemWheelSeatOccupied(m_Session, Seat);
+		aClients[Seat] = SeatState.m_Bot ? -1 : SeatState.m_ClientId;
+		aBots[Seat] = m_Session.IsBot(Seat);
+		aHandoffs[Seat] = m_Session.IsHandoff(Seat);
+	}
+	const CItemWheelTargetInfo Info = ResolveActiveItemWheelTarget(Wheel, ViewerSeat, SeatCount, ClientId, aOccupied,
+		aClients, aBots, aHandoffs, m_aSeatIdentity, m_ProjectionInput.m_aSpectators,
+		m_ProjectionInput.m_SpectatorCount);
+	if(!Info.m_Valid)
+	{
+		m_aItemWheel[ClientId].Clear();
+		return;
+	}
+	m_ProjectionInput.m_ItemWheelVisible = true;
+	m_ProjectionInput.m_ItemWheelTargetIsSpectator = Info.m_IsSpectator;
+	m_ProjectionInput.m_ItemWheelTargetSeat = Info.m_Seat;
+	m_ProjectionInput.m_ItemWheelTargetSpectatorSlot = Info.m_SpectatorSlot;
+}
+
+bool CGameControllerDouDizhu::HandleItemWheelClick(int ClientId, const vec2 &ViewerTarget, int NowTick)
 {
 	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
-	if(m_aItemMode[ClientId] == EItemMode::NONE)
+	UpdateItemWheelHover(ClientId, NowTick, true);
+	if(!m_aItemWheel[ClientId].m_Active)
+		return false;
+	const int ViewerSeat = m_aFlow[ClientId] == EClientFlow::SEATED ? m_Session.SeatOfClient(ClientId) : -1;
+	const int SeatCount = std::min(m_Session.SeatCount(), TABLE_SEATS);
+	bool aOccupied[MAX_SEATS] = {};
+	int aClients[MAX_SEATS] = {-1, -1, -1, -1};
+	bool aBots[MAX_SEATS] = {};
+	bool aHandoffs[MAX_SEATS] = {};
+	for(int Seat = 0; Seat < SeatCount; Seat++)
+	{
+		const CSeatState &SeatState = m_Session.Seat(Seat);
+		aOccupied[Seat] = ItemWheelSeatOccupied(m_Session, Seat);
+		aClients[Seat] = SeatState.m_Bot ? -1 : SeatState.m_ClientId;
+		aBots[Seat] = m_Session.IsBot(Seat);
+		aHandoffs[Seat] = m_Session.IsHandoff(Seat);
+	}
+	const CItemWheelTargetInfo Info = ResolveActiveItemWheelTarget(m_aItemWheel[ClientId], ViewerSeat, SeatCount, ClientId,
+		aOccupied, aClients, aBots, aHandoffs, m_aSeatIdentity, m_ProjectionInput.m_aSpectators,
+		m_ProjectionInput.m_SpectatorCount);
+	if(!Info.m_Valid)
+	{
+		m_aItemWheel[ClientId].Clear();
+		return false;
+	}
+	const int Option = HitTestItemWheelOption(Info.m_IsSpectator, Info.m_TargetX, Info.m_TargetY, ViewerTarget.x, ViewerTarget.y);
+	if(Option >= 0)
+	{
+		const EItemKind Item = Option == 0 ? EItemKind::EGG : EItemKind::TOMATO;
+		CItemTarget Target;
+		Target.m_Kind = m_aItemWheel[ClientId].m_TargetKind;
+		Target.m_Seat = m_aItemWheel[ClientId].m_TargetSeat;
+		Target.m_ClientId = m_aItemWheel[ClientId].m_TargetClientId;
+		TryPurchaseItem(ClientId, Item, Target);
+		m_aItemWheel[ClientId].m_LastHoverTick = NowTick;
+		return true;
+	}
+	if(length(vec2(ViewerTarget.x - Info.m_TargetX, ViewerTarget.y - Info.m_TargetY)) > CLayout::ITEM_TARGET_HIT_RADIUS)
+		m_aItemWheel[ClientId].Clear();
+	return false;
+}
+
+bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind Item, const doudizhu::CItemTarget &Target)
+{
+	if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 		return false;
 	const int ViewerSeat = IsSeatedClient(ClientId) ? m_Session.SeatOfClient(ClientId) : -1;
 	if(ViewerSeat < 0 && m_aFlow[ClientId] != EClientFlow::SPECTATOR)
 		return false;
-	UpdateSpectatorVisuals();
-	CItemTarget Target = ViewerSeat < 0 ?
-		ResolveItemTarget(-1, ViewerTarget.x, ViewerTarget.y, m_ProjectionInput.m_aSpectators, m_ProjectionInput.m_SpectatorCount) :
-		ResolveSeatedItemTarget(ViewerTarget.x, ViewerTarget.y, m_ProjectionInput.m_aSpectators, m_ProjectionInput.m_SpectatorCount);
-	if(Target.m_Kind == EItemTargetKind::NONE)
-	{
-		// No item target under the cursor: let the normal table/lobby input
-		// path handle the click (cards, phase buttons, LEAVE). This keeps an
-		// armed item from blocking card play until it is cancelled in the menu.
-		return false;
-	}
 	if(m_aItemPending[ClientId])
 	{
 		SayLang(ClientId, "doudizhu: previous item purchase is still being processed.", "斗地主：上一笔道具购买仍在处理中。");
@@ -5277,12 +5394,13 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, const vec2 &ViewerTa
 	if(Target.m_Kind == EItemTargetKind::SEAT)
 	{
 		const int Seat = Target.m_Seat;
-		if(Seat < 0 || Seat >= m_Session.SeatCount() ||
-			(m_Session.Seat(Seat).m_ClientId < 0 && !m_Session.IsBot(Seat) && !m_Session.IsHandoff(Seat)))
+		if(Seat < 0 || Seat >= m_Session.SeatCount() || !ItemWheelSeatOccupied(m_Session, Seat))
 		{
 			SayLang(ClientId, "doudizhu: that seat is empty.", "斗地主：该座位为空。");
 			return true;
 		}
+		if(ViewerSeat >= 0 && Seat == ViewerSeat)
+			return false;
 	}
 	else if(Target.m_Kind == EItemTargetKind::SPECTATOR)
 	{
@@ -5294,12 +5412,13 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, const vec2 &ViewerTa
 			return true;
 		}
 	}
+	else
+		return false;
 	if(m_Points == nullptr || !m_Points->IsLoaded(ClientId))
 	{
 		SayLang(ClientId, "doudizhu: beans are still loading, try again shortly.", "斗地主：欢乐豆仍在加载，请稍后再试。");
 		return true;
 	}
-	const EItemKind Item = static_cast<EItemKind>(static_cast<int>(m_aItemMode[ClientId]));
 	const int Price = doudizhu::ItemPrice(Item);
 	char aKey[65];
 	str_format(aKey, sizeof(aKey), "item-%08x-%d-%08x", m_aItemNonce[ClientId], ClientId, ++m_aItemSequence[ClientId]);
@@ -5687,7 +5806,7 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 	const int Seat = m_Session.SeatOfClient(ClientId);
 	if(Seat >= 0)
 		HandOffSeat(ClientId, Seat);
-	m_aItemMode[ClientId] = doudizhu::EItemMode::NONE;
+	m_aItemWheel[ClientId].Clear();
 	m_aItemPending[ClientId] = false;
 
 	// The rooms belong to the connection. Clearing the resource room is what makes
@@ -6487,6 +6606,7 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 	{
 		EndDrag(ClientId);
 		m_aFireHeld[ClientId] = false;
+		ClearItemWheel(ClientId);
 		if(!m_aUiFocusHeld[ClientId])
 		{
 			// Keep the gates armed through the whole UI session; the first packet
@@ -6530,26 +6650,24 @@ bool CGameControllerDouDizhu::HandleDirectInput(int ClientId, CNetObj_PlayerInpu
 		if(HitTestTableLeave(m_ProjectionInput, ViewerTarget.x, ViewerTarget.y))
 		{
 			LeaveSeat(ClientId, Seat);
+			ClearItemWheel(ClientId);
 			EndDrag(ClientId);
 			ClearMovementInput(pInput);
 			return true;
 		}
 		if(HitTestDelegateButton(m_ProjectionInput, ViewerTarget.x, ViewerTarget.y))
 		{
+			ClearItemWheel(ClientId);
 			ToggleSeatDelegate(ClientId);
 			EndDrag(ClientId);
 			ClearMovementInput(pInput);
 			return true;
 		}
-		if(m_aItemMode[ClientId] != doudizhu::EItemMode::NONE)
+		if(HandleItemWheelClick(ClientId, ViewerTarget, Server()->Tick()))
 		{
-			const bool Purchased = TryPurchaseItem(ClientId, ViewerTarget);
-			if(Purchased)
-			{
-				EndDrag(ClientId);
-				ClearMovementInput(pInput);
-				return true;
-			}
+			EndDrag(ClientId);
+			ClearMovementInput(pInput);
+			return true;
 		}
 		if(m_aSeatDelegate[Seat])
 		{
@@ -6697,6 +6815,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	case EClientFlow::SPECTATOR:
 		m_ProjectionRegion = doudizhu::ERegion::TABLE;
 		UpdateSpectatorProjectionInput(SnappingClient);
+		ApplyItemWheelToProjectionInput(SnappingClient);
 		m_ProjectionInput.m_ViewerClientId = SnappingClient;
 		Projection = BuildProjection(m_Session, -1, m_ProjectionInput);
 		break;
@@ -6704,6 +6823,7 @@ void CGameControllerDouDizhu::Snap(int SnappingClient)
 	default:
 		m_ProjectionRegion = doudizhu::ERegion::TABLE;
 		UpdateProjectionInput(ViewerSeat);
+		ApplyItemWheelToProjectionInput(SnappingClient);
 		m_ProjectionInput.m_ViewerClientId = SnappingClient;
 		Projection = BuildProjection(m_Session, ViewerSeat, m_ProjectionInput);
 		break;

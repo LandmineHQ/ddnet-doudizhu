@@ -239,6 +239,7 @@ const char *VisualRoleName(EVisualRole Role)
 	case EVisualRole::SPECTATOR_AVATAR: return "spectator-avatar";
 	case EVisualRole::CODE_CARD: return "code-card";
 	case EVisualRole::LANGUAGE_OPTION: return "language-option";
+	case EVisualRole::ITEM_OPTION: return "item-option";
 	default: return "unknown";
 	}
 }
@@ -253,6 +254,7 @@ bool RoleShowsName(EVisualRole Role)
 	case EVisualRole::SEAT_LABEL:
 	case EVisualRole::SPECTATOR_AVATAR:
 	case EVisualRole::LANGUAGE_OPTION:
+	case EVisualRole::ITEM_OPTION:
 		return true;
 	case EVisualRole::HINT:
 		// The hint is the one non person object with a readable name: it is the
@@ -351,6 +353,8 @@ void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bo
 		for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
 			pAllowed[CVisualId::Spectator(Index)] = true;
 		pAllowed[CVisualId::DelegateButton()] = true;
+		pAllowed[CVisualId::ItemWheelOption(0)] = true;
+		pAllowed[CVisualId::ItemWheelOption(1)] = true;
 		for(int Relative = ViewerSeat >= 0 && ViewerSeat < TABLE_SEATS ? 1 : 0; Relative < SeatCount; Relative++)
 		{
 			for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
@@ -371,6 +375,8 @@ void BuildAllowedVisualSlots(EVisualView View, int ViewerSeat, int SeatCount, bo
 		AllowChatHeads();
 		for(int Index = 0; Index < CVisualId::SPECTATOR_SLOTS; Index++)
 			pAllowed[CVisualId::Spectator(Index)] = true;
+		pAllowed[CVisualId::ItemWheelOption(0)] = true;
+		pAllowed[CVisualId::ItemWheelOption(1)] = true;
 		for(int Relative = 0; Relative < SeatCount; Relative++)
 		{
 			for(int Index = 0; Index < MAX_OPPONENT_BACKS; Index++)
@@ -668,6 +674,10 @@ void ResetProjectionViewFlags(CProjectionInput &Input)
 	Input.m_ResourceVisible = 0;
 	Input.m_ResourceSettled = 0;
 	Input.m_ResourceElapsed = 0;
+	Input.m_ItemWheelVisible = false;
+	Input.m_ItemWheelTargetIsSpectator = false;
+	Input.m_ItemWheelTargetSeat = -1;
+	Input.m_ItemWheelTargetSpectatorSlot = -1;
 }
 
 void ButtonPosition(const CProjectionInput &Input, int Button, float *pX, float *pY)
@@ -764,6 +774,28 @@ void CLayout::ResourceSkinOffset(int Index, int Count, float *pX, float *pY)
 	const int Col = Index % RESOURCE_COLUMNS;
 	*pX = RESOURCE_FIRST_X + RESOURCE_STEP_X * static_cast<float>(Col);
 	*pY = RESOURCE_FIRST_Y + RESOURCE_STEP_Y * static_cast<float>(Row);
+}
+
+void CLayout::ItemWheelOptionOffset(bool IsSpectatorTarget, float TargetX, float TargetY, int OptionIndex, float *pX, float *pY)
+{
+	// Right-side targets mirror inward to the left; left and centre targets open
+	// inward to the right. This keeps both options away from the screen edge and
+	// clear of neighbouring avatars.
+	const float Sign = TargetX > 0.0f ? -1.0f : 1.0f;
+	constexpr float DEG_TO_RAD = 3.14159265358979323846f / 180.0f;
+	if(!IsSpectatorTarget)
+	{
+		const float HalfRad = ITEM_SEAT_WHEEL_HALF_ANGLE_DEG * DEG_TO_RAD;
+		*pX = TargetX + Sign * ITEM_SEAT_WHEEL_RADIUS * std::cos(HalfRad);
+		*pY = TargetY + (OptionIndex == 0 ? -1.0f : 1.0f) * ITEM_SEAT_WHEEL_RADIUS * std::sin(HalfRad);
+		return;
+	}
+	const float AbsX = std::fabs(TargetX);
+	const float BaseAngle = std::atan2(ITEM_SPECTATOR_INWARD_Y - TargetY, AbsX);
+	const float HalfRad = ITEM_SPECTATOR_WHEEL_HALF_ANGLE_DEG * DEG_TO_RAD;
+	const float Angle = BaseAngle + (OptionIndex == 0 ? -HalfRad : HalfRad);
+	*pX = TargetX + Sign * ITEM_SPECTATOR_WHEEL_RADIUS * std::cos(Angle);
+	*pY = TargetY + ITEM_SPECTATOR_WHEEL_RADIUS * std::sin(Angle);
 }
 
 void LookDirection(int FromRelativeSeat, int ToRelativeSeat, float *pTargetX, float *pTargetY)
@@ -1472,6 +1504,71 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 	// six objects are display only in every view: they own no seat, so neither the
 	// AI switch nor the hand hit test can reach them.
 	AppendSpectators(Projection, Input, ViewerSeat, SeatCount);
+
+	// Hover-triggered item wheel options. Private to one viewer: only the viewer
+	// whose cursor hovers a valid opponent seat or spectator projects these two
+	// options, placed around the hovered target.
+	if(Input.m_ItemWheelVisible && !Input.m_SeatTogglesEnabled)
+	{
+		float TargetX = 0.0f, TargetY = 0.0f;
+		bool ValidTarget = false;
+		if(!Input.m_ItemWheelTargetIsSpectator)
+		{
+			const int TargetSeat = Input.m_ItemWheelTargetSeat;
+			if(TargetSeat >= 0 && TargetSeat < SeatCount && TargetSeat < MAX_SEATS)
+			{
+				const int Relative = RelativeSeat(TargetSeat, ViewerSeat, SeatCount);
+				if(!(ViewerSeat >= 0 && Relative == 0))
+				{
+					CLayout::SeatOffset(Relative, &TargetX, &TargetY);
+					ValidTarget = true;
+				}
+			}
+		}
+		else
+		{
+			const int Slot = Input.m_ItemWheelTargetSpectatorSlot;
+			const int Listed = std::clamp(Input.m_SpectatorCount, 0, CVisualId::SPECTATORS_SHOWN);
+			if(Slot >= 0 && Slot < Listed)
+			{
+				CLayout::SpectatorOffset(Slot, &TargetX, &TargetY);
+				ValidTarget = true;
+			}
+		}
+		if(ValidTarget)
+		{
+			for(int OptionIndex = 0; OptionIndex < CVisualId::ITEM_WHEEL_OPTIONS; OptionIndex++)
+			{
+				if(static_cast<int>(Projection.m_Tees.size()) >= MAX_VISUAL_TEES)
+					break;
+				const int Slot = CVisualId::ItemWheelOption(OptionIndex);
+				const int Id = Input.m_aVisualId[Slot];
+				if(Id < 0)
+					continue;
+				float OffsetX = 0.0f, OffsetY = 0.0f;
+				CLayout::ItemWheelOptionOffset(Input.m_ItemWheelTargetIsSpectator, TargetX, TargetY, OptionIndex, &OffsetX, &OffsetY);
+				CVisualTee Tee;
+				Tee.m_Id = Id;
+				Tee.m_Slot = Slot;
+				Tee.m_Role = EVisualRole::ITEM_OPTION;
+				Tee.m_Seat = -1;
+				Tee.m_RelativeSeat = -1;
+				Tee.m_CardIndex = OptionIndex;
+				Tee.m_X = OffsetX;
+				Tee.m_Y = OffsetY;
+				Tee.m_TargetX = 0.0f;
+				Tee.m_TargetY = 1.0f;
+				Tee.m_Weapon = -1;
+				Tee.m_Emote = EMOTE_NORMAL;
+				SetName(Tee, OptionIndex == 0 ? Text(Input.m_Language, "10", "10豆") : Text(Input.m_Language, "25", "25豆"));
+				SetSkin(Tee, OptionIndex == 0 ? "ddz1_item_egg" : "ddz1_item_tomato");
+				Tee.m_UseCustomColor = 0;
+				Tee.m_Country = -1;
+				Tee.m_Score = OptionIndex + 1;
+				Projection.m_Tees.push_back(Tee);
+			}
+		}
+	}
 
 	return Projection;
 }
@@ -2186,6 +2283,18 @@ bool HitTestSpectatorLeave(const CProjectionInput &Input, float TargetX, float T
 	if(!Input.m_SpectatorView)
 		return false;
 	return length(vec2(TargetX - CLayout::SPECTATOR_LEAVE_X, TargetY - CLayout::SPECTATOR_LEAVE_Y)) <= CLayout::BUTTON_HIT_RADIUS;
+}
+
+int HitTestItemWheelOption(bool IsSpectatorTarget, float TargetX, float TargetY, float CursorX, float CursorY)
+{
+	for(int Option = 0; Option < CVisualId::ITEM_WHEEL_OPTIONS; Option++)
+	{
+		float OffsetX = 0.0f, OffsetY = 0.0f;
+		CLayout::ItemWheelOptionOffset(IsSpectatorTarget, TargetX, TargetY, Option, &OffsetX, &OffsetY);
+		if(length(vec2(CursorX - OffsetX, CursorY - OffsetY)) <= CLayout::ITEM_OPTION_HIT_RADIUS)
+			return Option;
+	}
+	return -1;
 }
 
 const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal)

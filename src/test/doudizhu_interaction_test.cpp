@@ -4,6 +4,8 @@
 #include <game/server/doudizhu/interaction.h>
 #include <game/server/doudizhu/presentation.h>
 
+#include <base/str.h>
+
 #include <generated/protocol.h>
 
 #include <gtest/gtest.h>
@@ -55,18 +57,10 @@ TEST(DouDizhuInteraction, SeatDrivenPredicateAndPrices)
 	EXPECT_STREQ(ItemToken(EItemKind::TOMATO), "tomato");
 	EXPECT_STREQ(ItemEnglishName(EItemKind::EGG), "egg");
 	EXPECT_STREQ(ItemChineseName(EItemKind::TOMATO), "西红柿");
-
-	EItemKind Item = EItemKind::EGG;
-	const char *pTarget = nullptr;
-	EXPECT_TRUE(ParseItemCommand("ddz_item_egg seat", "ddz_item_", &Item, &pTarget));
-	EXPECT_EQ(Item, EItemKind::EGG);
-	EXPECT_STREQ(pTarget, "seat");
-	EXPECT_TRUE(ParseItemCommand("ddz_item_tomato watcher", "ddz_item_", &Item, &pTarget));
-	EXPECT_EQ(Item, EItemKind::TOMATO);
-	EXPECT_STREQ(pTarget, "watcher");
-	EXPECT_FALSE(ParseItemCommand("ddz_item_egg", "ddz_item_", &Item, &pTarget));
-	EXPECT_FALSE(ParseItemCommand("ddz_item_unknown seat", "ddz_item_", &Item, &pTarget));
-	EXPECT_FALSE(ParseItemCommand("egg seat", "ddz_item_", &Item, &pTarget));
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::EN), "10");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::ZH), "10豆");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::EN), "25");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::ZH), "25豆");
 }
 
 TEST(DouDizhuInteraction, ItemTargetsRespectViewerRotationAndOverflow)
@@ -75,29 +69,60 @@ TEST(DouDizhuInteraction, ItemTargetsRespectViewerRotationAndOverflow)
 	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
 	{
 		aSpectators[Index].m_ClientId = 10 + Index;
+		str_format(aSpectators[Index].m_Identity.m_aName, sizeof(aSpectators[Index].m_Identity.m_aName), "W%d", Index);
 	}
-	float SeatX = 0.0f, SeatY = 0.0f;
-	CLayout::SeatOffset(1, &SeatX, &SeatY);
-	CItemTarget Target = ResolveItemTarget(-1, SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	bool aOccupied[TABLE_SEATS] = {true, true, true};
+
+	float RightX = 0.0f, RightY = 0.0f;
+	CLayout::SeatOffset(1, &RightX, &RightY);
+	// Seated viewer 0 sees relative seat 1 as authoritative seat 1.
+	CItemTarget Target = ResolveItemTarget(0, 3, 100, RightX, RightY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
 	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SEAT);
 	EXPECT_EQ(Target.m_Seat, 1);
 	EXPECT_EQ(Target.m_ClientId, -1);
 
+	// Seated viewer 2 sees relative seat 1 as authoritative seat 0 (wrap).
+	Target = ResolveItemTarget(2, 3, 102, RightX, RightY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SEAT);
+	EXPECT_EQ(Target.m_Seat, 0);
+
+	// Own seat relative 0 is never an item target from a seated view.
+	Target = ResolveItemTarget(0, 3, 100, CLayout::OWN_X, CLayout::OWN_Y, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
+
+	// An empty seat is skipped.
+	bool aEmpty[TABLE_SEATS] = {true, false, true};
+	Target = ResolveItemTarget(0, 3, 100, RightX, RightY, aEmpty, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
+
+	// Spectator viewer can target all three occupied seats.
+	float MiddleX = 0.0f, MiddleY = 0.0f;
+	CLayout::SeatOffset(0, &MiddleX, &MiddleY);
+	Target = ResolveItemTarget(-1, 3, 200, RightX, RightY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SEAT);
+	EXPECT_EQ(Target.m_Seat, 1);
+	Target = ResolveItemTarget(-1, 3, 200, MiddleX, MiddleY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SEAT);
+	EXPECT_EQ(Target.m_Seat, 0);
+
+	// Top-5 watcher avatar works for both seated and spectator viewers.
 	float WatcherX = 0.0f, WatcherY = 0.0f;
 	CLayout::SpectatorOffset(2, &WatcherX, &WatcherY);
-	Target = ResolveItemTarget(-1, WatcherX, WatcherY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	Target = ResolveItemTarget(-1, 3, 200, WatcherX, WatcherY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
 	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SPECTATOR);
 	EXPECT_EQ(Target.m_ClientId, 12);
+	Target = ResolveItemTarget(0, 3, 100, WatcherX, WatcherY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::SPECTATOR);
+	EXPECT_EQ(Target.m_ClientId, 12);
+
+	// The viewer's own watcher slot is not a target.
+	Target = ResolveItemTarget(-1, 3, 12, WatcherX, WatcherY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
 
 	// The overflow position is geometry only and must not resolve to a real watcher.
 	float OverflowX = 0.0f, OverflowY = 0.0f;
 	CLayout::SpectatorOffset(CVisualId::SPECTATOR_OVERFLOW, &OverflowX, &OverflowY);
-	Target = ResolveItemTarget(-1, OverflowX, OverflowY, aSpectators, CVisualId::SPECTATORS_SHOWN);
-	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
-
-	// A seated viewer cannot throw at a seat or watcher; its own avatar is the
-	// delegate toggle handled by the controller before this resolver is called.
-	Target = ResolveItemTarget(0, SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	Target = ResolveItemTarget(-1, 3, 200, OverflowX, OverflowY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
 	EXPECT_EQ(Target.m_Kind, EItemTargetKind::NONE);
 }
 
@@ -143,22 +168,26 @@ TEST(DouDizhuInteraction, EffectsAndSearchSchedule)
 
 TEST(DouDizhuInteraction, ItemModesAndTrajectory)
 {
-	EXPECT_STREQ(ItemVoteToken(EItemKind::EGG), "ddz_item_egg");
-	EXPECT_STREQ(ItemVoteToken(EItemKind::TOMATO), "ddz_item_tomato");
 	EXPECT_STREQ(ItemSkinName(EItemKind::EGG), "ddz1_item_egg");
 	EXPECT_STREQ(ItemSkinName(EItemKind::TOMATO), "ddz1_item_tomato");
 
 	CSpectatorVisual aSpectators[CVisualId::SPECTATORS_SHOWN];
 	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
 		aSpectators[Index].m_ClientId = 20 + Index;
+		str_format(aSpectators[Index].m_Identity.m_aName, sizeof(aSpectators[Index].m_Identity.m_aName), "W%d", Index);
+	}
+	bool aOccupied[TABLE_SEATS] = {true, true, true};
 	float WatcherX = 0.0f, WatcherY = 0.0f;
 	CLayout::SpectatorOffset(1, &WatcherX, &WatcherY);
-	const CItemTarget SeatedTarget = ResolveSeatedItemTarget(WatcherX, WatcherY, aSpectators, CVisualId::SPECTATORS_SHOWN);
-	EXPECT_EQ(SeatedTarget.m_Kind, EItemTargetKind::SPECTATOR);
-	EXPECT_EQ(SeatedTarget.m_ClientId, 21);
-	float SeatX = 0.0f, SeatY = 0.0f;
-	CLayout::SeatOffset(1, &SeatX, &SeatY);
-	EXPECT_EQ(ResolveSeatedItemTarget(SeatX, SeatY, aSpectators, CVisualId::SPECTATORS_SHOWN).m_Kind, EItemTargetKind::NONE);
+	const CItemTarget SeatedWatcher = ResolveItemTarget(0, 3, 100, WatcherX, WatcherY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(SeatedWatcher.m_Kind, EItemTargetKind::SPECTATOR);
+	EXPECT_EQ(SeatedWatcher.m_ClientId, 21);
+	float RightX = 0.0f, RightY = 0.0f;
+	CLayout::SeatOffset(1, &RightX, &RightY);
+	const CItemTarget SeatedOpponent = ResolveItemTarget(0, 3, 100, RightX, RightY, aOccupied, aSpectators, CVisualId::SPECTATORS_SHOWN);
+	EXPECT_EQ(SeatedOpponent.m_Kind, EItemTargetKind::SEAT);
+	EXPECT_EQ(SeatedOpponent.m_Seat, 1);
 
 	vec2 Start(0.0f, 0.0f), End(0.0f, 0.0f);
 	ASSERT_TRUE(ResolveItemTrajectory(0, 3, 0, -1, 1, -1, 0.0f, 16.0f, &Start));
@@ -354,6 +383,128 @@ TEST(DouDizhuInteraction, CharacterSpawnAndWalkableInteractionRejectSpectatorsAn
 	EXPECT_FALSE(IsWalkableCharacterInteraction(true, true, true));
 	EXPECT_FALSE(IsWalkableCharacterInteraction(false, true, true));
 	EXPECT_FALSE(IsWalkableCharacterInteraction(false, false, false));
+}
+
+TEST(DouDizhuInteraction, ItemWheelHoverStateMachine)
+{
+	bool aOccupied[TABLE_SEATS] = {true, true, true};
+	bool aBots[TABLE_SEATS] = {false, false, false};
+	bool aHandoffs[TABLE_SEATS] = {false, false, false};
+	int aClients[TABLE_SEATS] = {10, 11, 12};
+	CVisualIdentity aIdentities[TABLE_SEATS];
+	for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+	{
+		aIdentities[Seat].m_Valid = true;
+		str_format(aIdentities[Seat].m_aName, sizeof(aIdentities[Seat].m_aName), "P%d", Seat);
+	}
+	CSpectatorVisual aSpectators[CVisualId::SPECTATORS_SHOWN];
+	for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	{
+		aSpectators[Index].m_ClientId = 20 + Index;
+		aSpectators[Index].m_Identity.m_Valid = true;
+		str_format(aSpectators[Index].m_Identity.m_aName, sizeof(aSpectators[Index].m_Identity.m_aName), "W%d", Index);
+	}
+	int SpectatorCount = CVisualId::SPECTATORS_SHOWN;
+	float RightX = 0.0f, RightY = 0.0f;
+	CLayout::SeatOffset(1, &RightX, &RightY);
+	float Slot2X = 0.0f, Slot2Y = 0.0f;
+	CLayout::SpectatorOffset(2, &Slot2X, &Slot2Y);
+
+	CItemWheelState Wheel;
+	const auto Step = [&](int Tick, bool Allowed, float X, float Y) {
+		StepItemWheelHover(Wheel, Tick, Allowed, 0, 3, 100, X, Y, aOccupied, aClients, aBots, aHandoffs,
+			aIdentities, aSpectators, SpectatorCount);
+	};
+
+	// Hovering a valid opponent opens the wheel immediately.
+	Step(100, true, RightX, RightY);
+	EXPECT_TRUE(Wheel.m_Active);
+	EXPECT_EQ(Wheel.m_TargetKind, EItemTargetKind::SEAT);
+	EXPECT_EQ(Wheel.m_TargetSeat, 1);
+	EXPECT_EQ(Wheel.m_TargetSeatClient, 11);
+	EXPECT_STREQ(Wheel.m_aTargetName, "P1");
+	EXPECT_EQ(Wheel.m_LastHoverTick, 100);
+
+	// Moving onto one of the two wheel options refreshes hover and does not switch.
+	float EggX = 0.0f, EggY = 0.0f;
+	CLayout::ItemWheelOptionOffset(false, RightX, RightY, 0, &EggX, &EggY);
+	Step(110, true, EggX, EggY);
+	EXPECT_TRUE(Wheel.m_Active);
+	EXPECT_EQ(Wheel.m_TargetSeat, 1);
+	EXPECT_EQ(Wheel.m_LastHoverTick, 110);
+
+	// Hovering another valid target (a spectator) switches the wheel immediately.
+	Step(120, true, Slot2X, Slot2Y);
+	EXPECT_TRUE(Wheel.m_Active);
+	EXPECT_EQ(Wheel.m_TargetKind, EItemTargetKind::SPECTATOR);
+	EXPECT_EQ(Wheel.m_TargetClientId, 22);
+	EXPECT_STREQ(Wheel.m_aTargetName, "W2");
+	EXPECT_EQ(Wheel.m_LastHoverTick, 120);
+
+	// Hovering the spectator wheel's tomato option refreshes the leave window.
+	float TomatoX = 0.0f, TomatoY = 0.0f;
+	CLayout::ItemWheelOptionOffset(true, Slot2X, Slot2Y, 1, &TomatoX, &TomatoY);
+	Step(130, true, TomatoX, TomatoY);
+	EXPECT_TRUE(Wheel.m_Active);
+	EXPECT_EQ(Wheel.m_TargetClientId, 22);
+	EXPECT_EQ(Wheel.m_LastHoverTick, 130);
+
+	// Leaving target and options keeps the wheel open for 3 seconds, then closes it.
+	Step(130 + ITEM_WHEEL_LEAVE_TICKS - 1, true, 0.0f, 1000.0f);
+	EXPECT_TRUE(Wheel.m_Active);
+	EXPECT_EQ(Wheel.m_LastHoverTick, 130);
+	Step(130 + ITEM_WHEEL_LEAVE_TICKS, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+
+	// Invalidation: the seat becomes empty.
+	Step(300, true, RightX, RightY);
+	ASSERT_TRUE(Wheel.m_Active);
+	aOccupied[1] = false;
+	Step(305, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	aOccupied[1] = true;
+
+	// Invalidation: the seat owner client id changes.
+	Step(310, true, RightX, RightY);
+	ASSERT_TRUE(Wheel.m_Active);
+	aClients[1] = 99;
+	Step(315, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	aClients[1] = 11;
+
+	// Invalidation: the seat turns into a bot or handoff after opening.
+	Step(320, true, RightX, RightY);
+	ASSERT_TRUE(Wheel.m_Active);
+	aBots[1] = true;
+	Step(325, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	aBots[1] = false;
+	Step(330, true, RightX, RightY);
+	ASSERT_TRUE(Wheel.m_Active);
+	aHandoffs[1] = true;
+	Step(335, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	aHandoffs[1] = false;
+
+	// Invalidation: the spectator is renamed or drops out of the listed top-5.
+	Step(340, true, Slot2X, Slot2Y);
+	ASSERT_TRUE(Wheel.m_Active);
+	str_copy(aSpectators[2].m_Identity.m_aName, "Renamed");
+	Step(345, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	str_copy(aSpectators[2].m_Identity.m_aName, "W2");
+	Step(350, true, Slot2X, Slot2Y);
+	ASSERT_TRUE(Wheel.m_Active);
+	SpectatorCount = 2;
+	Step(355, true, 0.0f, 1000.0f);
+	EXPECT_FALSE(Wheel.m_Active);
+	SpectatorCount = CVisualId::SPECTATORS_SHOWN;
+
+	// Invalidation: UI focus, dragging or leaving the table view clears immediately.
+	Step(360, true, RightX, RightY);
+	ASSERT_TRUE(Wheel.m_Active);
+	Step(361, false, RightX, RightY);
+	EXPECT_FALSE(Wheel.m_Active);
 }
 
 TEST(DouDizhuInteraction, ItemHitTargetClientIdOnlyMatchesHumanTarget)

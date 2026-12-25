@@ -164,6 +164,7 @@ ROLE_BOTTOM_CARD = "bottom-card"
 ROLE_SEAT_LABEL = "seat-label"
 ROLE_SPECTATOR = "spectator-avatar"
 ROLE_CODE_CARD = "code-card"
+ROLE_ITEM_OPTION = "item-option"
 
 # Side positions of the spectator view, presentation.cpp CLayout::SpectatorOffset.
 # The watchers stand on an outer arc around the table centre, three on each side;
@@ -201,7 +202,7 @@ GAZE_PAIR_TICKS = 64
 
 # Roles that represent a person, plus the hint, which is meant to be read, and the
 # seat label, whose whole purpose is the name plate: the tee body is transparent.
-NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT, ROLE_SEAT_LABEL, ROLE_SPECTATOR, ROLE_LANGUAGE_OPTION}
+NAMED_ROLES = {ROLE_AVATAR, ROLE_LOBBY_AVATAR, ROLE_CHAT, ROLE_HINT, ROLE_SEAT_LABEL, ROLE_SPECTATOR, ROLE_LANGUAGE_OPTION, ROLE_ITEM_OPTION}
 
 
 def read_text(path: str) -> str:
@@ -702,7 +703,7 @@ class Checker:
 
     def require_some_named_person(self, stage: str, rows: list[dict[str, str]]) -> None:
         """At least one rendered person must be named, so names are not silently gone."""
-        people = [row for row in rows if row["role"] in NAMED_ROLES and row["role"] != ROLE_HINT]
+        people = [row for row in rows if row["role"] in NAMED_ROLES and row["role"] not in (ROLE_HINT, ROLE_ITEM_OPTION)]
         if not people:
             return
         if any(row["name"] for row in people):

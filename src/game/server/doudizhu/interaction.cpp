@@ -126,16 +126,6 @@ const char *ItemToken(EItemKind Item)
 	}
 }
 
-const char *ItemVoteToken(EItemKind Item)
-{
-	switch(Item)
-	{
-	case EItemKind::EGG: return "ddz_item_egg";
-	case EItemKind::TOMATO: return "ddz_item_tomato";
-	default: return "";
-	}
-}
-
 const char *ItemSkinName(EItemKind Item)
 {
 	switch(Item)
@@ -166,52 +156,58 @@ const char *ItemChineseName(EItemKind Item)
 	}
 }
 
-bool ParseItemCommand(const char *pCommand, const char *pPrefix, EItemKind *pItem, const char **ppTarget)
+const char *ItemPriceLabel(EItemKind Item, ELanguage Language)
 {
-	if(pCommand == nullptr || pPrefix == nullptr || pItem == nullptr || ppTarget == nullptr)
-		return false;
-	*ppTarget = nullptr;
-	const int PrefixLength = str_length(pPrefix);
-	if(PrefixLength <= 0 || str_comp_nocase_num(pCommand, pPrefix, PrefixLength) != 0)
-		return false;
-	const char *pRest = pCommand + PrefixLength;
-	for(int Index = 0; Index < static_cast<int>(EItemKind::COUNT); Index++)
-	{
-		const EItemKind Item = static_cast<EItemKind>(Index);
-		const int Length = str_length(ItemToken(Item));
-		if(str_comp_nocase_num(pRest, ItemToken(Item), Length) != 0 || pRest[Length] != ' ')
-			continue;
-		const char *pTarget = pRest + Length + 1;
-		if(pTarget[0] == '\0')
-			return false;
-		*pItem = Item;
-		*ppTarget = pTarget;
-		return true;
-	}
-	return false;
+	if(Item == EItemKind::EGG)
+		return Language == ELanguage::ZH ? "10豆" : "10";
+	if(Item == EItemKind::TOMATO)
+		return Language == ELanguage::ZH ? "25豆" : "25";
+	return "";
 }
 
-CItemTarget ResolveItemTarget(int ViewerSeat, float TargetX, float TargetY,
-	const CSpectatorVisual *pSpectators, int SpectatorCount)
+CItemTarget ResolveItemTarget(int ViewerSeat, int SeatCount, int ViewerClientId, float TargetX, float TargetY,
+	const bool *pSeatOccupied, const CSpectatorVisual *pSpectators, int SpectatorCount)
 {
-	constexpr float HIT_RADIUS = 44.0f;
+	constexpr float HIT_RADIUS = CLayout::ITEM_TARGET_HIT_RADIUS;
 	CItemTarget Result;
-	if(ViewerSeat < 0)
+	if(SeatCount > 0 && SeatCount <= TABLE_SEATS)
 	{
-		for(int Seat = 0; Seat < TABLE_SEATS; Seat++)
+		if(ViewerSeat >= 0)
 		{
-			float X = 0.0f, Y = 0.0f;
-			CLayout::SeatOffset(Seat, &X, &Y);
-			if(length(vec2(TargetX - X, TargetY - Y)) > HIT_RADIUS)
-				continue;
-			Result.m_Kind = EItemTargetKind::SEAT;
-			Result.m_Seat = Seat;
-			return Result;
+			for(int Relative = 1; Relative < SeatCount; Relative++)
+			{
+				const int Seat = (ViewerSeat + Relative) % SeatCount;
+				if(pSeatOccupied != nullptr && !pSeatOccupied[Seat])
+					continue;
+				float X = 0.0f, Y = 0.0f;
+				CLayout::SeatOffset(Relative, &X, &Y);
+				if(length(vec2(TargetX - X, TargetY - Y)) > HIT_RADIUS)
+					continue;
+				Result.m_Kind = EItemTargetKind::SEAT;
+				Result.m_Seat = Seat;
+				return Result;
+			}
+		}
+		else
+		{
+			for(int Seat = 0; Seat < SeatCount; Seat++)
+			{
+				if(pSeatOccupied != nullptr && !pSeatOccupied[Seat])
+					continue;
+				float X = 0.0f, Y = 0.0f;
+				CLayout::SeatOffset(Seat, &X, &Y);
+				if(length(vec2(TargetX - X, TargetY - Y)) > HIT_RADIUS)
+					continue;
+				Result.m_Kind = EItemTargetKind::SEAT;
+				Result.m_Seat = Seat;
+				return Result;
+			}
 		}
 	}
-	for(int Index = 0; Index < SpectatorCount && Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	const int Listed = std::min(std::max(0, SpectatorCount), CVisualId::SPECTATORS_SHOWN);
+	for(int Index = 0; Index < Listed; Index++)
 	{
-		if(pSpectators == nullptr || pSpectators[Index].m_ClientId < 0)
+		if(pSpectators == nullptr || pSpectators[Index].m_ClientId < 0 || pSpectators[Index].m_ClientId == ViewerClientId)
 			continue;
 		float X = 0.0f, Y = 0.0f;
 		CLayout::SpectatorOffset(Index, &X, &Y);
@@ -224,24 +220,135 @@ CItemTarget ResolveItemTarget(int ViewerSeat, float TargetX, float TargetY,
 	return Result;
 }
 
-CItemTarget ResolveSeatedItemTarget(float TargetX, float TargetY,
+void CItemWheelState::Clear()
+{
+	*this = CItemWheelState{};
+}
+
+CItemWheelTargetInfo ResolveActiveItemWheelTarget(const CItemWheelState &Wheel, int ViewerSeat, int SeatCount,
+	int ViewerClientId, const bool *pSeatOccupied, const int *pSeatClients, const bool *pSeatBots,
+	const bool *pSeatHandoffs, const CVisualIdentity *pSeatIdentities, const CSpectatorVisual *pSpectators,
+	int SpectatorCount)
+{
+	CItemWheelTargetInfo Info;
+	if(!Wheel.m_Active)
+		return Info;
+	if(Wheel.m_TargetKind == EItemTargetKind::SEAT)
+	{
+		const int Seat = Wheel.m_TargetSeat;
+		if(Seat < 0 || Seat >= SeatCount || Seat >= TABLE_SEATS)
+			return Info;
+		if(ViewerSeat >= 0 && Seat == ViewerSeat)
+			return Info;
+		if(pSeatOccupied != nullptr && !pSeatOccupied[Seat])
+			return Info;
+		if(pSeatClients != nullptr && pSeatClients[Seat] != Wheel.m_TargetSeatClient)
+			return Info;
+		if(pSeatBots != nullptr && pSeatBots[Seat] != Wheel.m_TargetSeatBot)
+			return Info;
+		if(pSeatHandoffs != nullptr && pSeatHandoffs[Seat] != Wheel.m_TargetSeatHandoff)
+			return Info;
+		if(pSeatIdentities == nullptr || str_comp(pSeatIdentities[Seat].m_aName, Wheel.m_aTargetName) != 0)
+			return Info;
+		const int Relative = RelativeSeat(Seat, ViewerSeat, SeatCount);
+		CLayout::SeatOffset(Relative, &Info.m_TargetX, &Info.m_TargetY);
+		Info.m_Valid = true;
+		Info.m_IsSpectator = false;
+		Info.m_Seat = Seat;
+		return Info;
+	}
+	if(Wheel.m_TargetKind == EItemTargetKind::SPECTATOR)
+	{
+		const int TargetClient = Wheel.m_TargetClientId;
+		if(TargetClient < 0 || TargetClient == ViewerClientId)
+			return Info;
+		const int Listed = std::min(std::max(0, SpectatorCount), CVisualId::SPECTATORS_SHOWN);
+		for(int Slot = 0; Slot < Listed; Slot++)
+		{
+			if(pSpectators == nullptr || pSpectators[Slot].m_ClientId != TargetClient)
+				continue;
+			if(str_comp(pSpectators[Slot].m_Identity.m_aName, Wheel.m_aTargetName) != 0)
+				return Info;
+			CLayout::SpectatorOffset(Slot, &Info.m_TargetX, &Info.m_TargetY);
+			Info.m_Valid = true;
+			Info.m_IsSpectator = true;
+			Info.m_SpectatorSlot = Slot;
+			return Info;
+		}
+	}
+	return Info;
+}
+
+void StepItemWheelHover(CItemWheelState &Wheel, int NowTick, bool Allowed, int ViewerSeat, int SeatCount,
+	int ViewerClientId, float CursorX, float CursorY, const bool *pSeatOccupied, const int *pSeatClients,
+	const bool *pSeatBots, const bool *pSeatHandoffs, const CVisualIdentity *pSeatIdentities,
 	const CSpectatorVisual *pSpectators, int SpectatorCount)
 {
-	constexpr float HIT_RADIUS = 44.0f;
-	CItemTarget Result;
-	for(int Index = 0; Index < SpectatorCount && Index < CVisualId::SPECTATORS_SHOWN; Index++)
+	if(!Allowed)
 	{
-		if(pSpectators == nullptr || pSpectators[Index].m_ClientId < 0)
-			continue;
-		float X = 0.0f, Y = 0.0f;
-		CLayout::SpectatorOffset(Index, &X, &Y);
-		if(length(vec2(TargetX - X, TargetY - Y)) > HIT_RADIUS)
-			continue;
-		Result.m_Kind = EItemTargetKind::SPECTATOR;
-		Result.m_ClientId = pSpectators[Index].m_ClientId;
-		return Result;
+		Wheel.Clear();
+		return;
 	}
-	return Result;
+	CItemWheelTargetInfo Info;
+	if(Wheel.m_Active)
+	{
+		Info = ResolveActiveItemWheelTarget(Wheel, ViewerSeat, SeatCount, ViewerClientId, pSeatOccupied, pSeatClients,
+			pSeatBots, pSeatHandoffs, pSeatIdentities, pSpectators, SpectatorCount);
+		if(!Info.m_Valid)
+			Wheel.Clear();
+	}
+	if(Wheel.m_Active &&
+		HitTestItemWheelOption(Info.m_IsSpectator, Info.m_TargetX, Info.m_TargetY, CursorX, CursorY) >= 0)
+	{
+		Wheel.m_LastHoverTick = NowTick;
+		return;
+	}
+	const CItemTarget Hovered = ResolveItemTarget(ViewerSeat, SeatCount, ViewerClientId, CursorX, CursorY, pSeatOccupied,
+		pSpectators, SpectatorCount);
+	if(Hovered.m_Kind != EItemTargetKind::NONE)
+	{
+		if(Wheel.m_Active && Wheel.m_TargetKind == Hovered.m_Kind &&
+			(Hovered.m_Kind == EItemTargetKind::SEAT ? Wheel.m_TargetSeat == Hovered.m_Seat :
+								     Wheel.m_TargetClientId == Hovered.m_ClientId))
+		{
+			Wheel.m_LastHoverTick = NowTick;
+			return;
+		}
+		CItemWheelState Next;
+		Next.m_Active = true;
+		Next.m_TargetKind = Hovered.m_Kind;
+		if(Hovered.m_Kind == EItemTargetKind::SEAT)
+		{
+			const int Seat = Hovered.m_Seat;
+			Next.m_TargetSeat = Seat;
+			if(pSeatClients != nullptr)
+				Next.m_TargetSeatClient = pSeatClients[Seat];
+			if(pSeatBots != nullptr)
+				Next.m_TargetSeatBot = pSeatBots[Seat];
+			if(pSeatHandoffs != nullptr)
+				Next.m_TargetSeatHandoff = pSeatHandoffs[Seat];
+			if(pSeatIdentities != nullptr)
+				str_copy(Next.m_aTargetName, pSeatIdentities[Seat].m_aName, sizeof(Next.m_aTargetName));
+		}
+		else
+		{
+			Next.m_TargetClientId = Hovered.m_ClientId;
+			const int Listed = std::min(std::max(0, SpectatorCount), CVisualId::SPECTATORS_SHOWN);
+			for(int Slot = 0; Slot < Listed; Slot++)
+			{
+				if(pSpectators != nullptr && pSpectators[Slot].m_ClientId == Hovered.m_ClientId)
+				{
+					str_copy(Next.m_aTargetName, pSpectators[Slot].m_Identity.m_aName, sizeof(Next.m_aTargetName));
+					break;
+				}
+			}
+		}
+		Next.m_LastHoverTick = NowTick;
+		Wheel = Next;
+		return;
+	}
+	if(Wheel.m_Active && NowTick - Wheel.m_LastHoverTick >= ITEM_WHEEL_LEAVE_TICKS)
+		Wheel.Clear();
 }
 
 bool ResolveItemTrajectory(int ViewerSeat, int SeatCount, int FromSeat, int FromSpectatorSlot,
