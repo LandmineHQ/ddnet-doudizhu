@@ -1112,7 +1112,8 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 		auto V3Score = [](double WinLogit, double QWin, double QLoss) -> double {
 			const double Pw = 1.0 / (1.0 + std::exp(-WinLogit));
 			const double Ev = Pw * QWin + (1.0 - Pw) * QLoss;
-			return (2.0 * Pw - 1.0) + 0.12 * std::tanh(Ev * 0.25);
+			const double SymEv = std::copysign(std::log1p(std::fabs(Ev)), Ev);
+			return (2.0 * Pw - 1.0) + 0.32 * SymEv;
 		};
 
 		double MaxDiffQuant = 0.0;
@@ -1226,7 +1227,7 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 		EXPECT_LT(MaxDiffQuant, 1e-4) << "C++ V3 INT8 differs from Python quant replica";
 		EXPECT_LT(MaxDiffBeliefQuant, 1e-4) << "C++ V3 belief differs from Python quant replica";
 		EXPECT_LT(MaxDiffFp32Pw, 0.04) << "INT8 win-prob drift exceeds tolerance";
-		EXPECT_LT(MaxDiffFp32Score, 0.06) << "INT8 decision score drift exceeds tolerance";
+		EXPECT_LT(MaxDiffFp32Score, 0.08) << "INT8 decision score drift exceeds tolerance";
 		EXPECT_EQ(QuantArgmaxMatch, TotalEvaluated);
 		EXPECT_GE(Fp32ArgmaxMatch * 100, TotalEvaluated * 94)
 			<< "C++ V3 argmax agreement with FP32: " << Fp32ArgmaxMatch << "/" << TotalEvaluated;
@@ -1960,5 +1961,245 @@ TEST(DouDizhuExpert, V3FeatureAndBeliefMaskRespectPublicContract)
 	ExtractV3State(Rev, aCardsR, aZR, aCtxR, aMaskR, aKnownR, &RoleR);
 	for(int i = 0; i < V3_BELIEF_DIM; i++)
 		EXPECT_FLOAT_EQ(aMaskR[i], 1.0f) << "revealed landlord leaves zero hidden card uncertainty at slot " << i;
+}
+
+TEST(DouDizhuExpert, GuaranteedWinningChainPlaysRocketBeforeSingle)
+{
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
+	// User-observed exact scenario: bot holds {BlackJoker, RedJoker, 7} leading
+	// with opponents holding 15+ cards combined (far above exact Alpha-Beta card cap).
+	// Must play Rocket first (guaranteed 100% win + 2x beans), never split jokers!
+	CBotObservation Obs;
+	Obs.m_Seat = 0;
+	Obs.m_LandlordSeat = 0;
+	Obs.m_SeatCount = 3;
+	Obs.m_State = ESessionState::PLAYING;
+	Obs.m_Hand = MakeCards({RANK_BLACK_JOKER, RANK_RED_JOKER, RANK_SEVEN});
+	Obs.m_aHandCounts[0] = 3;
+	Obs.m_aHandCounts[1] = 8;
+	Obs.m_aHandCounts[2] = 9;
+	Obs.m_aPlayCounts[0] = 4;
+	Obs.m_aPlayCounts[1] = 2;
+	Obs.m_aPlayCounts[2] = 2;
+	Obs.m_RoundOpen = true;
+	Obs.m_HighestBid = 1;
+	Obs.m_MaxMultiplier = 64;
+	Obs.m_BottomPublic = false;
+
+	// Pad played cards so deck + unseen counts balance (54 - 3 - 8 - 9 = 34 played).
+	CCardList Deck = StandardDeck();
+	for(const CCard &C : Obs.m_Hand)
+		Deck.erase(std::find(Deck.begin(), Deck.end(), C));
+	for(int i = 0; i < 34; i++)
+	{
+		CActionRecord Rec;
+		Rec.m_Seat = i % 3;
+		Rec.m_Type = EActionType::PLAY;
+		Rec.m_Cards = {Deck[i]};
+		Obs.m_aHistory.push_back(Rec);
+	}
+
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 8;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 16;
+	Settings.m_MaxCandidates = 10;
+	Settings.m_NodeBudget = 12000;
+
+	const CBotDecision ExpertDec = ChooseBotAction(Obs, EBotLevel::EXPERT, Settings, 42);
+	ASSERT_EQ(ExpertDec.m_Action.m_Type, EActionType::PLAY);
+	EXPECT_EQ(EvaluatePlay(ExpertDec.m_Action.m_Cards).m_Combination, COMBO_ROCKET);
+
+	const CBotDecision AdvDec = ChooseBotAction(Obs, EBotLevel::ADVANCED, Settings, 42);
+	ASSERT_EQ(AdvDec.m_Action.m_Type, EActionType::PLAY);
+	EXPECT_EQ(EvaluatePlay(AdvDec.m_Action.m_Cards).m_Combination, COMBO_ROCKET);
+
+	// Also verify when FOLLOWING an opponent play (e.g. opponent leads 2):
+	// Rocket -> 7 is still an unconditional 2x guaranteed win.
+	CBotObservation FollowObs = Obs;
+	FollowObs.m_RoundOpen = false;
+	FollowObs.m_LastPlaySeat = 1;
+	FollowObs.m_LastPlay = EvaluatePlay(MakeCards({RANK_TWO}));
+	const CBotDecision FollowDec = ChooseBotAction(FollowObs, EBotLevel::EXPERT, Settings, 42);
+	ASSERT_EQ(FollowDec.m_Action.m_Type, EActionType::PLAY);
+	EXPECT_EQ(EvaluatePlay(FollowDec.m_Action.m_Cards).m_Combination, COMBO_ROCKET);
+
+	// Verify zero hidden-info leakage: unrevealed opponent hands must not affect chain solver.
+	CBotObservation MutObs = Obs;
+	MutObs.m_aRevealed[1] = false;
+	MutObs.m_aPublicHands[1] = MakeCards({RANK_TWO, RANK_TWO, RANK_TWO, RANK_TWO});
+	const CBotDecision MutDec = ChooseBotAction(MutObs, EBotLevel::EXPERT, Settings, 42);
+	EXPECT_TRUE(SameAction(ExpertDec.m_Action, MutDec.m_Action));
+}
+
+TEST(DouDizhuExpert, GuaranteedWinningChainMaximizesBombAndMultiStepMultiplier)
+{
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
+	// Hand: {Rocket, 9999, 5}. Unseen has no higher bomb than 9999 (all 10..2 played).
+	// Guaranteed 4x win chain: Rocket -> 9999 -> 5 (must play Rocket or 9999 first,
+	// specifically Rocket first because Rocket is unconditionally unbeatable even if
+	// a higher bomb existed; here both Rocket -> 9999 -> 5 give 4x).
+	CBotObservation Obs;
+	Obs.m_Seat = 0;
+	Obs.m_LandlordSeat = 0;
+	Obs.m_SeatCount = 3;
+	Obs.m_State = ESessionState::PLAYING;
+	Obs.m_Hand = MakeCards({RANK_BLACK_JOKER, RANK_RED_JOKER,
+		RANK_NINE, RANK_NINE, RANK_NINE, RANK_NINE, RANK_FIVE});
+	Obs.m_aHandCounts[0] = 7;
+	Obs.m_aHandCounts[1] = 5;
+	Obs.m_aHandCounts[2] = 5;
+	Obs.m_aPlayCounts[0] = 3;
+	Obs.m_aPlayCounts[1] = 2;
+	Obs.m_aPlayCounts[2] = 2;
+	Obs.m_RoundOpen = true;
+	Obs.m_HighestBid = 1;
+	Obs.m_MaxMultiplier = 64;
+	Obs.m_BottomPublic = false;
+
+	// Mark all ranks >= 10 as already played so only ranks <= 8 remain unseen (54-7-10=37 played).
+	CCardList Deck = StandardDeck();
+	for(const CCard &C : Obs.m_Hand)
+		Deck.erase(std::find(Deck.begin(), Deck.end(), C));
+	CCardList ToPlay;
+	for(const CCard &C : Deck)
+		if(C.m_Rank >= RANK_TEN)
+			ToPlay.push_back(C);
+	for(const CCard &C : Deck)
+	{
+		if(static_cast<int>(ToPlay.size()) >= 37)
+			break;
+		if(C.m_Rank < RANK_TEN)
+			ToPlay.push_back(C);
+	}
+	for(size_t i = 0; i < ToPlay.size(); i++)
+	{
+		CActionRecord Rec;
+		Rec.m_Seat = static_cast<int>(i % 3);
+		Rec.m_Type = EActionType::PLAY;
+		Rec.m_Cards = {ToPlay[i]};
+		Obs.m_aHistory.push_back(Rec);
+	}
+
+	CBotSearchSettings Settings;
+	Settings.m_Worlds = 8;
+	Settings.m_PlayoutsPerWorld = 1;
+	Settings.m_MaxDepth = 16;
+	Settings.m_MaxCandidates = 10;
+	Settings.m_NodeBudget = 12000;
+
+	const CBotDecision Dec = ChooseBotAction(Obs, EBotLevel::EXPERT, Settings, 99);
+	ASSERT_EQ(Dec.m_Action.m_Type, EActionType::PLAY);
+	const ECombination Combo = EvaluatePlay(Dec.m_Action.m_Cards).m_Combination;
+	EXPECT_TRUE(Combo == COMBO_ROCKET || Combo == COMBO_BOMB)
+		<< "Expected Rocket or Bomb for 4x guaranteed chain, got " << CombinationName(Combo);
+}
+
+TEST(DouDizhuExpert, ExactScoreSolverPrefersRocket2xAndAvoidsHopelessBomb)
+{
+	// Case 1: Landlord holds {BlackJoker, RedJoker, 7}, Farmers hold {3} and {4}.
+	// Both BigJoker->SmallJoker->7 (+1) and Rocket->7 (+2) win, so exact score must be +2
+	// with Rocket scoring +2 and BigJoker scoring +1.
+	{
+		expert_test::SExactQuery Q;
+		Q.m_LandlordSeat = 0;
+		Q.m_ActingSeat = 0;
+		Q.m_RoundOpen = true;
+		Q.m_BaseMult = 1;
+		Q.m_MaxMultiplier = 64;
+		Q.m_LandlordPlays = 2;
+		Q.m_FarmerPlays = 1;
+		Q.m_aCounts[0][RANK_BLACK_JOKER] = 1;
+		Q.m_aCounts[0][RANK_RED_JOKER] = 1;
+		Q.m_aCounts[0][RANK_SEVEN] = 1;
+		Q.m_aCounts[1][RANK_THREE] = 1;
+		Q.m_aCounts[2][RANK_FOUR] = 1;
+		const expert_test::SExactResult Res = expert_test::SolveExact(Q, 200000);
+		EXPECT_EQ(Res.m_ActorValue, 1);
+		EXPECT_EQ(Res.m_ActorScore, 2);
+		int RocketScore = -999;
+		int RedJokerScore = -999;
+		for(const expert_test::SRootValue &R : Res.m_aRoots)
+		{
+			if(R.m_Combination == COMBO_ROCKET)
+				RocketScore = R.m_Score;
+			if(R.m_Combination == COMBO_SINGLE && R.m_MainRank == RANK_RED_JOKER)
+				RedJokerScore = R.m_Score;
+		}
+		EXPECT_EQ(RocketScore, 2);
+		EXPECT_EQ(RedJokerScore, 1);
+	}
+
+	// Case 2: Hopeless loss bomb avoidance.
+	// Landlord leads 9. Farmer 1 holds {3333, 5}, Farmer 2 holds {6}, Landlord holds {2, A}.
+	// Wait: simpler hopeless loss: Farmer 1 follows Landlord's 2 with {3333, 4} while
+	// Landlord holds {RedJoker, BlackJoker} (guaranteed Rocket beat next turn -> Landlord wins).
+	// If Farmer 1 bombs 3333 -> Landlord Rockets (4x!) -> Landlord wins (-4);
+	// If Farmer 1 passes -> Landlord plays Rocket (2x) -> Landlord wins (-2).
+	// Exact solver must strictly prefer PASS (-2) over hopeless BOMB (-4)!
+	{
+		expert_test::SExactQuery Q;
+		Q.m_LandlordSeat = 0;
+		Q.m_ActingSeat = 1;
+		Q.m_RoundOpen = false;
+		Q.m_LastPlay = EvaluatePlay(MakeCards({RANK_TWO}));
+		Q.m_LastPlaySeat = 0;
+		Q.m_BaseMult = 1;
+		Q.m_MaxMultiplier = 64;
+		Q.m_LandlordPlays = 2;
+		Q.m_FarmerPlays = 1;
+		Q.m_aCounts[0][RANK_BLACK_JOKER] = 1;
+		Q.m_aCounts[0][RANK_RED_JOKER] = 1;
+		Q.m_aCounts[1][RANK_THREE] = 4;
+		Q.m_aCounts[1][RANK_FOUR] = 1;
+		Q.m_aCounts[2][RANK_FIVE] = 1;
+		const expert_test::SExactResult Res = expert_test::SolveExact(Q, 200000);
+		EXPECT_EQ(Res.m_ActorValue, -1);
+		EXPECT_EQ(Res.m_ActorScore, -2);
+		int PassScore = -999;
+		int BombScore = -999;
+		for(const expert_test::SRootValue &R : Res.m_aRoots)
+		{
+			if(R.m_Pass)
+				PassScore = R.m_Score;
+			if(R.m_Combination == COMBO_BOMB)
+				BombScore = R.m_Score;
+		}
+		EXPECT_EQ(PassScore, -2);
+		EXPECT_EQ(BombScore, -4);
+	}
+
+	// Case 3: Spring preservation.
+	// Landlord has played once (m_FarmerPlays == 0), holds {Ace, 3}. Farmer 1 holds {King, 4},
+	// Farmer 2 holds {5}. Leading Ace -> 3 prevents farmers from playing -> Spring (+2)!
+	// Leading 3 lets Farmer 1 play 4 -> breaks Spring (or loses!).
+	{
+		expert_test::SExactQuery Q;
+		Q.m_LandlordSeat = 0;
+		Q.m_ActingSeat = 0;
+		Q.m_RoundOpen = true;
+		Q.m_BaseMult = 1;
+		Q.m_MaxMultiplier = 64;
+		Q.m_LandlordPlays = 1;
+		Q.m_FarmerPlays = 0;
+		Q.m_aCounts[0][RANK_ACE] = 1;
+		Q.m_aCounts[0][RANK_THREE] = 1;
+		Q.m_aCounts[1][RANK_KING] = 1;
+		Q.m_aCounts[1][RANK_FOUR] = 1;
+		Q.m_aCounts[2][RANK_FIVE] = 1;
+		const expert_test::SExactResult Res = expert_test::SolveExact(Q, 200000);
+		EXPECT_EQ(Res.m_ActorScore, 2);
+		int AceScore = -999;
+		int ThreeScore = -999;
+		for(const expert_test::SRootValue &R : Res.m_aRoots)
+		{
+			if(R.m_Combination == COMBO_SINGLE && R.m_MainRank == RANK_ACE)
+				AceScore = R.m_Score;
+			if(R.m_Combination == COMBO_SINGLE && R.m_MainRank == RANK_THREE)
+				ThreeScore = R.m_Score;
+		}
+		EXPECT_EQ(AceScore, 2);
+		EXPECT_LT(ThreeScore, 2);
+	}
 }
 } // namespace

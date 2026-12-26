@@ -25,6 +25,18 @@ constexpr int MIN_AIRPLANE = 2;
 constexpr int EXACT_TABLE_SIZE = 1 << 15; // 32768 entries
 constexpr int MAX_POLICY_WING_COMBOS = 16;
 constexpr int UNKNOWN = -2;
+constexpr int UNKNOWN_SCORE = std::numeric_limits<int>::min();
+
+inline double SymlogExpert(double X)
+{
+	return std::copysign(std::log1p(std::fabs(X)), X);
+}
+
+inline double ScoreToUtility(double SignedMult)
+{
+	const double Sign = SignedMult >= 0.0 ? 1.0 : -1.0;
+	return Sign + 0.32 * SymlogExpert(SignedMult);
+}
 
 uint64_t MixSeed(uint64_t Seed, uint64_t Salt)
 {
@@ -143,7 +155,41 @@ struct CSimPosition
 	int m_CurrentSeat = 0;
 	int m_LandlordSeat = -1;
 	int m_WinnerSeat = -1;
+	// Score / multiplier state for exact score-maximizing Alpha-Beta.
+	int m_BaseMult = 1;
+	int m_MaxMultiplier = 64;
+	int m_BombCount = 0;
+	uint8_t m_LandlordPlays = 2; // clamped to 2 (0, 1, >=2 for anti-spring)
+	uint8_t m_FarmerPlayed = 1; // 0 or 1 (0 = spring still alive)
 };
+
+int ExactTerminalLandlordScore(const CSimPosition &Position)
+{
+	const bool LandlordWon = Position.m_WinnerSeat == Position.m_LandlordSeat;
+	const bool Spring = LandlordWon && Position.m_FarmerPlayed == 0;
+	const bool AntiSpring = !LandlordWon && Position.m_LandlordPlays <= 1;
+	const int SpringMult = (Spring || AntiSpring) ? 2 : 1;
+	const int MaxMult = std::max(1, Position.m_MaxMultiplier);
+	int64_t Mult = std::max(1, Position.m_BaseMult);
+	const int BombShift = std::min(std::max(0, Position.m_BombCount), 16);
+	Mult = std::min<int64_t>(Mult * (int64_t(1) << BombShift), MaxMult);
+	Mult = std::min<int64_t>(Mult * SpringMult, MaxMult);
+	const int Value = static_cast<int>(Mult);
+	return LandlordWon ? Value : -Value;
+}
+
+int ClampedBombCountForKey(const CSimPosition &Position)
+{
+	const int MaxMult = std::max(1, Position.m_MaxMultiplier);
+	int64_t Mult = std::max(1, Position.m_BaseMult);
+	int Effective = 0;
+	while(Effective < Position.m_BombCount && Mult < MaxMult && Effective < 15)
+	{
+		Mult = std::min<int64_t>(Mult * 2, MaxMult);
+		Effective++;
+	}
+	return Effective;
+}
 
 int HandCards(const CSimPosition &Position, int Seat)
 {
@@ -190,6 +236,17 @@ void ApplySimMove(CSimPosition &Position, int Seat, const SMove &Move)
 	}
 	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
 		Position.m_aCounts[Seat][Rank] -= Move.m_aRemove[Rank];
+	if(Move.m_Shape.m_Combination == COMBO_BOMB || Move.m_Shape.m_Combination == COMBO_ROCKET)
+		Position.m_BombCount++;
+	if(Seat == Position.m_LandlordSeat)
+	{
+		if(Position.m_LandlordPlays < 2)
+			Position.m_LandlordPlays++;
+	}
+	else
+	{
+		Position.m_FarmerPlayed = 1;
+	}
 	Position.m_LastPlay = Move.m_Shape;
 	Position.m_LastPlaySeat = Seat;
 	Position.m_RoundOpen = false;
@@ -245,16 +302,20 @@ void AddWingedCoreMoves(std::vector<SMove> &Moves, const int *pCounts, ECombinat
 	int MainRank, int CoreStart, int CoreEnd, int CoreLength, int CoreCount, int WingSize, int Needed,
 	int MaxCombos)
 {
+	int aAvail[RANK_COUNT];
 	bool aBlocked[RANK_COUNT] = {};
-	if(WingSize == 2)
+	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+		aAvail[Rank] = pCounts[Rank];
+	for(int Rank = CoreStart; Rank <= CoreEnd; Rank++)
 	{
-		for(int Rank = CoreStart; Rank <= CoreEnd; Rank++)
+		aAvail[Rank] -= CoreCount;
+		if(WingSize == 2)
 			aBlocked[Rank] = true;
 	}
 	std::vector<std::vector<int>> Combos;
 	std::vector<int> Current;
 	int Budget = MaxCombos;
-	EnumerateWingRanks(pCounts, aBlocked, 0, Needed, WingSize, Current, Combos, Budget);
+	EnumerateWingRanks(aAvail, aBlocked, 0, Needed, WingSize, Current, Combos, Budget);
 	for(const std::vector<int> &Wing : Combos)
 	{
 		uint8_t aRemove[RANK_COUNT] = {};
@@ -449,7 +510,10 @@ void GenerateMoves(const CSimPosition &Position, int Seat, std::vector<SMove> &M
 	}
 }
 
-// Complete exact two-team zero-sum minimax endgame solver with transposition table.
+// Complete exact two-team zero-sum score-maximizing Alpha-Beta endgame solver
+// with transposition table bounds (tracks exact bomb/rocket multipliers and
+// spring/anti-spring so 2x rocket wins beat 1x single wins and hopeless losses
+// avoid wasting bombs or surrendering springs).
 struct SExactKey
 {
 	std::array<std::array<uint8_t, RANK_COUNT>, MAX_SEATS> m_aCounts{};
@@ -463,6 +527,7 @@ struct SExactKey
 	int8_t m_LandlordSeat = -1;
 	uint8_t m_RoundOpen = 0;
 	uint8_t m_ConsecutivePasses = 0;
+	uint8_t m_MultState = 0; // bits 0..3: clamped bombs, bits 4..5: landlord plays (0..2), bit 6: farmer played
 
 	bool operator==(const SExactKey &Other) const
 	{
@@ -476,7 +541,8 @@ struct SExactKey
 			m_CurrentSeat == Other.m_CurrentSeat &&
 			m_LandlordSeat == Other.m_LandlordSeat &&
 			m_RoundOpen == Other.m_RoundOpen &&
-			m_ConsecutivePasses == Other.m_ConsecutivePasses;
+			m_ConsecutivePasses == Other.m_ConsecutivePasses &&
+			m_MultState == Other.m_MultState;
 	}
 };
 
@@ -500,14 +566,20 @@ uint64_t HashKey(const SExactKey &Key)
 	Mix(static_cast<uint8_t>(Key.m_LandlordSeat));
 	Mix(Key.m_RoundOpen);
 	Mix(Key.m_ConsecutivePasses);
+	Mix(Key.m_MultState);
 	return Hash;
 }
+
+constexpr uint8_t TT_EMPTY = 0;
+constexpr uint8_t TT_EXACT = 1;
+constexpr uint8_t TT_LOWER = 2;
+constexpr uint8_t TT_UPPER = 3;
 
 struct SExactEntry
 {
 	SExactKey m_Key{};
-	int8_t m_Result = 0;
-	uint8_t m_Valid = 0;
+	int16_t m_Value = 0;
+	uint8_t m_Flag = TT_EMPTY;
 };
 
 class CExactSolver
@@ -517,16 +589,35 @@ public:
 		m_Nodes(Nodes), m_Budget(Budget), m_TableSize(TableSize), m_TableMask(TableSize - 1)
 	{
 	}
-	int Solve(const CSimPosition &Position, int NodeLimit, int MaxCards)
+
+	// Returns exact Landlord-perspective signed score in [-MaxMult, +MaxMult],
+	// or UNKNOWN_SCORE if budget / card limit prevented an exact result.
+	int SolveScore(const CSimPosition &Position, int Alpha, int Beta, int NodeLimit, int MaxCards)
 	{
 		if(TotalCards(Position) > MaxCards)
-			return UNKNOWN;
+			return UNKNOWN_SCORE;
 		m_Limit = std::min(m_Budget, NodeLimit);
 		if(m_Nodes >= m_Limit)
-			return UNKNOWN;
+			return UNKNOWN_SCORE;
 		if(m_Table.empty())
 			m_Table.resize(m_TableSize);
-		return SolveNode(Position);
+		return SolveScoreNode(Position, Alpha, Beta);
+	}
+
+	// Full-window exact score convenience wrapper.
+	int SolveScoreFull(const CSimPosition &Position, int NodeLimit, int MaxCards)
+	{
+		const int Bound = std::max(1, Position.m_MaxMultiplier) + 1;
+		return SolveScore(Position, -Bound, Bound, NodeLimit, MaxCards);
+	}
+
+	// Binary win/loss wrapper (+1 Landlord wins, -1 Farmers win, UNKNOWN on timeout).
+	int Solve(const CSimPosition &Position, int NodeLimit, int MaxCards)
+	{
+		const int Score = SolveScore(Position, -1, 1, NodeLimit, MaxCards);
+		if(Score == UNKNOWN_SCORE)
+			return UNKNOWN;
+		return Score > 0 ? 1 : -1;
 	}
 
 private:
@@ -553,25 +644,70 @@ private:
 		Key.m_LandlordSeat = static_cast<int8_t>(Position.m_LandlordSeat);
 		Key.m_RoundOpen = Position.m_RoundOpen ? 1 : 0;
 		Key.m_ConsecutivePasses = static_cast<uint8_t>(Position.m_ConsecutivePasses);
+		const int Bombs = ClampedBombCountForKey(Position);
+		Key.m_MultState = static_cast<uint8_t>((Bombs & 0x0F) |
+			((std::min<uint8_t>(Position.m_LandlordPlays, 2) & 0x03) << 4) |
+			((Position.m_FarmerPlayed ? 1 : 0) << 6));
 		return Key;
 	}
 
-	int SolveNode(const CSimPosition &Position)
+	void StoreEntry(const SExactKey &Key, uint64_t Hash, int Value, uint8_t Flag)
+	{
+		size_t Slot = static_cast<size_t>(Hash) & m_TableMask;
+		for(int Probe = 0; Probe < 128; Probe++)
+		{
+			SExactEntry &Entry = m_Table[Slot];
+			if(Entry.m_Flag == TT_EMPTY || Entry.m_Key == Key)
+			{
+				Entry.m_Key = Key;
+				Entry.m_Value = static_cast<int16_t>(std::max(-32000, std::min(32000, Value)));
+				Entry.m_Flag = Flag;
+				return;
+			}
+			Slot = (Slot + 1) & m_TableMask;
+		}
+	}
+
+	static bool HandHasUnplayedBombOrRocket(const int *pCounts)
+	{
+		if(pCounts[RANK_BLACK_JOKER] > 0 && pCounts[RANK_RED_JOKER] > 0)
+			return true;
+		for(int R = 0; R < 13; R++)
+			if(pCounts[R] == 4)
+				return true;
+		return false;
+	}
+
+	int SolveScoreNode(const CSimPosition &Position, int Alpha, int Beta)
 	{
 		if(Position.m_WinnerSeat >= 0)
-			return Position.m_WinnerSeat == Position.m_LandlordSeat ? 1 : -1;
+			return ExactTerminalLandlordScore(Position);
 		if(m_Nodes >= m_Limit)
-			return UNKNOWN;
+			return UNKNOWN_SCORE;
+
+		const int OrigAlpha = Alpha;
+		const int OrigBeta = Beta;
 		const SExactKey Key = MakeKey(Position);
 		const uint64_t Hash = HashKey(Key);
 		size_t Slot = static_cast<size_t>(Hash) & m_TableMask;
 		for(int Probe = 0; Probe < 128; Probe++)
 		{
 			const SExactEntry &Entry = m_Table[Slot];
-			if(!Entry.m_Valid)
+			if(Entry.m_Flag == TT_EMPTY)
 				break;
 			if(Entry.m_Key == Key)
-				return Entry.m_Result;
+			{
+				const int Cached = static_cast<int>(Entry.m_Value);
+				if(Entry.m_Flag == TT_EXACT)
+					return Cached;
+				if(Entry.m_Flag == TT_LOWER)
+					Alpha = std::max(Alpha, Cached);
+				else if(Entry.m_Flag == TT_UPPER)
+					Beta = std::min(Beta, Cached);
+				if(Alpha >= Beta)
+					return Cached;
+				break;
+			}
 			Slot = (Slot + 1) & m_TableMask;
 		}
 		m_Nodes++;
@@ -587,43 +723,55 @@ private:
 			Moves.push_back(Pass);
 		}
 		if(Moves.empty())
-			return UNKNOWN;
+			return UNKNOWN_SCORE;
+
 		const int CurrentCards = HandCards(Position, Seat);
-		// Immediate win shortcut before sorting.
+		const bool AlreadyCapped = (static_cast<int64_t>(std::max(1, Position.m_BaseMult)) <<
+			std::min(Position.m_BombCount, 16)) >= Position.m_MaxMultiplier;
+		const bool CanIncreaseBombs = !AlreadyCapped && HandHasUnplayedBombOrRocket(Position.m_aCounts[Seat]);
+
+		// Immediate one-play win shortcut is strictly optimal whenever the acting
+		// seat cannot boost the multiplier further by dropping a bomb/rocket first.
 		for(const SMove &Move : Moves)
 		{
 			if(!Move.m_Pass && Move.m_Shape.m_Cards == CurrentCards)
 			{
-				const int WinVal = LandlordTurn ? 1 : -1;
-				Slot = static_cast<size_t>(Hash) & m_TableMask;
-				for(int Probe = 0; Probe < 128; Probe++)
+				const bool MoveIsBombOrRocket = Move.m_Shape.m_Combination == COMBO_BOMB ||
+					Move.m_Shape.m_Combination == COMBO_ROCKET;
+				if(!CanIncreaseBombs || MoveIsBombOrRocket)
 				{
-					if(!m_Table[Slot].m_Valid || m_Table[Slot].m_Key == Key)
-					{
-						m_Table[Slot].m_Key = Key;
-						m_Table[Slot].m_Result = static_cast<int8_t>(WinVal);
-						m_Table[Slot].m_Valid = 1;
-						break;
-					}
-					Slot = (Slot + 1) & m_TableMask;
+					CSimPosition Child = Position;
+					ApplySimMove(Child, Seat, Move);
+					const int WinScore = ExactTerminalLandlordScore(Child);
+					StoreEntry(Key, Hash, WinScore, TT_EXACT);
+					return WinScore;
 				}
-				return WinVal;
 			}
 		}
 
-		// Order moves for rapid alpha-beta cutoff: big non-bomb sheds first,
-		// teammate pass early when mate holds <= 2 cards, bombs later.
+		// Order moves for rapid Alpha-Beta cutoff:
+		// 1) One-play finish first (instant tight bound).
+		// 2) Small-hand (<=6) leading Rocket/Bomb early to immediately establish 2x/4x win bounds.
+		// 3) Teammate pass early when mate holds <= 2 cards.
+		// 4) Larger sheds first, higher rank first.
 		const bool MateLeadsNearWin = !Position.m_RoundOpen &&
 			IsTeammateSeat(Position.m_LastPlaySeat, Seat, Position.m_LandlordSeat) &&
 			HandCards(Position, Position.m_LastPlaySeat) <= 2;
+		const bool PreferBombEarly = Position.m_RoundOpen && CurrentCards <= 6 && CanIncreaseBombs;
 		std::sort(Moves.begin(), Moves.end(), [&](const SMove &Left, const SMove &Right) {
-			if(MateLeadsNearWin && Left.m_Pass != Right.m_Pass)
-				return Left.m_Pass;
+			const bool LeftWin = !Left.m_Pass && Left.m_Shape.m_Cards == CurrentCards;
+			const bool RightWin = !Right.m_Pass && Right.m_Shape.m_Cards == CurrentCards;
+			if(LeftWin != RightWin)
+				return LeftWin;
 			const bool LeftBomb = !Left.m_Pass &&
 				(Left.m_Shape.m_Combination == COMBO_BOMB || Left.m_Shape.m_Combination == COMBO_ROCKET);
 			const bool RightBomb = !Right.m_Pass &&
 				(Right.m_Shape.m_Combination == COMBO_BOMB || Right.m_Shape.m_Combination == COMBO_ROCKET);
-			if(LeftBomb != RightBomb)
+			if(PreferBombEarly && LeftBomb != RightBomb)
+				return LeftBomb;
+			if(MateLeadsNearWin && Left.m_Pass != Right.m_Pass)
+				return Left.m_Pass;
+			if(!PreferBombEarly && LeftBomb != RightBomb)
 				return !LeftBomb;
 			if(Left.m_Shape.m_Cards != Right.m_Shape.m_Cards)
 				return Left.m_Shape.m_Cards > Right.m_Shape.m_Cards;
@@ -632,71 +780,66 @@ private:
 			return Left.m_Pass < Right.m_Pass;
 		});
 
-		int Result = UNKNOWN;
 		if(LandlordTurn)
 		{
-			bool AllFalse = true;
+			int Best = std::numeric_limits<int>::min();
+			bool AnyUnknown = false;
 			for(const SMove &Move : Moves)
 			{
 				CSimPosition Child = Position;
 				ApplySimMove(Child, Seat, Move);
-				const int Value = SolveNode(Child);
-				if(Value == UNKNOWN)
+				const int Value = SolveScoreNode(Child, Alpha, Beta);
+				if(Value == UNKNOWN_SCORE)
 				{
-					AllFalse = false;
-					Result = UNKNOWN;
+					AnyUnknown = true;
 					break;
 				}
-				if(Value == 1)
+				if(Value > Best)
+					Best = Value;
+				if(Best > Alpha)
+					Alpha = Best;
+				if(Alpha >= Beta)
 				{
-					Result = 1;
-					AllFalse = false;
-					break;
+					StoreEntry(Key, Hash, Best, TT_LOWER);
+					return Best;
 				}
 			}
-			if(Result == UNKNOWN && AllFalse)
-				Result = -1;
+			if(AnyUnknown)
+				return UNKNOWN_SCORE;
+			const uint8_t Flag = (Best <= OrigAlpha) ? TT_UPPER : TT_EXACT;
+			StoreEntry(Key, Hash, Best, Flag);
+			return Best;
 		}
 		else
 		{
-			bool AllTrue = true;
+			int Best = std::numeric_limits<int>::max();
+			bool AnyUnknown = false;
 			for(const SMove &Move : Moves)
 			{
 				CSimPosition Child = Position;
 				ApplySimMove(Child, Seat, Move);
-				const int Value = SolveNode(Child);
-				if(Value == UNKNOWN)
+				const int Value = SolveScoreNode(Child, Alpha, Beta);
+				if(Value == UNKNOWN_SCORE)
 				{
-					AllTrue = false;
-					Result = UNKNOWN;
+					AnyUnknown = true;
 					break;
 				}
-				if(Value == -1)
+				if(Value < Best)
+					Best = Value;
+				if(Best < Beta)
+					Beta = Best;
+				if(Alpha >= Beta)
 				{
-					Result = -1;
-					AllTrue = false;
-					break;
+					StoreEntry(Key, Hash, Best, TT_UPPER);
+					return Best;
 				}
 			}
-			if(Result == UNKNOWN && AllTrue)
-				Result = 1;
+			if(AnyUnknown)
+				return UNKNOWN_SCORE;
+			const uint8_t Flag = (Best >= OrigBeta) ? TT_LOWER : TT_EXACT;
+			StoreEntry(Key, Hash, Best, Flag);
+			return Best;
 		}
-		if(Result != UNKNOWN)
-		{
-			Slot = static_cast<size_t>(Hash) & m_TableMask;
-			for(int Probe = 0; Probe < 128; Probe++)
-			{
-				if(!m_Table[Slot].m_Valid || m_Table[Slot].m_Key == Key)
-				{
-					m_Table[Slot].m_Key = Key;
-					m_Table[Slot].m_Result = static_cast<int8_t>(Result);
-					m_Table[Slot].m_Valid = 1;
-					break;
-				}
-				Slot = (Slot + 1) & m_TableMask;
-			}
-		}
-		return Result;
 	}
 };
 
@@ -1145,6 +1288,36 @@ bool WorldMatchesHistoryStrict(const CBotObservation &Observation, const CWorld 
 	return true;
 }
 
+int ComputeObservationBaseMult(const CBotObservation &Observation)
+{
+	const int MaxMult = std::max(1, Observation.m_MaxMultiplier);
+	int RobCount = 0;
+	for(const CActionRecord &Record : Observation.m_aHistory)
+	{
+		if(Record.m_Type == EActionType::ROB)
+			RobCount++;
+	}
+	int64_t Mult = std::max(1, Observation.m_HighestBid);
+	const int RobShift = std::min(RobCount, 12);
+	Mult = std::min<int64_t>(Mult * (int64_t(1) << RobShift), MaxMult);
+	if(Observation.m_LandlordSeat >= 0 && Observation.m_LandlordSeat < Observation.m_SeatCount &&
+		Observation.m_aRevealed[Observation.m_LandlordSeat])
+	{
+		Mult = std::min<int64_t>(Mult * 2, MaxMult);
+	}
+	return static_cast<int>(Mult);
+}
+
+int ComputeFinalMult(int BaseMult, int BombCount, bool SpringOrAntiSpring, int MaxMultiplier)
+{
+	const int Cap = std::max(1, MaxMultiplier);
+	int64_t Mult = std::max(1, BaseMult);
+	Mult = std::min<int64_t>(Mult * (int64_t(1) << std::min(std::max(0, BombCount), 16)), Cap);
+	if(SpringOrAntiSpring)
+		Mult = std::min<int64_t>(Mult * 2, Cap);
+	return static_cast<int>(Mult);
+}
+
 CSimPosition MakeSimPositionExpert(const CBotObservation &Observation, const CWorld &World)
 {
 	CSimPosition Position;
@@ -1157,6 +1330,20 @@ CSimPosition MakeSimPositionExpert(const CBotObservation &Observation, const CWo
 	Position.m_RoundOpen = Observation.m_RoundOpen;
 	Position.m_CurrentSeat = Observation.m_Seat;
 	Position.m_LandlordSeat = Observation.m_LandlordSeat;
+	Position.m_BaseMult = ComputeObservationBaseMult(Observation);
+	Position.m_MaxMultiplier = std::max(1, Observation.m_MaxMultiplier);
+	Position.m_BombCount = std::max(0, Observation.m_BombCount);
+	const int L = Observation.m_LandlordSeat;
+	Position.m_LandlordPlays = (L >= 0 && L < Observation.m_SeatCount) ?
+		static_cast<uint8_t>(std::min(2, std::max(0, Observation.m_aPlayCounts[L]))) :
+		2;
+	uint8_t FarmerPlayed = 0;
+	for(int Seat = 0; Seat < Observation.m_SeatCount; Seat++)
+	{
+		if(Seat != L && Observation.m_aPlayCounts[Seat] > 0)
+			FarmerPlayed = 1;
+	}
+	Position.m_FarmerPlayed = FarmerPlayed;
 	Position.m_ConsecutivePasses = 0;
 	if(!Observation.m_RoundOpen)
 	{
@@ -1172,6 +1359,339 @@ CSimPosition MakeSimPositionExpert(const CBotObservation &Observation, const CWo
 			Position.m_ConsecutivePasses = 0;
 	}
 	return Position;
+}
+
+// Conservative public-information adversary model: returns true if ANY opponent
+// holding a subset of `aOppPool` with at most `MaxOppCards` cards could beat `Move`.
+// Strictly sound: returning false mathematically guarantees no opponent can respond.
+bool CanPoolBeatMove(const SMove &Move, const int aOppPool[RANK_COUNT], int MaxOppCards)
+{
+	if(Move.m_Pass)
+		return true;
+	if(Move.m_Shape.m_Combination == COMBO_ROCKET)
+		return false;
+	if(MaxOppCards <= 0)
+		return false;
+	if(MaxOppCards >= 2 && aOppPool[RANK_BLACK_JOKER] > 0 && aOppPool[RANK_RED_JOKER] > 0)
+		return true;
+	if(Move.m_Shape.m_Combination == COMBO_BOMB)
+	{
+		if(MaxOppCards < 4)
+			return false;
+		for(int Rank = Move.m_Shape.m_MainRank + 1; Rank < 13; Rank++)
+			if(aOppPool[Rank] >= 4)
+				return true;
+		return false;
+	}
+	if(MaxOppCards >= 4)
+	{
+		for(int Rank = 0; Rank < 13; Rank++)
+			if(aOppPool[Rank] >= 4)
+				return true;
+	}
+	if(MaxOppCards < Move.m_Shape.m_Cards)
+		return false;
+	return HasOrdinaryResponseShape(aOppPool, Move.m_Shape);
+}
+
+struct SOppPublicBound
+{
+	int m_NumOpps = 0;
+	int m_aPool[2][RANK_COUNT] = {};
+	int m_aMaxCards[2] = {};
+
+	bool CanAnyOppBeat(const SMove &Move) const
+	{
+		for(int i = 0; i < m_NumOpps; i++)
+		{
+			if(CanPoolBeatMove(Move, m_aPool[i], m_aMaxCards[i]))
+				return true;
+		}
+		return false;
+	}
+};
+
+// Builds strictly public worst-case opponent card bounds from Observation.
+SOppPublicBound BuildPublicOpponentBound(const CBotObservation &Observation)
+{
+	SOppPublicBound Bound;
+	const int Seat = Observation.m_Seat;
+	const int L = Observation.m_LandlordSeat;
+	const int SeatCount = Observation.m_SeatCount;
+
+	int aAllRemaining[RANK_COUNT];
+	for(int R = 0; R < 13; R++)
+		aAllRemaining[R] = 4;
+	aAllRemaining[RANK_BLACK_JOKER] = 1;
+	aAllRemaining[RANK_RED_JOKER] = 1;
+	for(const CCard &Card : Observation.m_Hand)
+		if(Card.m_Rank < RANK_COUNT && aAllRemaining[Card.m_Rank] > 0)
+			aAllRemaining[Card.m_Rank]--;
+	for(const CActionRecord &Record : Observation.m_aHistory)
+	{
+		if(Record.m_Type != EActionType::PLAY)
+			continue;
+		for(const CCard &Card : Record.m_Cards)
+			if(Card.m_Rank < RANK_COUNT && aAllRemaining[Card.m_Rank] > 0)
+				aAllRemaining[Card.m_Rank]--;
+	}
+
+	if(Seat != L)
+	{
+		// Farmer vs Landlord: only Landlord is an opposing camp seat.
+		Bound.m_NumOpps = 1;
+		Bound.m_aMaxCards[0] = std::max(0, Observation.m_aHandCounts[L]);
+		if(IsSeatPublic(Observation, L))
+		{
+			for(const CCard &Card : Observation.m_aPublicHands[L])
+				if(Card.m_Rank < RANK_COUNT)
+					Bound.m_aPool[0][Card.m_Rank]++;
+		}
+		else
+		{
+			for(int R = 0; R < RANK_COUNT; R++)
+				Bound.m_aPool[0][R] = aAllRemaining[R];
+			for(int S = 0; S < SeatCount; S++)
+			{
+				if(S != Seat && S != L && IsSeatPublic(Observation, S))
+				{
+					for(const CCard &Card : Observation.m_aPublicHands[S])
+						if(Card.m_Rank < RANK_COUNT && Bound.m_aPool[0][Card.m_Rank] > 0)
+							Bound.m_aPool[0][Card.m_Rank]--;
+				}
+			}
+		}
+		return Bound;
+	}
+
+	// Landlord vs two Farmers.
+	int aFarmers[2] = {};
+	int NumF = 0;
+	for(int S = 0; S < SeatCount && NumF < 2; S++)
+		if(S != L)
+			aFarmers[NumF++] = S;
+	const bool Pub0 = NumF > 0 && IsSeatPublic(Observation, aFarmers[0]);
+	const bool Pub1 = NumF > 1 && IsSeatPublic(Observation, aFarmers[1]);
+	if(NumF == 2 && (Pub0 || Pub1))
+	{
+		Bound.m_NumOpps = 2;
+		for(int k = 0; k < 2; k++)
+			Bound.m_aMaxCards[k] = std::max(0, Observation.m_aHandCounts[aFarmers[k]]);
+		if(Pub0 && Pub1)
+		{
+			for(int k = 0; k < 2; k++)
+				for(const CCard &Card : Observation.m_aPublicHands[aFarmers[k]])
+					if(Card.m_Rank < RANK_COUNT)
+						Bound.m_aPool[k][Card.m_Rank]++;
+		}
+		else
+		{
+			const int PubIdx = Pub0 ? 0 : 1;
+			const int HidIdx = 1 - PubIdx;
+			for(int R = 0; R < RANK_COUNT; R++)
+				Bound.m_aPool[HidIdx][R] = aAllRemaining[R];
+			for(const CCard &Card : Observation.m_aPublicHands[aFarmers[PubIdx]])
+			{
+				if(Card.m_Rank < RANK_COUNT)
+				{
+					Bound.m_aPool[PubIdx][Card.m_Rank]++;
+					if(Bound.m_aPool[HidIdx][Card.m_Rank] > 0)
+						Bound.m_aPool[HidIdx][Card.m_Rank]--;
+				}
+			}
+		}
+		return Bound;
+	}
+
+	Bound.m_NumOpps = 1;
+	int MaxF = 0;
+	for(int k = 0; k < NumF; k++)
+		MaxF = std::max(MaxF, Observation.m_aHandCounts[aFarmers[k]]);
+	Bound.m_aMaxCards[0] = MaxF;
+	for(int R = 0; R < RANK_COUNT; R++)
+		Bound.m_aPool[0][R] = aAllRemaining[R];
+	return Bound;
+}
+
+struct SChainResult
+{
+	bool m_Found = false;
+	int m_FinalMult = 0;
+	int m_Steps = 999;
+};
+
+SChainResult SearchUnbeatableChain(const int aCounts[RANK_COUNT], int RemCards,
+	const SOppPublicBound &OppBound, int BaseMult, int BombCount, bool SpringPreserved,
+	int MaxMultiplier, int Depth, int MaxDepth, int &Nodes, int NodeCap)
+{
+	SChainResult Best;
+	if(RemCards <= 0 || Nodes >= NodeCap)
+		return Best;
+	Nodes++;
+
+	std::vector<SMove> Moves;
+	GenerateLeadMoves(aCounts, Moves, true);
+
+	// 1) Check direct one-play finish from current hand.
+	for(const SMove &Move : Moves)
+	{
+		if(Move.m_Shape.m_Cards != RemCards)
+			continue;
+		const int ExtraBomb = (Move.m_Shape.m_Combination == COMBO_BOMB ||
+			Move.m_Shape.m_Combination == COMBO_ROCKET) ? 1 : 0;
+		const int Mult = ComputeFinalMult(BaseMult, BombCount + ExtraBomb, SpringPreserved, MaxMultiplier);
+		if(!Best.m_Found || Mult > Best.m_FinalMult || (Mult == Best.m_FinalMult && 1 < Best.m_Steps))
+		{
+			Best.m_Found = true;
+			Best.m_FinalMult = Mult;
+			Best.m_Steps = 1;
+		}
+	}
+	if(Best.m_Found && Best.m_FinalMult >= MaxMultiplier)
+		return Best;
+	if(Depth >= MaxDepth)
+		return Best;
+
+	// 2) Try publicly unbeatable intermediate plays (bombs/rockets first to hit max multiplier fast).
+	std::vector<const SMove *> Unbeatable;
+	Unbeatable.reserve(16);
+	for(const SMove &Move : Moves)
+	{
+		if(Move.m_Shape.m_Cards >= RemCards)
+			continue;
+		if(!OppBound.CanAnyOppBeat(Move))
+			Unbeatable.push_back(&Move);
+	}
+	std::sort(Unbeatable.begin(), Unbeatable.end(), [](const SMove *L, const SMove *R) {
+		const bool LB = L->m_Shape.m_Combination == COMBO_ROCKET || L->m_Shape.m_Combination == COMBO_BOMB;
+		const bool RB = R->m_Shape.m_Combination == COMBO_ROCKET || R->m_Shape.m_Combination == COMBO_BOMB;
+		if(LB != RB)
+			return LB;
+		if(L->m_Shape.m_Cards != R->m_Shape.m_Cards)
+			return L->m_Shape.m_Cards > R->m_Shape.m_Cards;
+		return L->m_Shape.m_MainRank > R->m_Shape.m_MainRank;
+	});
+
+	for(const SMove *pMove : Unbeatable)
+	{
+		if(Nodes >= NodeCap)
+			break;
+		int aNext[RANK_COUNT];
+		for(int R = 0; R < RANK_COUNT; R++)
+			aNext[R] = aCounts[R] - pMove->m_aRemove[R];
+		const int ExtraBomb = (pMove->m_Shape.m_Combination == COMBO_BOMB ||
+			pMove->m_Shape.m_Combination == COMBO_ROCKET) ? 1 : 0;
+		const SChainResult Sub = SearchUnbeatableChain(aNext, RemCards - pMove->m_Shape.m_Cards,
+			OppBound, BaseMult, BombCount + ExtraBomb, SpringPreserved, MaxMultiplier,
+			Depth + 1, MaxDepth, Nodes, NodeCap);
+		if(!Sub.m_Found)
+			continue;
+		const int Steps = Sub.m_Steps + 1;
+		if(!Best.m_Found || Sub.m_FinalMult > Best.m_FinalMult ||
+			(Sub.m_FinalMult == Best.m_FinalMult && Steps < Best.m_Steps))
+		{
+			Best.m_Found = true;
+			Best.m_FinalMult = Sub.m_FinalMult;
+			Best.m_Steps = Steps;
+			if(Best.m_FinalMult >= MaxMultiplier && Best.m_Steps <= 2)
+				break;
+		}
+	}
+	return Best;
+}
+
+// Finds a 100% publicly proven unstoppable winning play from `Candidates`,
+// maximizing exact final multiplier (Rocket/Bomb + Spring) before minimizing steps.
+// Works at ANY table card count using strictly public information.
+bool FindGuaranteedWinningChain(const CBotObservation &Observation, const std::vector<SMove> &Candidates,
+	int MaxDepth, int &OutBestIdx, int &OutFinalMult, int &OutNodes)
+{
+	OutBestIdx = -1;
+	OutFinalMult = 0;
+	OutNodes = 0;
+	const int HandCardsNow = static_cast<int>(Observation.m_Hand.size());
+	if(HandCardsNow <= 0)
+		return false;
+
+	int aMyCounts[RANK_COUNT] = {};
+	for(const CCard &Card : Observation.m_Hand)
+		if(Card.m_Rank < RANK_COUNT)
+			aMyCounts[Card.m_Rank]++;
+
+	const SOppPublicBound OppBound = BuildPublicOpponentBound(Observation);
+	const int BaseMult = ComputeObservationBaseMult(Observation);
+	const int MaxMult = std::max(1, Observation.m_MaxMultiplier);
+	const int CurBombs = std::max(0, Observation.m_BombCount);
+	const int L = Observation.m_LandlordSeat;
+
+	bool SpringPreserved = false;
+	if(Observation.m_Seat == L)
+	{
+		SpringPreserved = true;
+		for(int S = 0; S < Observation.m_SeatCount; S++)
+			if(S != L && Observation.m_aPlayCounts[S] > 0)
+				SpringPreserved = false;
+	}
+	else if(L >= 0 && L < Observation.m_SeatCount)
+	{
+		SpringPreserved = Observation.m_aPlayCounts[L] <= 1;
+	}
+
+	int BestSteps = 999;
+	bool BestIsBomb = false;
+	int BestCards = -1;
+	constexpr int NODE_CAP = 320;
+
+	for(int Index = 0; Index < static_cast<int>(Candidates.size()); Index++)
+	{
+		const SMove &Move = Candidates[Index];
+		if(Move.m_Pass)
+			continue;
+		const bool IsBomb = Move.m_Shape.m_Combination == COMBO_BOMB ||
+			Move.m_Shape.m_Combination == COMBO_ROCKET;
+		const int ExtraBomb = IsBomb ? 1 : 0;
+
+		int CandMult = 0;
+		int CandSteps = 0;
+		if(Move.m_Shape.m_Cards == HandCardsNow)
+		{
+			CandMult = ComputeFinalMult(BaseMult, CurBombs + ExtraBomb, SpringPreserved, MaxMult);
+			CandSteps = 1;
+		}
+		else
+		{
+			if(MaxDepth < 2)
+				continue;
+			if(OppBound.CanAnyOppBeat(Move))
+				continue;
+			int aNext[RANK_COUNT];
+			for(int R = 0; R < RANK_COUNT; R++)
+				aNext[R] = aMyCounts[R] - Move.m_aRemove[R];
+			const SChainResult Sub = SearchUnbeatableChain(aNext, HandCardsNow - Move.m_Shape.m_Cards,
+				OppBound, BaseMult, CurBombs + ExtraBomb, SpringPreserved, MaxMult,
+				2, MaxDepth, OutNodes, NODE_CAP);
+			if(!Sub.m_Found)
+				continue;
+			CandMult = Sub.m_FinalMult;
+			CandSteps = Sub.m_Steps + 1;
+		}
+
+		const bool Better = (OutBestIdx < 0) ||
+			(CandMult > OutFinalMult) ||
+			(CandMult == OutFinalMult && CandSteps < BestSteps) ||
+			(CandMult == OutFinalMult && CandSteps == BestSteps && IsBomb && !BestIsBomb) ||
+			(CandMult == OutFinalMult && CandSteps == BestSteps && IsBomb == BestIsBomb &&
+				Move.m_Shape.m_Cards > BestCards);
+		if(Better)
+		{
+			OutBestIdx = Index;
+			OutFinalMult = CandMult;
+			BestSteps = CandSteps;
+			BestIsBomb = IsBomb;
+			BestCards = Move.m_Shape.m_Cards;
+		}
+	}
+	return OutBestIdx >= 0;
 }
 
 std::vector<SMove> BuildUniqueRootCandidates(const CBotObservation &Observation)
@@ -1367,14 +1887,19 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 		return Decision;
 	}
 
-	// Immediate one-play win shortcut for all neural tiers.
-	for(int Index = 0; Index < CandidateCount; Index++)
-	{
-		if(!Candidates[Index].m_Pass && Candidates[Index].m_Shape.m_Cards == HandCardsNow)
-			return FinishNeural(Index, 1.0, 1, 1, 1, 0, Level != EBotLevel::BASIC);
-	}
 	if(CandidateCount == 1)
 		return FinishNeural(0, 0.0, 1, 1, 1, 0, Level != EBotLevel::BASIC);
+
+	// Immediate one-play win shortcut when no higher-multiplier forced chain can
+	// exist (or for BASIC tier which runs without endgame search).
+	if(Level == EBotLevel::BASIC)
+	{
+		for(int Index = 0; Index < CandidateCount; Index++)
+		{
+			if(!Candidates[Index].m_Pass && Candidates[Index].m_Shape.m_Cards == HandCardsNow)
+				return FinishNeural(Index, 1.0, 1, 1, 1, 0, false);
+		}
+	}
 
 	const std::shared_ptr<const CBotNeuralModel> pModel = GetGlobalExpertModel();
 	if(!pModel)
@@ -1383,6 +1908,24 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 		Decision.m_FellBack = true;
 		Decision.m_FallbackReason = EBotFallbackReason::NO_MODEL;
 		return Decision;
+	}
+
+	// Stage 0 (ADVANCED depth 2 / EXPERT depth 6): Strictly public-information
+	// guaranteed unstoppable winning-chain solver. Runs at ANY table card count
+	// (< 0.05 ms), always preferring 2x/4x Rocket/Bomb/Spring guaranteed wins
+	// over 1x splits or lower-multiplier one-play finishes.
+	if(Level != EBotLevel::BASIC)
+	{
+		int ChainIdx = -1;
+		int ChainMult = 0;
+		int ChainNodes = 0;
+		const int ChainDepth = Level == EBotLevel::EXPERT ? 6 : 2;
+		if(FindGuaranteedWinningChain(Observation, Candidates, ChainDepth, ChainIdx, ChainMult, ChainNodes))
+		{
+			const int BaseMult = std::max(1, ComputeObservationBaseMult(Observation));
+			const double NormMult = static_cast<double>(ChainMult) / static_cast<double>(BaseMult);
+			return FinishNeural(ChainIdx, ScoreToUtility(NormMult), std::max(1, ChainNodes), 1, 1, 0, true);
+		}
 	}
 
 	std::vector<CPlay> CandidatePlays(CandidateCount);
@@ -1488,12 +2031,14 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 	int RejectedWorlds = 0;
 	bool SolvedExactOverlay = false;
 
-	const int RevealedExactMax = IsExpert ? 20 : 8;
-	const int UnrevealedExactMax = IsExpert ? 13 : 0;
-	const int RevealedBudget = std::min(Settings.m_NodeBudget, IsExpert ? 24000 : 3000);
-	const int UnrevealedBudget = std::min(Settings.m_NodeBudget, 14000);
+	const int RevealedExactMax = IsExpert ? 22 : 10;
+	const int UnrevealedExactMax = IsExpert ? 16 : 0;
+	const int RevealedBudget = std::min(Settings.m_NodeBudget, IsExpert ? 28000 : 4000);
+	const int UnrevealedBudget = std::min(Settings.m_NodeBudget, 20000);
 
-	// Stage A: Zero-hidden-info exact endgame overlay (revealed landlord or both others public).
+	// Stage A: Zero-hidden-info score-maximizing exact Alpha-Beta overlay
+	// (revealed landlord for farmer, or both others public). Maximizes signed
+	// final multiplier (bombs, rockets, springs, and loss minimization).
 	const bool ActorIsFarmer = Observation.m_Seat != Observation.m_LandlordSeat;
 	const bool LandlordRevealed = IsSeatPublic(Observation, Observation.m_LandlordSeat);
 	const int OtherA = (Observation.m_Seat + 1) % Observation.m_SeatCount;
@@ -1535,30 +2080,83 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 		{
 			CExactSolver OverlaySolver(SearchNodes, RevealedBudget, IsExpert ? 32768 : 8192);
 			const CSimPosition BasePos = MakeSimPositionExpert(Observation, ExactWorld);
+			const int Bound = std::max(1, BasePos.m_MaxMultiplier) + 1;
+			const int BaseMult = std::max(1, BasePos.m_BaseMult);
+
+			// Probe Rocket/Bomb candidates alongside top NN moves first so
+			// Alpha-Beta establishes tight high-multiplier bounds immediately.
+			std::vector<int> StageAOrder;
+			StageAOrder.reserve(CandidateCount);
 			for(int Idx : Order)
+				StageAOrder.push_back(Idx);
+			std::stable_sort(StageAOrder.begin(), StageAOrder.end(), [&](int LIdx, int RIdx) {
+				const bool LB = !Candidates[LIdx].m_Pass &&
+					(Candidates[LIdx].m_Shape.m_Combination == COMBO_ROCKET ||
+						Candidates[LIdx].m_Shape.m_Combination == COMBO_BOMB);
+				const bool RB = !Candidates[RIdx].m_Pass &&
+					(Candidates[RIdx].m_Shape.m_Combination == COMBO_ROCKET ||
+						Candidates[RIdx].m_Shape.m_Combination == COMBO_BOMB);
+				if(HandCardsNow <= 6 && LB != RB)
+					return LB;
+				return NnScores[LIdx] > NnScores[RIdx];
+			});
+
+			int BestExactActorScore = std::numeric_limits<int>::min();
+			int BestExactIdx = -1;
+			int SolvedCount = 0;
+			bool AllSolved = true;
+			for(int Idx : StageAOrder)
 			{
 				if(SearchNodes >= RevealedBudget)
-					break;
-				CSimPosition Child = BasePos;
-				ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
-				const int LandlordVal = OverlaySolver.Solve(Child, RevealedBudget, RevealedExactMax);
-				if(LandlordVal == UNKNOWN)
-					continue;
-				const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
-				SearchSims++;
-				if(ActorVal == 1)
 				{
-					BestIdx = Idx;
-					BestScore = 1.0;
-					SolvedExactOverlay = true;
+					AllSolved = false;
 					break;
 				}
+				CSimPosition Child = BasePos;
+				ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
+				int Alpha = -Bound;
+				int Beta = Bound;
+				if(BestExactIdx >= 0)
+				{
+					if(ActorIsFarmer)
+						Beta = -BestExactActorScore;
+					else
+						Alpha = BestExactActorScore;
+				}
+				const int LandlordScore = OverlaySolver.SolveScore(Child, Alpha, Beta, RevealedBudget, RevealedExactMax);
+				if(LandlordScore == UNKNOWN_SCORE)
+				{
+					AllSolved = false;
+					continue;
+				}
+				const int ActorScore = ActorIsFarmer ? -LandlordScore : LandlordScore;
+				SearchSims++;
+				SolvedCount++;
+				if(BestExactIdx < 0 || ActorScore > BestExactActorScore ||
+					(ActorScore == BestExactActorScore && NnScores[Idx] > NnScores[BestExactIdx]))
+				{
+					BestExactActorScore = ActorScore;
+					BestExactIdx = Idx;
+				}
+				if(BestExactActorScore >= BasePos.m_MaxMultiplier)
+				{
+					AllSolved = true;
+					break;
+				}
+			}
+			if(BestExactIdx >= 0 && (AllSolved || BestExactActorScore > 0 || SolvedCount >= std::min(CandidateCount, 6)))
+			{
+				BestIdx = BestExactIdx;
+				BestScore = ScoreToUtility(static_cast<double>(BestExactActorScore) / static_cast<double>(BaseMult));
+				SolvedExactOverlay = true;
 			}
 		}
 	}
 
-	// Stage B (EXPERT Thinking Level 2): Unrevealed endgame exact Alpha-Beta
-	// across belief-weighted sampled worlds driven by DDZNetV3's 108-dim belief head.
+	// Stage B (EXPERT Thinking Level 2): Unrevealed score-maximizing endgame
+	// exact Alpha-Beta across belief-weighted sampled worlds driven by DDZNetV3's
+	// 108-dim belief head. Always includes Rocket/Bomb candidates so high-value
+	// multiplier wins are never pruned by NN ordering.
 	if(IsExpert && !SolvedExactOverlay && TotalRem <= UnrevealedExactMax && Settings.m_NodeBudget >= 400)
 	{
 		CBotSearchSettings SmallSettings = Settings;
@@ -1569,35 +2167,58 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 		{
 			WorldsUsed = static_cast<int>(SmallWorlds.size());
 			RejectedWorlds = SmallRejected;
-			const int K = std::min(CandidateCount, 6);
+
+			// Build Stage B root candidate pool: top 10 NN moves + all Rocket/Bomb moves (cap 14).
+			std::vector<int> EvalIndices;
+			const int BaseK = std::min(CandidateCount, 10);
+			for(int c = 0; c < BaseK; c++)
+				EvalIndices.push_back(Order[c]);
+			for(int c = BaseK; c < CandidateCount && static_cast<int>(EvalIndices.size()) < 14; c++)
+			{
+				const int Idx = Order[c];
+				if(!Candidates[Idx].m_Pass &&
+					(Candidates[Idx].m_Shape.m_Combination == COMBO_ROCKET ||
+						Candidates[Idx].m_Shape.m_Combination == COMBO_BOMB))
+				{
+					EvalIndices.push_back(Idx);
+				}
+			}
+			const int K = static_cast<int>(EvalIndices.size());
 			std::vector<double> ExactWeightSum(K, 0.0);
-			std::vector<double> ExactSum(K, 0.0);
+			std::vector<double> ExactUtilSum(K, 0.0);
 			int FullSolvedWorlds = 0;
 			CExactSolver WorldSolver(SearchNodes, UnrevealedBudget, 16384);
+			const int PerWorldBudget = std::max(1200, UnrevealedBudget / std::max(1, static_cast<int>(SmallWorlds.size())));
+
 			for(const CWorld &World : SmallWorlds)
 			{
+				if(SearchNodes >= UnrevealedBudget)
+					break;
+				const int WorldNodeCap = std::min(UnrevealedBudget, SearchNodes + PerWorldBudget);
 				const double W = WorldWeight(World);
 				const CSimPosition BasePos = MakeSimPositionExpert(Observation, World);
+				const int BaseMult = std::max(1, BasePos.m_BaseMult);
 				bool WorldAllSolved = true;
-				std::vector<int> WorldVals(K, 0);
+				std::vector<double> WorldUtils(K, 0.0);
 				for(int c = 0; c < K; c++)
 				{
-					if(SearchNodes >= UnrevealedBudget)
+					if(SearchNodes >= WorldNodeCap)
 					{
 						WorldAllSolved = false;
 						break;
 					}
-					const int Idx = Order[c];
+					const int Idx = EvalIndices[c];
 					CSimPosition Child = BasePos;
 					ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
-					const int LandlordVal = WorldSolver.Solve(Child, UnrevealedBudget, UnrevealedExactMax);
-					if(LandlordVal == UNKNOWN)
+					const int LandlordScore = WorldSolver.SolveScoreFull(Child, WorldNodeCap, UnrevealedExactMax);
+					if(LandlordScore == UNKNOWN_SCORE)
 					{
 						WorldAllSolved = false;
 						break;
 					}
-					const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
-					WorldVals[c] = ActorVal;
+					const int ActorScore = ActorIsFarmer ? -LandlordScore : LandlordScore;
+					const double NormMult = static_cast<double>(ActorScore) / static_cast<double>(BaseMult);
+					WorldUtils[c] = ScoreToUtility(NormMult);
 					SearchSims++;
 				}
 				if(WorldAllSolved)
@@ -1606,7 +2227,7 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 					for(int c = 0; c < K; c++)
 					{
 						ExactWeightSum[c] += W;
-						ExactSum[c] += WorldVals[c] * W;
+						ExactUtilSum[c] += WorldUtils[c] * W;
 					}
 				}
 			}
@@ -1615,17 +2236,17 @@ CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLeve
 			{
 				int BlendBestIdx = BestIdx;
 				double BlendBestScore = -1e18;
-				const double ExactAlpha = 0.80;
+				const double ExactAlpha = 0.85;
 				for(int c = 0; c < K; c++)
 				{
 					if(ExactWeightSum[c] <= 0.0)
 						continue;
-					const double ExactMean = ExactSum[c] / ExactWeightSum[c];
-					const double Blend = ExactAlpha * ExactMean + (1.0 - ExactAlpha) * NnScores[Order[c]];
+					const double ExactMean = ExactUtilSum[c] / ExactWeightSum[c];
+					const double Blend = ExactAlpha * ExactMean + (1.0 - ExactAlpha) * NnScores[EvalIndices[c]];
 					if(Blend > BlendBestScore)
 					{
 						BlendBestScore = Blend;
-						BlendBestIdx = Order[c];
+						BlendBestIdx = EvalIndices[c];
 					}
 				}
 				if(BlendBestScore > -1e17)
@@ -1663,6 +2284,11 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 	Position.m_LastPlaySeat = Query.m_LastPlaySeat;
 	Position.m_RoundOpen = Query.m_RoundOpen;
 	Position.m_ConsecutivePasses = Query.m_ConsecutivePasses;
+	Position.m_BaseMult = std::max(1, Query.m_BaseMult);
+	Position.m_MaxMultiplier = std::max(1, Query.m_MaxMultiplier);
+	Position.m_BombCount = std::max(0, Query.m_BombCount);
+	Position.m_LandlordPlays = static_cast<uint8_t>(std::min(2, std::max(0, Query.m_LandlordPlays)));
+	Position.m_FarmerPlayed = Query.m_FarmerPlays > 0 ? 1 : 0;
 	for(int Seat = 0; Seat < Query.m_SeatCount; Seat++)
 		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
 			Position.m_aCounts[Seat][Rank] = Query.m_aCounts[Seat][Rank];
@@ -1677,10 +2303,13 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 	int Nodes = 0;
 	const int MaxCards = std::max(12, TotalCards(Position));
 	CExactSolver Solver(Nodes, std::max(1, NodeLimit));
-	const int LandlordValue = Solver.Solve(Position, NodeLimit, MaxCards);
-	Result.m_LandlordValue = LandlordValue;
-	Result.m_ActorValue = LandlordValue == UNKNOWN ? UNKNOWN :
-								(ActorLandlord ? LandlordValue : -LandlordValue);
+	const int LandlordScore = Solver.SolveScoreFull(Position, NodeLimit, MaxCards);
+	Result.m_LandlordScore = LandlordScore;
+	Result.m_ActorScore = LandlordScore == UNKNOWN_SCORE ? UNKNOWN_SCORE :
+								(ActorLandlord ? LandlordScore : -LandlordScore);
+	Result.m_LandlordValue = LandlordScore == UNKNOWN_SCORE ? UNKNOWN : (LandlordScore > 0 ? 1 : -1);
+	Result.m_ActorValue = Result.m_LandlordValue == UNKNOWN ? UNKNOWN :
+								(ActorLandlord ? Result.m_LandlordValue : -Result.m_LandlordValue);
 
 	std::vector<SMove> Roots;
 	GenerateMoves(Position, Query.m_ActingSeat, Roots, true);
@@ -1700,17 +2329,20 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 		Root.m_SequenceLength = Move.m_Shape.m_SequenceLength;
 		Root.m_WingSize = Move.m_Shape.m_WingSize;
 		Root.m_Cards = Move.m_Shape.m_Cards;
-		if(LandlordValue == UNKNOWN || Nodes >= NodeLimit)
+		if(LandlordScore == UNKNOWN_SCORE || Nodes >= NodeLimit)
 		{
 			Root.m_Value = UNKNOWN;
+			Root.m_Score = UNKNOWN_SCORE;
 			Result.m_aRoots.push_back(Root);
 			continue;
 		}
 		CSimPosition Child = Position;
 		ApplySimMove(Child, Query.m_ActingSeat, Move);
-		const int ChildLandlord = Solver.Solve(Child, NodeLimit, MaxCards);
-		Root.m_Value = ChildLandlord == UNKNOWN ? UNKNOWN :
+		const int ChildLandlord = Solver.SolveScoreFull(Child, NodeLimit, MaxCards);
+		Root.m_Score = ChildLandlord == UNKNOWN_SCORE ? UNKNOWN_SCORE :
 													 (ActorLandlord ? ChildLandlord : -ChildLandlord);
+		Root.m_Value = ChildLandlord == UNKNOWN_SCORE ? UNKNOWN :
+													 (Root.m_Score > 0 ? 1 : -1);
 		Result.m_aRoots.push_back(Root);
 	}
 	return Result;

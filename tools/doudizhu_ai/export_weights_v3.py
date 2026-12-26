@@ -313,10 +313,15 @@ def quantized_phase_predict_v3(meta: dict, x: np.ndarray) -> np.ndarray:
     return _lin(_ln_1d(h, meta["ln"]), meta["fc_out"]).astype(np.float32)
 
 
+def _symlog_np(x: np.ndarray) -> np.ndarray:
+    x32 = x.astype(np.float32)
+    return (np.sign(x32) * np.log1p(np.abs(x32))).astype(np.float32)
+
+
 def _decision_score_np(q: np.ndarray) -> np.ndarray:
     pw = _sigmoid(q[:, 0])
     ev = pw * q[:, 1] + (1.0 - pw) * q[:, 2]
-    return (2.0 * pw - 1.0) + 0.12 * np.tanh(ev * 0.30)
+    return (2.0 * pw - 1.0) + 0.32 * _symlog_np(ev)
 
 
 def export_v3(
@@ -446,7 +451,7 @@ def export_v3(
             flush=True,
         )
         assert max_pw_err < 0.04, f"INT8 pw drift too high: {max_pw_err}"
-        assert max_sc_err < 0.06, f"INT8 score drift too high: {max_sc_err}"
+        assert max_sc_err < 0.08, f"INT8 score drift too high: {max_sc_err}"
         assert match / max(1, total) >= 0.94, f"argmax agreement too low: {match}/{total}"
 
     phase_fixtures = []

@@ -12,8 +12,8 @@
 | `sim_env.py` | `doudizhu_sim` 的 `ctypes` 零拷贝批量环境封装（`SimPoolV3` 与旧版 `SimPool`），自动查找 `build-release/` 或 `build/` 下的动态库 |
 | `model.py` | PyTorch 模型定义：`DDZNetV3`（5.67M/角色：Conv1D + ConvResBlock + `LSTM(162→256)` + `4×640` Pre-LN SiLU ResNet + 108 维公开掩码信念头 + FiLM `2×256` 动作残差头，输出 AlphaDou `[win_logit, q_win, q_loss]`）、`OmniscientCriticV3`（仅训练期使用的全知价值基线）、`PhaseDecisionNetV3`（`2×384` Pre-LN SiLU ResNet 四阶段头）、以及旧版 `DDZCardNet`/`PhaseDecisionNet` 与 DouZero 教师封装 |
 | `paths.py` | 仓库相对路径与工作目录解析（支持 `--workdir` 与环境变量 `DDZ_AI_WORKDIR`，默认 `<repo>/ai_work`） |
-| `distill_v3.py` | **Stage 1（双教师在线蒸馏 + DAgger + 信念预训练）**：向量化 2D Softmax KL + 成对顶动作 Margin 排序 + AlphaDou 先验 + DouZero+ 信念 BCE，支持 `--roles all|farmers` 与 `--resume` 定向深度精炼 |
-| `rl_v3.py` | **Stage 2（PerfectDou PTIE + AlphaDou + 信念 + 历史联盟自对弈 RL）**：`OmniscientCriticV3` 预热 + 精确 on-policy Boltzmann 裁剪 PPO + 单位底注归一化 AlphaDou 分解值头 + 历史快照/教师混合联盟自对弈 |
+| `distill_v3.py` | **Stage 1（正交双教师在线蒸馏 + DreamerV3 Symlog + DAgger + 信念预训练）**：`win_logit` 纯对 `DouZero_WP` 做 BCE/Huber/KL/Margin，`q_win/q_loss/EV` 纯对 `DouZero_ADP` 做 Symlog SmoothL1/KL/Margin（消除两位教师梯度冲突）+ DouZero+ 信念 BCE，支持 `--roles all|farmers` 与 `--resume` |
+| `rl_v3.py` | **Stage 2（收益感知 PerfectDou PTIE-GAE + AlphaDou + DreamerV3 Symlog + FPDou 交替联盟自对弈 RL）**：`OmniscientCriticV3` Symlog 预热 + 严格两阵营零和收益（`[-16, +16]`）+ 多步 GAE（`λ=0.88`）+ 农民/地主交替更新（`--alt-period`）+ 历史快照/`DouZero_WP`/`DouZero_ADP` 混合联盟 + 阵营独立择优组装 |
 | `phase2_datagen.cpp` | **Stage 3 反事实数据生成器与多模型基准器**（CMake 目标 `doudizhu_phase2_datagen`，`EXCLUDE_FROM_ALL`）：多线程同牌配对反事实 rollout 生成 `DDZP2D01` 数据集，并内置 `--eval-vs-model <base.bin> --eval-cand-level ... --eval-base-level ...` 多线程同牌对照与延迟分位数统计 |
 | `train_phase2_v3.py` | **Stage 3 阶段头训练**：用 AlphaDou `[win_logit, q_win, q_loss]` 条件值分解 + 成对反事实优势 + 校准胜率 BCE 训练 `PhaseDecisionNetV3`（`bid`/`rob`/`reveal`/`double`） |
 | `run_phase2_v3.py` | **Stage 3 逆向归纳流水线编排**：自动按 `double → reveal → rob → bid` 逆序串联数据生成、训练、中间导出与最终 `data/doudizhu_ai.bin` + 单测夹具安装 |
@@ -70,15 +70,16 @@ python -u tools/doudizhu_ai/distill_v3.py \
 
 产出 `<workdir>/checkpoints/ddz_v3_distill.pt`。
 
-### Stage 2：PerfectDou PTIE + AlphaDou + 历史联盟自对弈 RL
+### Stage 2：收益感知 PerfectDou PTIE-GAE + FPDou 双阵营交替自对弈 RL
 
 ```sh
 python -u tools/doudizhu_ai/rl_v3.py \
   --workdir ai_work \
   --init-ckpt ai_work/checkpoints/ddz_v3_distill.pt \
   --envs 192 --episodes-per-update 64 --batch-states 768 \
-  --max-updates 1400 --lr 4.5e-5 --kl-coef 0.12 --ppo-coef 1.0 --ppo-clip 0.15 \
-  --critic-warmup 45 --reveal-frac 0.25 --eval-every 150 --eval-deals 200
+  --max-updates 925 --critic-warmup 45 --alt-period 40 --gae-lam 0.88 \
+  --lr 3.5e-5 --kl-coef 0.05 --ppo-coef 1.0 --ppo-clip 0.15 \
+  --reveal-frac 0.22 --eval-every 80 --eval-deals 200
 ```
 
 可选：若地主端经 RL 显著超越教师而双农民端仍有蒸馏空间，可锁定 RL 地主权重并仅对两名农民角色运行定向蒸馏与明牌校准：

@@ -264,6 +264,16 @@ class _MlpResBlock(nn.Module):
         return x + h
 
 
+def symlog(x: torch.Tensor) -> torch.Tensor:
+    """DreamerV3 symmetric logarithm: sign(x) * ln(1 + |x|)."""
+    return torch.sign(x) * torch.log1p(torch.abs(x))
+
+
+def symexp(x: torch.Tensor) -> torch.Tensor:
+    """Inverse of symlog."""
+    return torch.sign(x) * torch.expm1(torch.abs(x))
+
+
 class DDZNetV3(nn.Module):
     """Unified high-capacity Dou Dizhu play network (~5.65M params/role).
 
@@ -377,10 +387,10 @@ class DDZNetV3(nn.Module):
 
     @staticmethod
     def decision_score(q: torch.Tensor) -> torch.Tensor:
-        """Combined AlphaDou utility from [win_logit, q_win, q_loss]."""
+        """Combined AlphaDou + DreamerV3 Symlog utility from [win_logit, q_win, q_loss]."""
         pw = torch.sigmoid(q[:, 0])
         ev = pw * q[:, 1] + (1.0 - pw) * q[:, 2]
-        return (2.0 * pw - 1.0) + 0.12 * torch.tanh(ev * 0.30)
+        return (2.0 * pw - 1.0) + 0.32 * symlog(ev)
 
 
 class OmniscientCriticV3(nn.Module):

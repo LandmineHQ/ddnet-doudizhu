@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from model import DDZNetV3, load_douzero_teacher
+from model import DDZNetV3, load_douzero_teacher, symlog
 from paths import default_checkpoints_dir, default_teachers_dir
 from sim_env import SimPoolV3
 
@@ -333,13 +333,17 @@ def train_distill_v3(args):
             unk = 1.0 - bmask
             l_bel = (F.binary_cross_entropy_with_logits(blog_f, btgt, reduction="none") * unk).sum() / unk.sum().clamp_min(1.0)
 
-            # 2. Action-level teacher distillation (only on states where teacher sees full public info)
+            # 2. Orthogonal dual-teacher distillation (zero cross-head teacher conflict):
+            #    - win_logit / pred_wp_val supervised cleanly on DouZero_WP (BCE + Huber + KL + Margin)
+            #    - q_win, q_loss, pred_ev supervised cleanly on DouZero_ADP in DreamerV3 Symlog space (SmoothL1 + KL + Margin)
             win_logit = q_f[:, 0]
             q_win = q_f[:, 1]
             q_loss = q_f[:, 2]
             pw = torch.sigmoid(win_logit)
             pred_wp_val = 2.0 * pw - 1.0
             pred_ev = pw * q_win + (1.0 - pw) * q_loss
+            pred_ev_sym = symlog(pred_ev)
+            t_adp_sym = symlog(t_adp)
 
             # Build per-action teacher validity mask
             t_mask_list = [1.0 if ht else 0.0 for ht, ln in zip(has_teacher, al) for _ in range(ln)]
@@ -349,17 +353,19 @@ def train_distill_v3(args):
             p_tgt = torch.clamp((t_wp + 1.0) * 0.5, 0.005, 0.995)
             l_wp_bce = (F.binary_cross_entropy_with_logits(win_logit, p_tgt, reduction="none") * t_mask).sum() / t_denom
             l_wp_huber = (F.smooth_l1_loss(pred_wp_val, t_wp, reduction="none", beta=0.08) * t_mask).sum() / t_denom
-            l_ev = (F.smooth_l1_loss(pred_ev, t_adp, reduction="none", beta=0.5) * t_mask).sum() / t_denom
+            l_ev_sym = (F.smooth_l1_loss(pred_ev_sym, t_adp_sym, reduction="none", beta=0.25) * t_mask).sum() / t_denom
+            l_ev_lin = (F.smooth_l1_loss(pred_ev, t_adp, reduction="none", beta=0.8) * t_mask).sum() / t_denom
+            l_ev = 1.6 * l_ev_sym + 0.35 * l_ev_lin
 
-            # Mild structural anchor keeping q_win >= +0.8 and q_loss <= -0.8 cleanly initialized
-            qw_prior = torch.clamp(1.0 + 0.5 * F.relu(t_adp), 1.0, 5.0)
-            ql_prior = torch.clamp(-1.0 - 0.5 * F.relu(-t_adp), -5.0, -1.0)
+            # Symlog-space conditional prior anchoring q_win >= +1 and q_loss <= -1 up to 12x
+            qw_prior = torch.clamp(1.0 + 0.70 * F.relu(t_adp), 1.0, 12.0)
+            ql_prior = torch.clamp(-1.0 - 0.70 * F.relu(-t_adp), -12.0, -1.0)
             l_prior = (
-                (F.smooth_l1_loss(q_win, qw_prior, reduction="none", beta=0.5)
-                 + F.smooth_l1_loss(q_loss, ql_prior, reduction="none", beta=0.5)) * t_mask
+                (F.smooth_l1_loss(symlog(q_win), symlog(qw_prior), reduction="none", beta=0.25)
+                 + F.smooth_l1_loss(symlog(q_loss), symlog(ql_prior), reduction="none", beta=0.25)) * t_mask
             ).sum() / t_denom
 
-            # Vectorized padded per-state Softmax KL + Pairwise Top-Action Margin Loss
+            # Vectorized padded per-state Softmax KL + Orthogonal Pairwise Margin Ranking
             bsz = len(al)
             max_a = max(al)
             valid_2d = torch.zeros((bsz, max_a), dtype=torch.bool, device=device)
@@ -378,8 +384,8 @@ def train_distill_v3(args):
             te_2d = torch.full((bsz, max_a), -1e9, dtype=torch.float32, device=device)
             pv_2d[r_t, c_t] = pred_wp_val
             tv_2d[r_t, c_t] = t_wp
-            pe_2d[r_t, c_t] = pred_ev
-            te_2d[r_t, c_t] = t_adp
+            pe_2d[r_t, c_t] = pred_ev_sym
+            te_2d[r_t, c_t] = t_adp_sym
 
             multi_mask = torch.tensor(
                 [1.0 if (ht and ln > 1) else 0.0 for ht, ln in zip(has_teacher, al)],
@@ -388,37 +394,39 @@ def train_distill_v3(args):
             )
             multi_denom = multi_mask.sum().clamp_min(1.0)
 
-            # True per-state KL divergence sum_a p_t(a) * (log p_t(a) - log p_s(a))
             log_ps_wp = F.log_softmax(pv_2d / 0.08, dim=-1)
             log_pt_wp = F.log_softmax(tv_2d / 0.08, dim=-1)
             pt_wp = log_pt_wp.exp()
-            kl_wp_vec = torch.where(valid_2d, pt_wp * (log_pt_wp - log_ps_wp), torch.zeros_like(pt_wp)).sum(dim=-1)
-            kl_wp = (kl_wp_vec * multi_mask).sum() / multi_denom
+            kl_wp = (torch.where(valid_2d, pt_wp * (log_pt_wp - log_ps_wp), torch.zeros_like(pt_wp)).sum(dim=-1) * multi_mask).sum() / multi_denom
 
-            log_ps_ev = F.log_softmax(pe_2d / 0.25, dim=-1)
-            log_pt_ev = F.log_softmax(te_2d / 0.25, dim=-1)
+            log_ps_ev = F.log_softmax(pe_2d / 0.16, dim=-1)
+            log_pt_ev = F.log_softmax(te_2d / 0.16, dim=-1)
             pt_ev = log_pt_ev.exp()
-            kl_ev_vec = torch.where(valid_2d, pt_ev * (log_pt_ev - log_ps_ev), torch.zeros_like(pt_ev)).sum(dim=-1)
-            kl_ev = (kl_ev_vec * multi_mask).sum() / multi_denom
+            kl_ev = (torch.where(valid_2d, pt_ev * (log_pt_ev - log_ps_ev), torch.zeros_like(pt_ev)).sum(dim=-1) * multi_mask).sum() / multi_denom
 
-            # Vectorized pairwise top-action margin ranking loss
-            best_idx = tv_2d.argmax(dim=-1, keepdim=True)
-            t_best = tv_2d.gather(1, best_idx)
-            p_best = pv_2d.gather(1, best_idx)
-            t_gap = torch.where(valid_2d, t_best - tv_2d, torch.zeros_like(tv_2d))
-            p_gap = torch.where(valid_2d, p_best - pv_2d, torch.zeros_like(pv_2d))
-            sub_mask = (valid_2d & (t_gap > 0.015)).float() * multi_mask.unsqueeze(1)
-            m_err = F.relu(t_gap.clamp_max(0.25) - p_gap) * sub_mask
-            margin_loss = m_err.sum() / sub_mask.sum().clamp_min(1.0)
+            # Pairwise margin ranking on WP head (pure DouZero_WP) AND EV head (pure Symlog DouZero_ADP)
+            wp_best_idx = tv_2d.argmax(dim=-1, keepdim=True)
+            t_wp_gap = torch.where(valid_2d, tv_2d.gather(1, wp_best_idx) - tv_2d, torch.zeros_like(tv_2d))
+            p_wp_gap = torch.where(valid_2d, pv_2d.gather(1, wp_best_idx) - pv_2d, torch.zeros_like(pv_2d))
+            wp_sub = (valid_2d & (t_wp_gap > 0.015)).float() * multi_mask.unsqueeze(1)
+            margin_wp = (F.relu(t_wp_gap.clamp_max(0.25) - p_wp_gap) * wp_sub).sum() / wp_sub.sum().clamp_min(1.0)
 
+            ev_best_idx = te_2d.argmax(dim=-1, keepdim=True)
+            t_ev_gap = torch.where(valid_2d, te_2d.gather(1, ev_best_idx) - te_2d, torch.zeros_like(te_2d))
+            p_ev_gap = torch.where(valid_2d, pe_2d.gather(1, ev_best_idx) - pe_2d, torch.zeros_like(pe_2d))
+            ev_sub = (valid_2d & (t_ev_gap > 0.025)).float() * multi_mask.unsqueeze(1)
+            margin_ev = (F.relu(t_ev_gap.clamp_max(0.35) - p_ev_gap) * ev_sub).sum() / ev_sub.sum().clamp_min(1.0)
+
+            margin_loss = margin_wp + 0.65 * margin_ev
             loss = (
                 1.4 * l_wp_bce
                 + 2.0 * l_wp_huber
                 + 1.0 * kl_wp
-                + 2.5 * margin_loss
-                + 0.45 * l_ev
-                + 0.20 * kl_ev
-                + 0.12 * l_prior
+                + 2.5 * margin_wp
+                + 0.9 * l_ev
+                + 0.65 * kl_ev
+                + 1.6 * margin_ev
+                + 0.18 * l_prior
                 + 1.0 * l_bel
             )
             scaler.scale(loss / num_chunks).backward()
@@ -469,13 +477,13 @@ def train_distill_v3(args):
                 ep_revealed[e] = bool(rev)
                 r = np.random.rand()
                 if step_count < dagger_start:
-                    ep_mode[e] = 0 if r < 0.75 else 1
+                    ep_mode[e] = 0 if r < 0.50 else 1
                 else:
-                    if r < 0.35:
+                    if r < 0.25:
                         ep_mode[e] = 0
                     elif r < 0.50:
                         ep_mode[e] = 1
-                    elif r < 0.80:
+                    elif r < 0.85:
                         ep_mode[e] = 2
                     else:
                         ep_mode[e] = 3
@@ -585,28 +593,35 @@ def train_distill_v3(args):
             ev = eval_v3_vs_douzero(
                 students, teachers_wp, device, deals=args.eval_deals, seed=20261215, batch_envs=64, reveal_mode=0
             )
+            ev_adp = eval_v3_vs_douzero(
+                students, teachers_adp, device, deals=args.eval_deals, seed=20261215, batch_envs=64, reveal_mode=0
+            )
             ev_rev = eval_v3_vs_douzero(
                 students, teachers_wp, device, deals=max(80, args.eval_deals // 2), seed=20261215, batch_envs=64, reveal_mode=1
             )
             print(
-                f"[distill-v3-eval] step={step_count} vs DouZero_WP ({ev['deals']} deals): "
-                f"{ev['w_student']}/{ev['deals']} vs {ev['w_teacher']}/{ev['deals']} ({ev['diff_pp']:+.1f}pp) "
-                f"LL {ev['ll_s']}:{ev['ll_t']} FM {ev['fm_s']}:{ev['fm_t']} "
-                f"delta={ev['delta_diff']:+.2f} | reveal={ev_rev['w_student']}/{ev_rev['deals']} ({ev_rev['diff_pp']:+.1f}pp) | "
-                f"belief bce={ev['belief_bce']:.4f} acc={ev['belief_acc']:.1f}%",
+                f"[distill-v3-eval] step={step_count} vs WP: {ev['w_student']}/{ev['deals']} ({ev['diff_pp']:+.1f}pp "
+                f"LL {ev['ll_s']}:{ev['ll_t']} FM {ev['fm_s']}:{ev['fm_t']} d={ev['delta_diff']:+.1f}) | "
+                f"vs ADP: {ev_adp['w_student']}/{ev_adp['deals']} ({ev_adp['diff_pp']:+.1f}pp "
+                f"LL {ev_adp['ll_s']}:{ev_adp['ll_t']} FM {ev_adp['fm_s']}:{ev_adp['fm_t']} d={ev_adp['delta_diff']:+.1f}) | "
+                f"rev={ev_rev['diff_pp']:+.1f}pp | bel={ev['belief_acc']:.1f}%",
                 flush=True,
             )
             out_name = args.out_name
             out_latest = out_name.replace(".pt", "_latest.pt") if out_name.endswith(".pt") else (out_name + "_latest.pt")
             payload = {r: students[r].state_dict() for r in ROLE_NAMES}
-            payload["meta"] = {"step": step_count, "eval": ev, "eval_rev": ev_rev, "arch": "DDZNetV3"}
+            payload["meta"] = {"step": step_count, "eval": ev, "eval_adp": ev_adp, "eval_rev": ev_rev, "arch": "DDZNetV3"}
             torch.save(payload, ckpt_dir / out_latest)
-            comp = ev["diff_pp"] + 0.30 * ev_rev["diff_pp"]
+            comp = 0.50 * ev["diff_pp"] + 0.50 * ev_adp["diff_pp"] + 0.25 * ev_rev["diff_pp"] + 0.15 * ev_adp["delta_diff"]
             if (comp > best_diff_pp) or (comp == best_diff_pp and ev["belief_bce"] < best_bce):
                 best_diff_pp = comp
                 best_bce = ev["belief_bce"]
                 torch.save(payload, ckpt_dir / out_name)
-                print(f"[distill-v3-eval] NEW BEST saved -> {ckpt_dir / out_name} (norm={ev['diff_pp']:+.1f}pp rev={ev_rev['diff_pp']:+.1f}pp)", flush=True)
+                print(
+                    f"[distill-v3-eval] NEW BEST saved -> {ckpt_dir / out_name} "
+                    f"(comp={comp:+.2f} wp={ev['diff_pp']:+.1f}pp adp={ev_adp['diff_pp']:+.1f}pp d_adp={ev_adp['delta_diff']:+.1f})",
+                    flush=True,
+                )
 
         now = time.time()
         if now - last_log > 60:

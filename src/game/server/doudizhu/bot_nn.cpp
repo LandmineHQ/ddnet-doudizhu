@@ -2140,6 +2140,9 @@ bool CBotNeuralModel::EvaluateObservationWithBelief(const CBotObservation &Obser
 			return false;
 		}
 		Out.resize(Num);
+		auto Symlog = [](double X) {
+			return std::copysign(std::log1p(std::fabs(X)), X);
+		};
 		for(int Index = 0; Index < Num; Index++)
 		{
 			const double Pw = static_cast<double>(Sigmoid(Q[Index * 3 + 0]));
@@ -2152,7 +2155,7 @@ bool CBotNeuralModel::EvaluateObservationWithBelief(const CBotObservation &Obser
 			Out[Index].m_QLoss = Ql;
 			Out[Index].m_Wp = Wp;
 			Out[Index].m_Adp = Ev;
-			Out[Index].m_Score = Wp + 0.12 * std::tanh(Ev * 0.30);
+			Out[Index].m_Score = Wp + 0.32 * Symlog(Ev);
 		}
 		return true;
 	}

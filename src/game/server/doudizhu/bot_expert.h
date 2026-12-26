@@ -35,6 +35,12 @@ struct SExactQuery
 	CPlay m_LastPlay;
 	int m_LastPlaySeat = -1;
 	int m_ConsecutivePasses = 0;
+	// Optional multiplier / spring context for score-maximizing exact queries.
+	int m_BaseMult = 1;
+	int m_MaxMultiplier = 64;
+	int m_BombCount = 0;
+	int m_LandlordPlays = 2;
+	int m_FarmerPlays = 1;
 };
 
 struct SRootValue
@@ -49,6 +55,9 @@ struct SRootValue
 	// +1 when the acting seat's camp wins, -1 when it loses, -2 when the node
 	// budget prevented an exact result.
 	int m_Value = -2;
+	// Exact signed multiplier score from the acting seat's camp perspective
+	// (e.g. +2 for 2x rocket win, -1 for 1x loss), or INT_MIN when unsolved.
+	int m_Score = -2147483647 - 1;
 };
 
 struct SExactResult
@@ -57,6 +66,10 @@ struct SExactResult
 	// zero-sum solution this equals the best root value for the acting side.
 	int m_LandlordValue = -2;
 	int m_ActorValue = -2;
+	// Exact signed multiplier scores (positive = camp win, negative = camp loss),
+	// or INT_MIN when unsolved.
+	int m_LandlordScore = -2147483647 - 1;
+	int m_ActorScore = -2147483647 - 1;
 	std::vector<SRootValue> m_aRoots;
 };
 
