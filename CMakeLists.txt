@@ -3150,6 +3150,8 @@ if(SERVER)
     doudizhu/bot_expert.h
     doudizhu/bot_nn.cpp
     doudizhu/bot_nn.h
+    doudizhu/bot_social.cpp
+    doudizhu/bot_social.h
     doudizhu/cards.cpp
     doudizhu/cards.h
     doudizhu/display.cpp

@@ -1013,6 +1013,11 @@ struct CEmoticonRoutes
 	int m_SeatTick = -1;
 	int m_aSeatSource[MAX_SEATS] = {-1, -1, -1, -1};
 	int m_aSeatVisualId[MAX_SEATS] = {-1, -1, -1, -1};
+	// Authoritative seat -> projected AVATAR / LOBBY_AVATAR visual id for any
+	// seat (both human and pure-AI seats) so server-driven bot seats can also
+	// emit bubble emoticons on every viewer's table or lobby snapshot.
+	int m_SeatAvatarTick = -1;
+	int m_aSeatAvatarVisualId[MAX_SEATS] = {-1, -1, -1, -1};
 	void Clear();
 };
 
@@ -1041,6 +1046,11 @@ struct CEmoticonRouteResult
 // seat and holds the real client id of a human seat, or -1 for a bot seat.
 void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput &Input, const int *pSeatClients, int SeatCount,
 	int ServerTick, CEmoticonRoutes *pOut);
+
+// Resolves the projected AVATAR / LOBBY_AVATAR visual id for any seat (human
+// or bot) in a viewer's last snapshot, or -1 when that viewer does not see
+// seats or has no captured avatar for Seat.
+int ResolveSeatEmoticonVisualId(int Seat, bool ReceiverSeesSeats, const CEmoticonRoutes &Routes);
 
 // Decides how one sender's emoticon reaches one receiver, given the sender's
 // and receiver's flows and whether the receiver snaps the sender's real

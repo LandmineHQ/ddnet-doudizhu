@@ -909,10 +909,7 @@ SDealOutcome PlayDeal(int Deal, uint64_t SeedA, uint64_t SeedB, const CBotSearch
 		return DealOutcome;
 	const int Landlord = DealOutcome.m_aHands[0].m_LandlordSeat;
 	if(DealOutcome.m_aHands[1].m_LandlordSeat != Landlord || DealOutcome.m_aHands[2].m_LandlordSeat != Landlord)
-	{
 		DealOutcome.m_LandlordMismatch = true;
-		return DealOutcome;
-	}
 	DealOutcome.m_Usable = true;
 	return DealOutcome;
 }

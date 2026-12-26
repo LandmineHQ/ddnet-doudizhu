@@ -6,7 +6,7 @@
 
 DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户端。斗地主是服务端模组：客户端是未修改的 DDNet 0.6 客户端，牌桌、手牌、按钮、身份牌全部由服务端写进快照投影。
 
-- 模组版本 `v0.0.1-beta22`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
+- 模组版本 `v0.0.1-beta23`，定义在 `src/game/server/doudizhu/version.h`，同时被启动日志、进服消息与 `/info` 读取。
 - 客户端协议不做改动。0.6 协议不携带 `cl_languagefile`，也不携带皮肤像素，只看皮肤名。
 - 牌局状态只在内存里，重启即清空。
 
@@ -14,13 +14,13 @@ DDNet 20.3 的服务端分支，只发布服务端，不编译也不发布客户
 
 ```
 src/game/server/gamemodes/doudizhu.{h,cpp}   控制器：流程、输入、快照、聊天命令
-src/game/server/doudizhu/                    模组内部：规则、牌局、投影、材质、验证、语言、三档 AI 与纯 C++17 神经推理
+src/game/server/doudizhu/                    模组内部：规则、牌局、投影、材质、验证、语言、纯神经三档 AI、AI 社交表现与纯 C++17 神经推理
 src/game/server/doudizhu/version.h           版本号与三个对外 URL
 src/test/doudizhu_*_test.cpp                 C++ 单元测试
-src/test/fixtures/doudizhu_ai_ref.json       DDZ-Net INT8 数值一致性参考夹具
+src/test/fixtures/doudizhu_ai_ref.json       DDZ-Net V4 INT8 数值一致性参考夹具
 tools/doudizhu/                              地图生成、材质生成与打包、各类检查器与其单测
-tools/doudizhu_ai/                           专家档 AI 离线训练框架：蒸馏、RL 后训练、反事实阶段头生成/训练、INT8 导出与对比
-data/doudizhu_ai.bin                         DDZNN01 v2 INT8 专家档权重（约 3.76 MB，纯 C++17 加载，可选，署名见 license.txt）
+tools/doudizhu_ai/                           AI 离线训练框架：V3/V4 蒸馏、PTIE-PPO 联盟 RL、逆向归纳反事实阶段头、INT8 导出与对比
+data/doudizhu_ai.bin                         DDZNN01 v4 INT8 全三档神经权重（约 19.16 MB，19.7M 参数，纯 C++17 加载，可选，署名见 license.txt）
 data/skins/                                  109 张 ddz1_*.png（每语言房间加载 84 张），唯一规范来源
 data/sounds/doudizhu/                        31 个 .opus，内嵌进 doudizhu.map 的全部声音
 data/autoexec_server.cfg                     服务端默认配置
@@ -131,7 +131,7 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 - 对手两家坐在 `OTHER_LEFT_X = -180`、`OTHER_RIGHT_X = 180`、`OTHER_Y = -260`，牌组每行 10 张、步长 24、两行，组半宽 140，中央净距 80，左右外缘 ±320 仍落在 `FELT_RX = 330` 内。地图座垫由 `tools/doudizhu/make_map.py` 的 `TABLE_OPPONENT_SEAT_X = 180` 同步。
 - 座位 AI 开关向内收 `SEAT_TOGGLE_INSET_X = 20`，中心约 (±160, -316)，到原点约 354，仍小于默认 `cl_mouse_max_distance` 的 360；身份牌偏移 `SEAT_LABEL_OFFSET_X = 110`。改这两个量时同时核对开关可达性与旁观头像间距。
 - 明牌后地主整手牌对所有视角公开，包括旁观者与另外两个上桌玩家；地主本人仍读自己的手牌，不重复投影。未明牌的农民手牌始终是牌背，发牌阶段任何手牌都不出牌面。
-- 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
+- 人物投影的眼表情与气泡表情：`UpdateSeatEmotes` 每帧从真人座位持有者的角色 `DetermineEyeEmote()` 填入 `m_aSeatEmotes`，纯 AI 与离座 handoff 座位（不含真人托管座位）读取 `m_BotSocial.EyeEmote(Seat, Tick)`，空座保持 `EMOTE_NORMAL`；`AVATAR` / `LOBBY_AVATAR` 与 `SPECTATOR_AVATAR` 在快照里携带对应眼表情，牌与按钮保持 `EMOTE_NORMAL`。表情路由缓存 `CEmoticonRoutes` 只在 `Snap` 中用本次构建出的 `CProjection` 调用 `CaptureEmoticonRoutes` 写入，**不要**在命中测试等非快照路径写路由缓存（旧的 `UpdateSpectatorVisuals` 曾因此用 `m_ProjectionClientId == -1` 越界写数组）；`m_aSeatAvatarVisualId` / `m_SeatAvatarTick` 额外按权威座位记录所有座位的投影头像 ID，供纯 AI 座位通过 `ResolveSeatEmoticonVisualId` 向 `SEATED`/`SPECTATOR`/`LOBBY` 视角发送气泡表情且不破坏人类路由的 `m_SeatTick` 语义；`RouteEmoticon` 经 `ResolveEmoticonRoute` 决定 `STOCK`/`PROJECTED`/`DROP`：旁观者（含本人回显）发往弧线 `SPECTATOR_AVATAR`，上桌玩家发往对方/旁观/大厅视角的 `AVATAR`/`LOBBY_AVATAR`，超出前 5 名列表的旁观者与不渲染说话者的接收者直接丢弃。
 - 投影武器与攻击动画：所有投影对象在 `SnapProjection` 中统一写 `m_Weapon = -1`、`m_AttackTick = 0`，`WriteProjectionFile` 的转储列同步为 `-1`/`0`；`AppendSpectators` 不把 `CSpectatorVisual` 的武器或攻击帧复制进 `CVisualTee`。`UpdateSpectatorVisuals` 只同步旁观者的朝向、跳跃与眼表情，不读取真实角色的 `GetActiveWeapon()`/`GetAttackTick()`，避免从大厅带入的锤子、手枪或攻击动画出现在旁观头像上；真实玩家在可走动大厅中的武器库存与能力不受影响。真实角色在非可走动固定视图（`LANGUAGE`/`VERIFICATION`/`SEATED`/`SPECTATOR`）里由 `UpdateCharacterInteraction` 用 `SetWeaponGot(Weapon, false)` 清空武器库存（不改 `m_ActiveWeapon`、不触发 `SOUND_WEAPON_SWITCH`），且 `ModifyCharacterSnapshot` 通过 `ApplyFixedViewWeaponSnapshot` 同步清掉快照中的 `m_Weapon = -1`、`m_AmmoCount = -1` 及全部 `CHARACTERFLAG_WEAPON_*` 位，防止客户端预测在 `m_Weapon == -1` 时反复切回武器而循环播放切换武器声；可走动房间保留原版武器库存与显示。
 - 胜者尾迹资格：`m_aVictoryTrailEligible` 是纯内存、绑定当前 `client id` 的单次资格，不写数据库、不按昵称恢复。只有当 `SeatWonSettlement` 判定为该手获胜阵营（地主胜仅地主一人，农民胜两名农民）且仍坐在本手本人座位上的真实连接，才会在 `FlushPointsSettlement()` 首次拿到有效 `SettleResult` 时获得资格；已 handoff 给 AI 的座位和 bot 不授予。`CaptureHandOwners()` 在新一手开始时先 `ClearVictoryTrails()`，`OnPlayerConnect`、`OnPlayerDisconnect`（位于 handoff 之前）、`HandOffSeat`、`ResetClientFlow` 与 `OnReset` 都会清除对应或全部资格，因此旧胜者断线后即使服务器推进多手再回来、或换人复用同一 `client id`，都不会恢复尾迹。服务端 `SetInvincible(true)` 的冻结/伤害/无尽跳跃保护保持开启，`ModifyCharacterSnapshot` 只对真实角色快照的 `DDNetCharacter::m_Flags` 过滤 `CHARACTERFLAG_INVINCIBLE`，使客户端的 `TEE_EFFECT_SPARKLE` 星光尾迹只画给上一手获胜者；投影对象从不自带该标记。
 - 准备爱心：`LOBBY` 阶段已准备座位旁显示原生 `POWERUP_HEALTH`（`CReadyHeartEntity`，`PICKUPFLAG_NO_PREDICT`，无碰撞、无 tick、不占 `CVisualId`），AI 座位默认已准备直接显示；位置由 `ReadyHeartPositionForViewer` 按 `SnappingClient` 视角旋转（桌面/旁观用 `RelativeSeat`，大厅缩略图用 `LobbySeatOffset`），只在 `LOBBY` 投影，不传其他流程/不支持的客户端。
@@ -140,7 +140,8 @@ python svg/render_docs_art.py --check-committed   # 标准库；不装浏览器�
 
 ## 六之二、三档 AI、托管与道具
 
-- 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。`BASIC` 用启发式前瞻，`ADVANCED` 用公开信息确定化多世界搜索（两档行为由 `BasicAndAdvancedGoldenDecision` 冻结）。`EXPERT` 加载随服务端分发的 `data/doudizhu_ai.bin`（`DDZNN01` v2，约 3.76 MB，CRC32 校验，纯 C++17 零外部 ML 运行时依赖）：出牌阶段使用 3 角色因子化 `DDZ-Net`（LSTM + 残差主干 + `[WP, ADP]` 双输出）叠加精确残局覆盖（明牌总牌数 ≤14 由 54 张守恒推导精确求解，未明牌总牌数 ≤9 多世界精确求解融合），叫分/抢地主/明牌/加倍四个阶段使用学习型残差 MLP 头加风控护栏（`WP_BONUS=0.8`、抢地主 `ΔEV>0.30`、明牌 `ΔEV>0.80 && WP≥0.65`、加倍 `ΔEV>0.50 && WP≥0.58`）；模型缺失/校验失败/v1 时自动回退内置纯 C++17 搜索与启发式。三档均严格只读 `CBotObservation` 公开字段，绝不访问未公开的他人手牌。离线训练/蒸馏/RL/反事实数据生成与导出工具在 `tools/doudizhu_ai/`，DouZero Apache-2.0 署名在 `license.txt`。
+- 三档 AI：`EBotLevel` 为 `BASIC`/`ADVANCED`/`EXPERT`，显示名 `AI 新手`/`AI 高手`/`AI 老千`（`ServerDrivenIdentity(Seat, Level)`）。`sv_ddz_bot_level` 默认 `-1`，每次座位成为真 AI 或离座 handoff 时用独立 `secure_rand_below(3)` 选档并 pin 到 `m_aBotLevel`，不推进 session 发牌 RNG；单座位 `-1..2` 覆盖优先。**所有旧启发式 AI 已移除**，三档统一由随服务端分发的 `data/doudizhu_ai.bin`（`DDZNN01` v4，约 19.16 MB，19.7M 参数，CRC32 校验，纯 C++17 零外部 ML 运行时依赖）驱动：`DDZNetV3`（3 角色独立网络，1D-Conv + ConvResBlock + `LSTM(162→256)` + `4×640` Pre-LN SiLU ResNet 主干 + DouZero+ 公开信息掩码 108 维对手手牌信念头 + FiLM 动作残差头，输出 AlphaDou 因子化 `[win_logit, q_win, q_loss]`）与 4 个 `PhaseDecisionNetV3` 阶段头（`2×384` Pre-LN SiLU ResNet，每动作输出 `[win_logit, q_win, q_loss]`，覆盖叫分/抢地主/明牌/加倍）。三档按思维精度与残局求解深度区分：`BASIC` 为单次神经评估 + 宽温度有界采样（`T=0.24`, gap≤0.55）与阶段头轻抖动（无残局搜索）；`ADVANCED` 为紧温度有界采样（`T=0.085`, gap≤0.16）+ 明牌小残局精确求解（≤8 张）；`EXPERT` 为满精度贪心神经评估 + 深度 Alpha-Beta 精确残局（明牌/双公开 ≤20 张精确推导求解、未明牌 ≤13 张经 108 维对手信念加权至多 12 世界精确求解融合）+ 最优校准阶段头护栏（`WP_BONUS=0.8`、抢地主 `ΔEV>0.30`、明牌 `ΔEV>0.80 && WP≥0.65`、加倍 `ΔEV>0.50 && WP≥0.58`）。模型缺失或校验失败时三档统一走最小合法安全兜底（`EBotFallbackReason::NO_MODEL`，叫分在无最高叫分时保底叫 1 防重发死循环、其余跟牌 Pass/领出首合法牌、不加倍），不保留启发式回退。三档及社交评估均严格只读 `CBotObservation` 公开字段，绝不访问未公开的他人手牌。离线 V3/V4 训练/蒸馏/PTIE-PPO RL/逆向归纳反事实数据生成与导出工具在 `tools/doudizhu_ai/`，DouZero Apache-2.0 署名在 `license.txt`。
+- AI 社交表现（砸鸡蛋/西红柿与主动表情）：`doudizhu/bot_social.{h,cpp}` 实现 `CBotSocialController`，**严格限定于纯 AI 与离座 handoff 座位**（`IsPureBotSeat`，真人托管座位 `m_aSeatDelegate` 绝不代砸或代发表情）。每当公开动作流出现新动作时，基于 `CBotNeuralModel::EvaluatePublicStateValue` 的公开胜率/期望豆差波动（`ΔWp`/`ΔEv`）与纯公开战术扰动（队友压自己领出、队友炸自己、队友放跑 1–2 张地主、对手炸弹/火箭/压死领出、抢走自己叫的地主、明牌/加倍挑衅等）以自然延迟（18–45 tick）触发免费鸡蛋/西红柿投掷（直接写入 `m_ItemProjectiles`，不写积分库；砸中真人时单独发目标 `SendBroadcast` + 系统私聊，署名取 `BotIdentityName`）与主动气泡/眼表情（含自己炸弹/火箭/听牌/无奈 Pass 与结算胜负反应）；被真人或旁观者砸中时立即切眼表情、延迟气泡并按概率反砸（支持反砸旁观者弧线槽，AI 互砸不反击以杜绝乒乓循环）；受单手上限（3 次）、单座冷却（8 秒）、全局防扎堆冷却（2 秒）与表情冷却约束。
 - 托管：`m_aSeatDelegate` 保留真人 `client id`、手牌、座位、`m_aSeatOwnerName` 与积分；`IsSeatDriven` 驱动 `DriveBotSeat`。真人在座时显示独立 `Auto`/`Resume` 按钮（逻辑槽借用 `OpponentBack(0,0)`，不增 `CVisualId::COUNT`，坐标 `(300,0)`，位于离开按钮 `(300,176)` 正上方同一列、避开 `y=-100` 公共出牌行与手牌/提示/阶段按钮），F3 `ddz_delegate` 为备用入口；托管时阶段按钮隐藏但手牌可见，不把真人名字改成 AI 名。`OnReset`/`TryJoinTable`/`ReleaseSeatToLobby`/`HandOffSeat`/`OnPlayerDisconnect`/`ResetClientFlow` 清 delegate。
 - UI 焦点输入门控：`HasUiFocus`（`PLAYERFLAG_CHATTING`/`IN_MENU`/`SCOREBOARD`）进入时控制器对 `m_aInputClickGate` 与 `m_aInputHoldGate` 调用 `RequireRelease()`（`m_aUiFocusHeld` 仅在进入边沿触发一次），焦点期间不把原始 UI 包喂给 `Observe()`；因此聊天栏回车发送/关闭、菜单或计分板退出不会把 UI 期间的 Fire 计数或回车键误判为桌边按钮点击，退出后首个已松开包只重定基（re-base），随后正常点击立即生效。`CRoomFireFilter` 在 UI 焦点、固定视角、`SetFlow`、`OnCharacterSpawn` 和 `OnReset` 时都用 `RebaseRoomFireFilter`/`ContinueFrom` 从角色已接受（无角色时取最后原始输入）的 Fire 计数继续，绝不把计数清零回 0，避免 `CountInput` 跨奇数回绕触发一次锤击；`HandleLobbyInput` 只用点击门控确认后的 `UpdatePress` 推进输出。具体实现见 `HandleLobbyInput`、`FilterPlayerInput` 与 `HandleDirectInput`。
 - 原生粒子/状态：只用事件型 `CreatePlayerSpawn`（上桌）、`CreateDeath`（下桌，ClientId 传原真人）、`CreateBirthdayEffect`（托管开启）、`CreateFinishEffect`（恢复）、`CreateHammerHit`（命中），每个真实 viewer 建 `CClientMask` 并按自身 flow 的 `TABLE_ORIGIN` 或 `LOBBY_ORIGIN` 算坐标；禁止 `CreateExplosion`（会遍历角色并可能 `TakeDamage`）。

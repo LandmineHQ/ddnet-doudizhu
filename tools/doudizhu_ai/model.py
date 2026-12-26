@@ -198,3 +198,243 @@ class PhaseDecisionNet(nn.Module):
             return self.fc_out(h1)
         h1 = F.relu(h0 + self.b1_fc2(F.relu(self.b1_fc1(h0))))
         return self.fc_out(h1)
+
+
+# ---------------------------------------------------------------------------
+# V3 Architecture (DDZNN02): 1D-Conv Card Matrix + LSTM-256 + Pre-LN SiLU
+# ResNet Trunk + DouZero+ Public-Masked Belief Head + FiLM Action Interaction
+# Head + AlphaDou Factorized Outputs [win_logit, q_win, q_loss]
+# ---------------------------------------------------------------------------
+
+V3_CARD_CHANNELS = 36
+V3_NUM_RANKS = 15
+V3_HIST_DIM = 162
+V3_CTX_DIM = 160
+V3_BELIEF_DIM = 108
+V3_ACTION_DIM = 156
+V3_ORACLE_DIM = 180
+
+V3_CONV_CH = 96
+V3_CONV_EMB = 320
+V3_LSTM_HID = 256
+V3_TRUNK_DIM = 640
+V3_TRUNK_BLOCKS = 4
+V3_BELIEF_HID = 256
+V3_ACT_DIM = 256
+V3_ACT_BLOCKS = 2
+V3_PHASE_HIDDEN_DIM = 384
+
+
+class _ConvResBlock1D(nn.Module):
+    """Pre-activated channel-last LayerNorm + SiLU 1D residual block over 15 ranks."""
+
+    def __init__(self, channels: int):
+        super().__init__()
+        self.ln1 = nn.LayerNorm(channels)
+        self.conv1 = nn.Conv1d(channels, channels, kernel_size=3, padding=1)
+        self.ln2 = nn.LayerNorm(channels)
+        self.conv2 = nn.Conv1d(channels, channels, kernel_size=3, padding=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, C, 15)
+        h = self.ln1(x.transpose(1, 2)).transpose(1, 2)
+        h = self.conv1(F.silu(h))
+        h = self.ln2(h.transpose(1, 2)).transpose(1, 2)
+        h = self.conv2(F.silu(h))
+        return x + h
+
+
+class _MlpResBlock(nn.Module):
+    """Pre-LayerNorm + SiLU residual MLP block."""
+
+    def __init__(self, dim: int, dropout: float = 0.0):
+        super().__init__()
+        self.ln = nn.LayerNorm(dim)
+        self.fc1 = nn.Linear(dim, dim)
+        self.fc2 = nn.Linear(dim, dim)
+        self.dropout = float(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.fc1(self.ln(x)))
+        if self.dropout > 0.0 and self.training:
+            h = F.dropout(h, p=self.dropout, training=True)
+        h = self.fc2(h)
+        if self.dropout > 0.0 and self.training:
+            h = F.dropout(h, p=self.dropout, training=True)
+        return x + h
+
+
+class DDZNetV3(nn.Module):
+    """Unified high-capacity Dou Dizhu play network (~5.65M params/role).
+
+    Outputs per legal action:
+      q[:, 0] = win_logit   -> p_win = sigmoid(win_logit)
+      q[:, 1] = q_win       -> expected normalized score conditioned on winning
+      q[:, 2] = q_loss      -> expected normalized score conditioned on losing
+    And per state (auxiliary DouZero+ opponent modeling):
+      belief_logits (B, 108), masked belief_probs (B, 108).
+    """
+
+    def __init__(self, role: str):
+        super().__init__()
+        self.role = role
+
+        # Card matrix 1D-Conv encoder over 15 ranks
+        self.conv_in = nn.Conv1d(V3_CARD_CHANNELS, V3_CONV_CH, kernel_size=3, padding=1)
+        self.conv_b1 = _ConvResBlock1D(V3_CONV_CH)
+        self.conv_b2 = _ConvResBlock1D(V3_CONV_CH)
+        self.conv_ln = nn.LayerNorm(V3_CONV_CH)
+        self.conv_proj = nn.Linear(V3_CONV_CH * V3_NUM_RANKS, V3_CONV_EMB)
+        self.conv_proj_ln = nn.LayerNorm(V3_CONV_EMB)
+
+        # History LSTM encoder
+        self.lstm = nn.LSTM(V3_HIST_DIM, V3_LSTM_HID, batch_first=True)
+
+        # State residual trunk (4 x 640 Pre-LN SiLU)
+        self.s_in = nn.Linear(V3_CONV_EMB + V3_LSTM_HID + V3_CTX_DIM, V3_TRUNK_DIM)
+        self.s_blocks = nn.ModuleList([_MlpResBlock(V3_TRUNK_DIM) for _ in range(V3_TRUNK_BLOCKS)])
+        self.s_ln = nn.LayerNorm(V3_TRUNK_DIM)
+
+        # DouZero+ public-masked opponent belief head + state enrichment
+        self.b_fc1 = nn.Linear(V3_TRUNK_DIM, V3_BELIEF_HID)
+        self.b_out = nn.Linear(V3_BELIEF_HID, V3_BELIEF_DIM)
+        self.b_back = nn.Linear(V3_BELIEF_DIM, V3_TRUNK_DIM)
+        self.s_final_ln = nn.LayerNorm(V3_TRUNK_DIM)
+
+        # FiLM conditioning into action head
+        self.s_bias = nn.Linear(V3_TRUNK_DIM, V3_ACT_DIM)
+        self.s_scale = nn.Linear(V3_TRUNK_DIM, V3_ACT_DIM)
+
+        # Per-action residual interaction head
+        self.a_in = nn.Linear(V3_ACTION_DIM, V3_ACT_DIM, bias=False)
+        self.a_blocks = nn.ModuleList([_MlpResBlock(V3_ACT_DIM) for _ in range(V3_ACT_BLOCKS)])
+        self.a_ln = nn.LayerNorm(V3_ACT_DIM)
+        self.a_out = nn.Linear(V3_ACT_DIM, 3)
+
+    def encode_state(
+        self,
+        cards: torch.Tensor,
+        z: torch.Tensor,
+        ctx: torch.Tensor,
+        belief_mask: torch.Tensor,
+        belief_known: torch.Tensor,
+    ):
+        """Encode state ONCE -> (s_bias, s_scale, belief_logits, belief_probs)."""
+        c = self.conv_in(cards)
+        c = self.conv_b1(c)
+        c = self.conv_b2(c)
+        c = F.silu(self.conv_ln(c.transpose(1, 2)).transpose(1, 2))
+        c_flat = c.reshape(c.size(0), -1)
+        c_emb = F.silu(self.conv_proj_ln(self.conv_proj(c_flat)))
+
+        _, (h_n, _) = self.lstm(z)
+        h = h_n[-1]
+
+        s = self.s_in(torch.cat([c_emb, h, ctx], dim=-1))
+        for blk in self.s_blocks:
+            s = blk(s)
+        s = self.s_ln(s)
+
+        belief_logits = self.b_out(F.silu(self.b_fc1(s)))
+        belief_probs = belief_mask * belief_known + (1.0 - belief_mask) * torch.sigmoid(belief_logits)
+
+        s_enriched = self.s_final_ln(s + self.b_back(belief_probs))
+        s_bias = self.s_bias(s_enriched)
+        s_scale = 1.0 + 0.5 * torch.tanh(self.s_scale(s_enriched))
+        return s_bias, s_scale, belief_logits, belief_probs
+
+    def score_actions(
+        self,
+        s_bias: torch.Tensor,
+        s_scale: torch.Tensor,
+        x_actions: torch.Tensor,
+    ) -> torch.Tensor:
+        if s_bias.dim() == 1:
+            s_bias = s_bias.unsqueeze(0).expand(x_actions.size(0), -1)
+            s_scale = s_scale.unsqueeze(0).expand(x_actions.size(0), -1)
+        a = F.silu(s_bias + self.a_in(x_actions) * s_scale)
+        for blk in self.a_blocks:
+            a = blk(a)
+        return self.a_out(self.a_ln(a))
+
+    def forward(
+        self,
+        cards: torch.Tensor,
+        z: torch.Tensor,
+        ctx: torch.Tensor,
+        belief_mask: torch.Tensor,
+        belief_known: torch.Tensor,
+        x_actions: torch.Tensor,
+    ):
+        s_bias, s_scale, belief_logits, belief_probs = self.encode_state(
+            cards, z, ctx, belief_mask, belief_known
+        )
+        if s_bias.size(0) == 1 and x_actions.size(0) > 1:
+            s_bias = s_bias.expand(x_actions.size(0), -1)
+            s_scale = s_scale.expand(x_actions.size(0), -1)
+        q = self.score_actions(s_bias, s_scale, x_actions)
+        return q, belief_logits, belief_probs
+
+    @staticmethod
+    def decision_score(q: torch.Tensor) -> torch.Tensor:
+        """Combined AlphaDou utility from [win_logit, q_win, q_loss]."""
+        pw = torch.sigmoid(q[:, 0])
+        ev = pw * q[:, 1] + (1.0 - pw) * q[:, 2]
+        return (2.0 * pw - 1.0) + 0.12 * torch.tanh(ev * 0.30)
+
+
+class OmniscientCriticV3(nn.Module):
+    """Training-only PerfectDou PTIE critic seeing full 3-hand oracle + public context.
+
+    Predicts [win_logit, v_win, v_loss] for the acting seat's camp.
+    """
+
+    def __init__(self):
+        super().__init__()
+        in_dim = V3_ORACLE_DIM + V3_CTX_DIM + V3_HIST_DIM
+        self.fc_in = nn.Linear(in_dim, 512)
+        self.b1 = _MlpResBlock(512)
+        self.b2 = _MlpResBlock(512)
+        self.ln = nn.LayerNorm(512)
+        self.fc_out = nn.Linear(512, 3)
+
+    def forward(self, oracle: torch.Tensor, ctx: torch.Tensor, z_last: torch.Tensor) -> torch.Tensor:
+        h = self.fc_in(torch.cat([oracle, ctx, z_last], dim=-1))
+        h = self.b1(h)
+        h = self.b2(h)
+        return self.fc_out(self.ln(h))
+
+
+PHASE_SPECS_V3 = {
+    "bid": (120, 12),    # 4 actions x [win_logit, q_win, q_loss]
+    "rob": (128, 6),     # 2 actions x [win_logit, q_win, q_loss]
+    "reveal": (176, 6),  # 2 actions x [win_logit, q_win, q_loss]
+    "double": (292, 6),  # 2 actions x [win_logit, q_win, q_loss]
+}
+
+
+class PhaseDecisionNetV3(nn.Module):
+    """Upgraded Pre-LN SiLU residual MLP predicting per-action [win_logit, q_win, q_loss]."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        hidden_dim: int = V3_PHASE_HIDDEN_DIM,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.hidden_dim = hidden_dim
+        self.fc1 = nn.Linear(in_dim, hidden_dim)
+        self.b1 = _MlpResBlock(hidden_dim, dropout=dropout)
+        self.b2 = _MlpResBlock(hidden_dim, dropout=dropout)
+        self.ln = nn.LayerNorm(hidden_dim)
+        self.fc_out = nn.Linear(hidden_dim, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.fc1(x)
+        h = self.b1(h)
+        h = self.b2(h)
+        return self.fc_out(self.ln(h))

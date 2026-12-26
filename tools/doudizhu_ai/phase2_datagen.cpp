@@ -129,6 +129,7 @@ struct SGenConfig
 	EStage m_Stage = EStage::DOUBLE;
 	bool m_EvalVsV1 = false;
 	bool m_EvalOpponentsAdv = false;
+	bool m_RolloutExpert = false;
 	int m_Deals = 10000;
 	int m_Threads = 8;
 	uint64_t m_Seed = 1000001ULL;
@@ -144,6 +145,9 @@ struct SGenConfig
 	float m_RevealWpMin = 0.65f;
 	float m_RobEvMargin = 0.30f;
 	std::string m_ModelPath;
+	std::string m_BaselineModelPath;
+	EBotLevel m_EvalCandLevel = EBotLevel::EXPERT;
+	EBotLevel m_EvalBaseLevel = EBotLevel::EXPERT;
 	std::string m_OutPath;
 };
 
@@ -173,12 +177,51 @@ CBotSearchSettings MakePlaySettings(EBotLevel Level, int AdvWorlds)
 	return Settings;
 }
 
+// Offline pre-play bootstrap sampler used ONLY when a backward-induction phase
+// head has not been trained yet (EnableHeads bit is 0). Produces diverse,
+// realistic bidding/robbing/reveal/doubling trajectories without depending on
+// any server runtime heuristic.
+CBotDecision OfflinePhaseFallback(const CBotObservation &Obs, EBotLevel Level)
+{
+	CBotDecision D;
+	D.m_Level = Level;
+	D.m_Action.m_Seat = Obs.m_Seat;
+	const int Strength = HandStrength(Obs.m_Hand);
+	if(Obs.m_State == ESessionState::BIDDING)
+	{
+		D.m_Action.m_Type = EActionType::BID;
+		int Want = 0;
+		if(Strength >= 28)
+			Want = 3;
+		else if(Strength >= 20)
+			Want = 2;
+		else if(Strength >= 14)
+			Want = 1;
+		D.m_Action.m_Value = Want > Obs.m_HighestBid ? Want : 0;
+		return D;
+	}
+	if(Obs.m_State == ESessionState::ROBBING)
+	{
+		const bool CanRob = Obs.m_RobEnabled && Obs.m_Seat != Obs.m_LandlordCandidate;
+		D.m_Action.m_Type = (CanRob && Strength >= 23) ? EActionType::ROB : EActionType::DECLINE_ROB;
+		return D;
+	}
+	if(Obs.m_State == ESessionState::REVEAL)
+	{
+		const bool CanRev = Obs.m_CanReveal && Obs.m_Seat == Obs.m_LandlordSeat;
+		D.m_Action.m_Type = (CanRev && Strength >= 32) ? EActionType::REVEAL : EActionType::PASS;
+		return D;
+	}
+	D.m_Action.m_Type = EActionType::PASS;
+	return D;
+}
+
 bool PolicyWantsDouble(const CBotObservation &Obs, EBotLevel Level, uint32_t EnableHeads,
 	const CBotNeuralModel *pModel, float EvMargin = 0.15f, float WpMin = 0.52f)
 {
 	if(!Obs.m_CanDouble || !Obs.m_FarmerDoubleEnabled || Obs.m_Seat == Obs.m_LandlordSeat)
 		return false;
-	if(Level == EBotLevel::EXPERT && pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_DOUBLE))
+	if(pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_DOUBLE))
 	{
 		float aEv[2] = {};
 		float aWp[2] = {};
@@ -212,7 +255,7 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 			D.m_Action.m_Value = aLegal[pExploreRng->Below(NumLegal)];
 			return D;
 		}
-		if(Level == EBotLevel::EXPERT && pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_BID))
+		if(pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_BID))
 		{
 			float aEv[4] = {};
 			float aWp[4] = {};
@@ -242,7 +285,7 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 				return D;
 			}
 		}
-		return ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+		return OfflinePhaseFallback(Obs, Level);
 	}
 	if(Obs.m_State == ESessionState::ROBBING)
 	{
@@ -262,7 +305,7 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 			D.m_Action.m_Type = pExploreRng->Below(2) == 0 ? EActionType::DECLINE_ROB : EActionType::ROB;
 			return D;
 		}
-		if(Level == EBotLevel::EXPERT && pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_ROB))
+		if(pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_ROB))
 		{
 			float aEv[2] = {};
 			float aWp[2] = {};
@@ -277,7 +320,7 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 				return D;
 			}
 		}
-		return ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+		return OfflinePhaseFallback(Obs, Level);
 	}
 	if(Obs.m_State == ESessionState::REVEAL)
 	{
@@ -289,7 +332,7 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 			D.m_Action.m_Type = EActionType::PASS;
 			return D;
 		}
-		if(Level == EBotLevel::EXPERT && pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_REVEAL))
+		if(pModel && pModel->HasPhaseModels() && (EnableHeads & HEAD_REVEAL))
 		{
 			float aEv[2] = {};
 			float aWp[2] = {};
@@ -305,9 +348,9 @@ CBotDecision PolicyPhaseAction(const CBotObservation &Obs, EBotLevel Level, uint
 				return D;
 			}
 		}
-		return ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+		return OfflinePhaseFallback(Obs, Level);
 	}
-	return ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+	return OfflinePhaseFallback(Obs, Level);
 }
 
 bool ApplyDecision(CTableSession &Session, int Seat, ESessionState State, const CBotDecision &Decision)
@@ -475,14 +518,16 @@ bool ProcessDeal(int Deal, const SGenConfig &Cfg, const CBotNeuralModel *pModel,
 	const bool IsAdvMix = Rng.Unit() < Cfg.m_MixAdvRatio;
 	const bool UpstreamUsesModel = (Cfg.m_EnableHeads & (HEAD_BID | HEAD_ROB)) != 0;
 
-	EBotLevel aLevel[3] = {EBotLevel::EXPERT, EBotLevel::EXPERT, EBotLevel::EXPERT};
+	const EBotLevel PrimaryLevel = Cfg.m_RolloutExpert ? EBotLevel::EXPERT : EBotLevel::ADVANCED;
+	const EBotLevel MixOppLevel = Cfg.m_RolloutExpert ? EBotLevel::ADVANCED : EBotLevel::BASIC;
+	EBotLevel aLevel[3] = {PrimaryLevel, PrimaryLevel, PrimaryLevel};
 	int FocalSeat = Deal % 3;
 	if(IsAdvMix)
 	{
-		aLevel[0] = EBotLevel::ADVANCED;
-		aLevel[1] = EBotLevel::ADVANCED;
-		aLevel[2] = EBotLevel::ADVANCED;
-		aLevel[FocalSeat] = EBotLevel::EXPERT;
+		aLevel[0] = MixOppLevel;
+		aLevel[1] = MixOppLevel;
+		aLevel[2] = MixOppLevel;
+		aLevel[FocalSeat] = PrimaryLevel;
 	}
 
 	const int TargetBidPos = Deal % 3;
@@ -539,10 +584,10 @@ bool ProcessDeal(int Deal, const SGenConfig &Cfg, const CBotNeuralModel *pModel,
 				if(L >= 0 && L < 3)
 				{
 					const int DesiredFarmer = (L + 1 + TargetFarmerIdx) % 3;
-					aLevel[0] = EBotLevel::ADVANCED;
-					aLevel[1] = EBotLevel::ADVANCED;
-					aLevel[2] = EBotLevel::ADVANCED;
-					aLevel[DesiredFarmer] = EBotLevel::EXPERT;
+					aLevel[0] = MixOppLevel;
+					aLevel[1] = MixOppLevel;
+					aLevel[2] = MixOppLevel;
+					aLevel[DesiredFarmer] = PrimaryLevel;
 					FocalSeat = DesiredFarmer;
 					ConfiguredDoubleRoles = true;
 				}
@@ -572,14 +617,14 @@ bool ProcessDeal(int Deal, const SGenConfig &Cfg, const CBotNeuralModel *pModel,
 			{
 				if(!UpstreamUsesModel && IsAdvMix)
 				{
-					aLevel[0] = EBotLevel::ADVANCED;
-					aLevel[1] = EBotLevel::ADVANCED;
-					aLevel[2] = EBotLevel::ADVANCED;
-					aLevel[Seat] = EBotLevel::EXPERT;
+					aLevel[0] = MixOppLevel;
+					aLevel[1] = MixOppLevel;
+					aLevel[2] = MixOppLevel;
+					aLevel[Seat] = PrimaryLevel;
 					FocalSeat = Seat;
 				}
 				ExtractBidFeatures(Obs, Feat.data());
-				const CBotDecision BaseDec = ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+				const CBotDecision BaseDec = OfflinePhaseFallback(Obs, PrimaryLevel);
 				aMeta[0] = IsAdvMix ? 1.0f : 0.0f;
 				aMeta[1] = static_cast<float>(BaseDec.m_Action.m_Value);
 				aMeta[2] = static_cast<float>(HandStrength(Obs.m_Hand));
@@ -624,14 +669,14 @@ bool ProcessDeal(int Deal, const SGenConfig &Cfg, const CBotNeuralModel *pModel,
 			{
 				if(!UpstreamUsesModel && IsAdvMix)
 				{
-					aLevel[0] = EBotLevel::ADVANCED;
-					aLevel[1] = EBotLevel::ADVANCED;
-					aLevel[2] = EBotLevel::ADVANCED;
-					aLevel[Seat] = EBotLevel::EXPERT;
+					aLevel[0] = MixOppLevel;
+					aLevel[1] = MixOppLevel;
+					aLevel[2] = MixOppLevel;
+					aLevel[Seat] = PrimaryLevel;
 					FocalSeat = Seat;
 				}
 				ExtractRobFeatures(Obs, Feat.data());
-				const CBotDecision BaseDec = ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+				const CBotDecision BaseDec = OfflinePhaseFallback(Obs, PrimaryLevel);
 				aMeta[0] = IsAdvMix ? 1.0f : 0.0f;
 				aMeta[1] = BaseDec.m_Action.m_Type == EActionType::ROB ? 1.0f : 0.0f;
 				aMeta[2] = static_cast<float>(HandStrength(Obs.m_Hand));
@@ -670,16 +715,16 @@ bool ProcessDeal(int Deal, const SGenConfig &Cfg, const CBotNeuralModel *pModel,
 				return false;
 			if(!UpstreamUsesModel && IsAdvMix)
 			{
-				aLevel[0] = EBotLevel::ADVANCED;
-				aLevel[1] = EBotLevel::ADVANCED;
-				aLevel[2] = EBotLevel::ADVANCED;
-				aLevel[Seat] = EBotLevel::EXPERT;
+				aLevel[0] = MixOppLevel;
+				aLevel[1] = MixOppLevel;
+				aLevel[2] = MixOppLevel;
+				aLevel[Seat] = PrimaryLevel;
 				FocalSeat = Seat;
 			}
 			if(!Obs.m_CanReveal)
 				return false;
 			ExtractRevealFeatures(Obs, Feat.data());
-			const CBotDecision BaseDec = ChooseBotAction(Obs, EBotLevel::BASIC, CBotSearchSettings(), Seed);
+			const CBotDecision BaseDec = OfflinePhaseFallback(Obs, PrimaryLevel);
 			aMeta[0] = IsAdvMix ? 1.0f : 0.0f;
 			aMeta[1] = BaseDec.m_Action.m_Type == EActionType::REVEAL ? 1.0f : 0.0f;
 			aMeta[2] = static_cast<float>(HandStrength(Obs.m_Hand));
@@ -1035,6 +1080,203 @@ int RunEvalVsV1(const SGenConfig &Cfg, const CBotNeuralModel *pModel)
 		LL2, LL1, Bids2[0], Bids2[1], Bids2[2], Bids2[3], Robs2, Revs2, Dbls2);
 	return 0;
 }
+struct SEvalModelArm
+{
+	bool m_Ok = false;
+	int m_Landlord = -1;
+	bool m_Won = false;
+	int m_Delta = 0;
+	int m_CandDecisions = 0;
+	std::vector<double> m_CandPlayMs;
+};
+
+SEvalModelArm PlayModelBenchArm(const uint64_t aSeed[2], int FocalSeat,
+	const std::shared_ptr<const CBotNeuralModel> aSeatModel[3], const EBotLevel aLevel[3],
+	bool MeasureFocalLatency)
+{
+	SEvalModelArm Out;
+	CTableSession Session;
+	if(!Session.Init(FastConfig(), aSeed))
+		return Out;
+	for(int S = 0; S < 3; S++)
+		Session.SetBot(S, true);
+	if(!Session.TryStartFullTable())
+		return Out;
+
+	bool aDoubleHandled[3] = {};
+	for(int Guard = 0; Guard < 4000; Guard++)
+	{
+		const ESessionState State = Session.State();
+		if(State == ESessionState::SETTLING)
+		{
+			const CSettleResult &Settle = Session.SettleResult();
+			if(!Settle.m_Valid)
+				return Out;
+			Out.m_Ok = true;
+			Out.m_Landlord = Settle.m_LandlordSeat;
+			const bool IsLL = FocalSeat == Settle.m_LandlordSeat;
+			Out.m_Won = IsLL ? Settle.m_LandlordWon : !Settle.m_LandlordWon;
+			Out.m_Delta = Settle.m_aDelta[FocalSeat];
+			return Out;
+		}
+		if(State == ESessionState::LOBBY)
+			return Out;
+		if(State == ESessionState::DEALING)
+		{
+			for(int S = 0; S < 3; S++)
+				aDoubleHandled[S] = false;
+			Session.Tick();
+			continue;
+		}
+		if(State == ESessionState::BOTTOM_REVEAL)
+		{
+			Session.Tick();
+			continue;
+		}
+		const int Seat = Session.ActingSeat();
+		if(Seat < 0)
+		{
+			Session.Tick();
+			continue;
+		}
+		SetThreadLocalExpertModel(aSeatModel[Seat]);
+		const CBotObservation Obs = ObservationFromSession(Session, Seat);
+		const uint64_t Seed = DecisionSeed(Session, Seat, State);
+		if(State == ESessionState::PLAYING && !aDoubleHandled[Seat] && Obs.m_CanDouble)
+		{
+			aDoubleHandled[Seat] = true;
+			if(BotWantsToDouble(Obs, aLevel[Seat]))
+			{
+				char aErr[64] = "";
+				Session.Double(Seat, aErr, sizeof(aErr));
+			}
+		}
+		const CBotObservation ActObs = ObservationFromSession(Session, Seat);
+		const auto T0 = std::chrono::steady_clock::now();
+		const CBotDecision Dec = ChooseBotAction(ActObs, aLevel[Seat], CBotSearchSettings(), Seed);
+		const double ElapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - T0).count();
+		if(MeasureFocalLatency && Seat == FocalSeat && State == ESessionState::PLAYING)
+		{
+			Out.m_CandDecisions++;
+			Out.m_CandPlayMs.push_back(ElapsedMs);
+		}
+		if(!ApplyDecision(Session, Seat, State, Dec))
+			return Out;
+	}
+	return Out;
+}
+
+int RunEvalVsModel(const SGenConfig &Cfg, const std::shared_ptr<const CBotNeuralModel> &pCand,
+	const std::shared_ptr<const CBotNeuralModel> &pBase)
+{
+	const uint64_t Master0 = 0x13579BDF2468ACE0ULL + Cfg.m_Seed * 0xD6E8FEB86659FD93ULL;
+	const uint64_t Master1 = 0xFEDCBA9876543210ULL ^ ((Cfg.m_Seed + 1) * 0x94D049BB133111EBULL);
+	std::vector<SEvalModelArm> ArmCand(static_cast<size_t>(Cfg.m_Deals));
+	std::vector<SEvalModelArm> ArmBase(static_cast<size_t>(Cfg.m_Deals));
+	std::atomic<int> NextDeal{0};
+
+	const auto Start = std::chrono::steady_clock::now();
+	std::vector<std::thread> Threads;
+	for(int T = 0; T < Cfg.m_Threads; T++)
+	{
+		Threads.emplace_back([&]() {
+			while(true)
+			{
+				const int Deal = NextDeal.fetch_add(1);
+				if(Deal >= Cfg.m_Deals)
+					break;
+				const uint64_t aSeed[2] = {
+					Master0 + static_cast<uint64_t>(Deal) * 0x9E3779B97F4A7C15ULL,
+					Master1 ^ (static_cast<uint64_t>(Deal) + 1) * 0xD6E8FEB86659FD93ULL,
+				};
+				const int Focal = Deal % 3;
+				std::shared_ptr<const CBotNeuralModel> aModCand[3] = {pBase, pBase, pBase};
+				aModCand[Focal] = pCand;
+				EBotLevel aLvlCand[3] = {Cfg.m_EvalBaseLevel, Cfg.m_EvalBaseLevel, Cfg.m_EvalBaseLevel};
+				aLvlCand[Focal] = Cfg.m_EvalCandLevel;
+
+				std::shared_ptr<const CBotNeuralModel> aModBase[3] = {pBase, pBase, pBase};
+				EBotLevel aLvlBase[3] = {Cfg.m_EvalBaseLevel, Cfg.m_EvalBaseLevel, Cfg.m_EvalBaseLevel};
+
+				ArmCand[static_cast<size_t>(Deal)] = PlayModelBenchArm(aSeed, Focal, aModCand, aLvlCand, true);
+				ArmBase[static_cast<size_t>(Deal)] = PlayModelBenchArm(aSeed, Focal, aModBase, aLvlBase, false);
+			}
+			SetThreadLocalExpertModel(nullptr);
+		});
+	}
+	for(auto &Th : Threads)
+		Th.join();
+	const double Wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - Start).count();
+
+	int N = 0, WC = 0, WB = 0, OC = 0, OB = 0;
+	int LLC = 0, LLB = 0, LLN = 0, FMC = 0, FMB = 0, FMN = 0;
+	double DCSum = 0.0, DBSum = 0.0, DiffSum = 0.0, DiffSqSum = 0.0;
+	std::vector<double> AllMs;
+	for(int i = 0; i < Cfg.m_Deals; i++)
+	{
+		const SEvalModelArm &C = ArmCand[static_cast<size_t>(i)];
+		const SEvalModelArm &B = ArmBase[static_cast<size_t>(i)];
+		if(!C.m_Ok || !B.m_Ok)
+			continue;
+		N++;
+		if(C.m_Won) WC++;
+		if(B.m_Won) WB++;
+		if(C.m_Won && !B.m_Won) OC++;
+		if(!C.m_Won && B.m_Won) OB++;
+		if(C.m_Landlord == (i % 3))
+		{
+			LLN++;
+			if(C.m_Won) LLC++;
+		}
+		else
+		{
+			FMN++;
+			if(C.m_Won) FMC++;
+		}
+		if(B.m_Landlord == (i % 3))
+		{
+			if(B.m_Won) LLB++;
+		}
+		else
+		{
+			if(B.m_Won) FMB++;
+		}
+		DCSum += C.m_Delta;
+		DBSum += B.m_Delta;
+		const double Diff = static_cast<double>(C.m_Delta - B.m_Delta);
+		DiffSum += Diff;
+		DiffSqSum += Diff * Diff;
+		AllMs.insert(AllMs.end(), C.m_CandPlayMs.begin(), C.m_CandPlayMs.end());
+	}
+	std::sort(AllMs.begin(), AllMs.end());
+	auto Pct = [&](double Q) -> double {
+		if(AllMs.empty()) return 0.0;
+		const size_t Idx = std::min(AllMs.size() - 1, static_cast<size_t>(Q * static_cast<double>(AllMs.size() - 1)));
+		return AllMs[Idx];
+	};
+	const double MeanDiff = N > 0 ? DiffSum / N : 0.0;
+	const double Var = N > 1 ? (DiffSqSum - DiffSum * DiffSum / N) / (N - 1) : 0.0;
+	const double Se = N > 1 ? std::sqrt(std::max(0.0, Var) / N) : 0.0;
+	std::printf("[model-bench] cand=%s(v%d) vs base=%s(v%d) deals=%d/%d wall=%.2fs\n",
+		BotLevelName(Cfg.m_EvalCandLevel), pCand->FormatVersion(),
+		BotLevelName(Cfg.m_EvalBaseLevel), pBase->FormatVersion(), N, Cfg.m_Deals, Wall);
+	std::printf("[model-bench] WIN: cand=%d/%d (%.2f%%) vs base=%d/%d (%.2f%%) diff=%+.2fpp disc=%d:%d | LL=%d/%d(base=%d) FM=%d/%d(base=%d)\n",
+		WC, N, 100.0 * WC / std::max(1, N), WB, N, 100.0 * WB / std::max(1, N),
+		100.0 * (WC - WB) / std::max(1, N), OC, OB, LLC, LLN, LLB, FMC, FMN, FMB);
+	std::printf("[model-bench] DELTA: cand=%+.2f base=%+.2f diff=%+.2f CI95=[%+.2f,%+.2f]\n",
+		DCSum / std::max(1, N), DBSum / std::max(1, N), MeanDiff,
+		MeanDiff - 1.959964 * Se, MeanDiff + 1.959964 * Se);
+	std::printf("[model-bench] PLAY_MS (cand, n=%zu): p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms\n",
+		AllMs.size(), Pct(0.50), Pct(0.95), Pct(0.99), Pct(1.0));
+	return 0;
+}
+
+EBotLevel ParseBotLevelArg(const char *pVal)
+{
+	if(std::strcmp(pVal, "basic") == 0) return EBotLevel::BASIC;
+	if(std::strcmp(pVal, "advanced") == 0) return EBotLevel::ADVANCED;
+	return EBotLevel::EXPERT;
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -1051,6 +1293,11 @@ int main(int argc, char **argv)
 		if(std::strcmp(pOpt, "--eval-adv-opps") == 0)
 		{
 			Cfg.m_EvalOpponentsAdv = true;
+			continue;
+		}
+		if(std::strcmp(pOpt, "--rollout-expert") == 0)
+		{
+			Cfg.m_RolloutExpert = true;
 			continue;
 		}
 		if(i + 1 >= argc)
@@ -1079,6 +1326,12 @@ int main(int argc, char **argv)
 			Cfg.m_Seed = std::strtoull(pVal, nullptr, 10);
 		else if(std::strcmp(pOpt, "--model") == 0)
 			Cfg.m_ModelPath = pVal;
+		else if(std::strcmp(pOpt, "--eval-vs-model") == 0)
+			Cfg.m_BaselineModelPath = pVal;
+		else if(std::strcmp(pOpt, "--eval-cand-level") == 0)
+			Cfg.m_EvalCandLevel = ParseBotLevelArg(pVal);
+		else if(std::strcmp(pOpt, "--eval-base-level") == 0)
+			Cfg.m_EvalBaseLevel = ParseBotLevelArg(pVal);
 		else if(std::strcmp(pOpt, "--out") == 0)
 			Cfg.m_OutPath = pVal;
 		else if(std::strcmp(pOpt, "--enable-heads") == 0)
@@ -1110,7 +1363,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if(Cfg.m_ModelPath.empty() || (!Cfg.m_EvalVsV1 && Cfg.m_OutPath.empty()))
+	if(Cfg.m_ModelPath.empty() || (!Cfg.m_EvalVsV1 && Cfg.m_BaselineModelPath.empty() && Cfg.m_OutPath.empty()))
 	{
 		std::fprintf(stderr, "Usage: %s --stage bid|rob|reveal|double --deals N --model FILE --out FILE [options]\n", argv[0]);
 		return 2;
@@ -1124,6 +1377,17 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	SetGlobalExpertModel(pModel);
+	if(!Cfg.m_BaselineModelPath.empty())
+	{
+		std::string BaseErr;
+		std::shared_ptr<const CBotNeuralModel> pBase = LoadExpertModelFromFile(Cfg.m_BaselineModelPath.c_str(), &BaseErr);
+		if(!pBase)
+		{
+			std::fprintf(stderr, "failed to load baseline model %s: %s\n", Cfg.m_BaselineModelPath.c_str(), BaseErr.c_str());
+			return 1;
+		}
+		return RunEvalVsModel(Cfg, pModel, pBase);
+	}
 	if(Cfg.m_EvalVsV1)
 		return RunEvalVsV1(Cfg, pModel.get());
 	std::printf("[p2-datagen] stage=%s deals=%d threads=%d seed=%llu model_v=%d has_phases=%d enable_heads=0x%x mix_adv=%.2f adv_worlds=%d explore=%.2f\n",

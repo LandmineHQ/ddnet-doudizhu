@@ -264,10 +264,13 @@ from Tavmjong Bah. For further information, contact: tavmjong @ free
 Dou Dizhu Neural Model (`data/doudizhu_ai.bin`):
 ------------------------------------------------
 
-`data/doudizhu_ai.bin` is an INT8-quantized compact factorized neural network
-distilled offline from pretrained DouZero teacher models
+`data/doudizhu_ai.bin` is an INT8-quantized neural network (`DDZNN01` v4,
+`DDZNetV3` + `PhaseDecisionNetV3`) trained offline via dual-teacher
+distillation from pretrained DouZero teacher models
 (https://github.com/kwai/DouZero, Copyright (c) Kwai Inc., licensed under the
-Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0) and
-fine-tuned against this repository's Dou Dizhu rules engine. It is embedded as
-an optional expert bot model and can be removed or replaced without altering
-the server's original code or license.
+Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0),
+self-play reinforcement learning, and counterfactual phase-head induction
+against this repository's Dou Dizhu rules engine. It drives all three server
+AI tiers and can be removed or replaced without altering the server's original
+code or license (missing or corrupt weights fall back to a minimal legal safe
+action with no external ML runtime dependency).

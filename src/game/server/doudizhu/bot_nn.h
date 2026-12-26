@@ -17,7 +17,11 @@ struct SNeuralActionEval
 {
 	double m_Wp = 0.0;
 	double m_Adp = 0.0;
-	double Score() const { return m_Wp + 0.08 * std::tanh(m_Adp * 0.25); }
+	double m_WinProb = 0.5;
+	double m_QWin = 1.0;
+	double m_QLoss = -1.0;
+	double m_Score = 0.0;
+	double Score() const { return m_Score; }
 };
 
 enum class EPhaseHead : int
@@ -35,6 +39,18 @@ constexpr int REVEAL_FEATURE_DIM = 176;
 constexpr int DOUBLE_FEATURE_DIM = 292;
 constexpr int PHASE_HIDDEN_DIM = 192;
 
+// V3 (DDZNN02) unified public-information feature dimensions.
+constexpr int V3_CARD_CHANNELS = 36;
+constexpr int V3_NUM_RANKS = 15;
+constexpr int V3_CARD_MATRIX_DIM = V3_CARD_CHANNELS * V3_NUM_RANKS; // 540
+constexpr int V3_HIST_STEPS = 5;
+constexpr int V3_HIST_STEP_DIM = 162;
+constexpr int V3_HIST_DIM = V3_HIST_STEPS * V3_HIST_STEP_DIM; // 810
+constexpr int V3_CTX_DIM = 160;
+constexpr int V3_BELIEF_DIM = 108; // 2 * 54
+constexpr int V3_ACTION_DIM = 156;
+constexpr int V3_PHASE_HIDDEN_DIM = 384;
+
 // Immutable neural weights loaded from `data/doudizhu_ai.bin` (INT8 per-row
 // quantized factorized DDZ-Net v1 or v2 with bidding/robbing/reveal/doubling
 // heads). Pure C++17 with zero third-party runtime dependencies so the DDNet
@@ -46,6 +62,7 @@ public:
 	~CBotNeuralModel();
 
 	int FormatVersion() const;
+	bool IsV3() const;
 	int NumRoles() const;
 	int StateDim(int Role) const;
 
@@ -58,13 +75,32 @@ public:
 		const std::vector<CPlay> &CandidatePlays, const std::vector<char> &CandidateIsPass,
 		std::vector<SNeuralActionEval> &Out, std::string *pError = nullptr) const;
 
-	// Evaluate raw tensors for unit tests and parity verification.
+	// Evaluate all legal actions AND optionally output the 108-float public-masked
+	// opponent hand belief vector (54 floats for other1, 54 floats for other2).
+	bool EvaluateObservationWithBelief(const CBotObservation &Observation,
+		const std::vector<CPlay> &CandidatePlays, const std::vector<char> &CandidateIsPass,
+		std::vector<SNeuralActionEval> &Out, float *pOutBelief108, std::string *pError = nullptr) const;
+
+	// Fast public-only state value estimator returning (WinProb in [0,1], Ev) for
+	// social reaction / mood tracking without peeking at any hidden hand.
+	bool EvaluatePublicStateValue(const CBotObservation &Observation, double *pOutWinProb, double *pOutEv) const;
+
+	// Evaluate raw tensors for unit tests and parity verification (v1/v2).
 	// pZ: 5*162 floats, pXState: StateDim(Role) floats,
 	// pActionsExt: NumActions*124 floats, pOutQ: NumActions*2 floats ([wp, adp]).
 	bool EvaluateRaw(int Role, const float *pZ, const float *pXState,
 		const float *pActionsExt, int NumActions, float *pOutQ) const;
 
-	// Evaluate one raw phase feature vector into raw [ev_0, wp_logit_0, ...] outputs.
+	// Evaluate raw V3 tensors for unit tests and parity verification (v3/v4).
+	// pCards: 36*15, pZ: 5*162, pCtx: 160, pBeliefMask/pBeliefKnown: 108,
+	// pActionsV3: NumActions*156, pOutQ: NumActions*3 ([win_logit, q_win, q_loss]),
+	// pOutBelief108: optional 108 floats (public-masked belief probabilities).
+	bool EvaluateRawV3(int Role, const float *pCards, const float *pZ, const float *pCtx,
+		const float *pBeliefMask, const float *pBeliefKnown,
+		const float *pActionsV3, int NumActions, float *pOutQ, float *pOutBelief108 = nullptr) const;
+
+	// Evaluate one raw phase feature vector into raw outputs (v2: [ev, wp_logit] * A;
+	// v4: [win_logit, q_win, q_loss] * A).
 	bool EvaluatePhaseRaw(EPhaseHead Head, const float *pFeatures, float *pOutValues) const;
 
 	// High-level public-observation evaluators for non-play phases.
@@ -87,6 +123,9 @@ std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromMemory(const uint8_t *
 std::shared_ptr<const CBotNeuralModel> LoadExpertModelFromFile(const char *pPath, std::string *pError = nullptr);
 
 void SetGlobalExpertModel(std::shared_ptr<const CBotNeuralModel> pModel);
+// Optional per-thread model override used by multi-threaded offline benchmarks
+// comparing two neural binaries head-to-head; null clears the override.
+void SetThreadLocalExpertModel(std::shared_ptr<const CBotNeuralModel> pModel);
 std::shared_ptr<const CBotNeuralModel> GetGlobalExpertModel();
 bool HasGlobalExpertModel();
 
@@ -98,6 +137,21 @@ void ExtractNeuralState(const CBotObservation &Observation, float *pZ, float *pX
 
 // Build one 124-dim action feature vector for a candidate action.
 void ExtractNeuralAction(const CBotObservation &Observation, const CPlay &Play, bool Pass, float *pActionOut);
+
+// V3 public-only feature extractors (single source of truth shared between
+// offline C++ simulation, Phase 2 datagen, and server inference).
+// pCards: 36*15 floats (channel-major [ch * 15 + rank]),
+// pZ: 5*162 floats, pCtx: 160 floats,
+// pBeliefMask / pBeliefKnown: 108 floats (exact public constraints on other1/other2),
+// pRoleOut: 0=landlord, 1=landlord_down, 2=landlord_up.
+void ExtractV3State(const CBotObservation &Observation, float *pCards, float *pZ, float *pCtx,
+	float *pBeliefMask, float *pBeliefKnown, int *pRoleOut);
+
+// Build one 156-dim V3 candidate action feature vector.
+// pUnseenCounts: 15-int array of cards not in my hand and not played (for unbeatable-rank indicator);
+// if null, computed internally from Observation.
+void ExtractV3Action(const CBotObservation &Observation, const CPlay &Play, bool Pass,
+	const int *pHandCounts, int HandEstPlays, const int *pUnseenCounts, float *pActionOut);
 
 // Public-only feature extractors for BIDDING / ROBBING / REVEAL / DOUBLE.
 // Single source of truth shared between offline data generation and server inference.

@@ -72,28 +72,22 @@ private:
 	int m_StartTick = -1;
 };
 
-// Skill of a server driven seat.
+// Skill of a server driven seat. All three tiers run the same unified neural
+// network (`data/doudizhu_ai.bin`, DDZNN01 v3/v4) with zero heuristic AI,
+// differentiated strictly by thinking depth, exact endgame horizon, and action
+// sampling temperature.
 enum class EBotLevel : uint8_t
 {
-	// One turn lookahead. The legal responses of the current turn are scored by
-	// a hand heuristic: how many plays the rest of the hand still needs, which
-	// cards the response spends, whether a bomb is worth opening, and whether
-	// the seat that just played is a teammate. It never models what the other
-	// seats hold, so it cannot tell a safe lead from one that runs into a bomb.
+	// Thinking level 0: single-pass neural evaluation with wider bounded softmax
+	// temperature sampling and mild phase-head jitter. No exact endgame solver.
 	BASIC = 0,
-	// Determinized multi world playout. The unseen cards are sampled into the
-	// other hands subject to the public action history, and every candidate
-	// action is played forward in every sample. This is perfect information
-	// Monte Carlo over determinized worlds, the approach Powley, Whitehouse and
-	// Cowling used for Dou Dizhu when no trained value network is available. It
-	// is not DouZero: there is no learning, so its strength comes only from the
-	// search and has to be measured rather than assumed.
+	// Thinking level 1: single-pass neural evaluation with tight bounded softmax
+	// sampling, small revealed-only exact endgame solving (<= 8 cards), and light
+	// phase-head jitter.
 	ADVANCED = 1,
-	// Expert level. Uses the same public-information contract and legal root
-	// candidates as ADVANCED, but schedules rollouts fairly across worlds and
-	// candidates, uses the full search budget, and evaluates truncated positions
-	// with both teams' remaining plays and control cards instead of only a
-	// landlord/plays difference. It is still a search, not a trained model.
+	// Thinking level 2: deterministic greedy peak neural evaluation plus deep
+	// belief-guided Alpha-Beta exact endgame solving (<= 13 unrevealed across
+	// belief-weighted worlds / <= 20 revealed cards) and optimal calibrated phase EV.
 	EXPERT = 2,
 };
 
@@ -200,6 +194,7 @@ enum class EBotFallbackReason : uint8_t
 	UNSEEN_POOL_FAILED,
 	NO_WORLDS,
 	NO_ACTION,
+	NO_MODEL,
 };
 const char *BotFallbackReasonName(EBotFallbackReason Reason);
 

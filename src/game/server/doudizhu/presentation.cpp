@@ -1978,10 +1978,12 @@ void CEmoticonRoutes::Clear()
 		m_aSpectatorVisualId[Index] = -1;
 	}
 	m_SeatTick = -1;
+	m_SeatAvatarTick = -1;
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_aSeatSource[Seat] = -1;
 		m_aSeatVisualId[Seat] = -1;
+		m_aSeatAvatarVisualId[Seat] = -1;
 	}
 }
 
@@ -2006,7 +2008,11 @@ void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput
 		}
 		else if(Tee.m_Role == EVisualRole::AVATAR || Tee.m_Role == EVisualRole::LOBBY_AVATAR)
 		{
-			if(pSeatClients == nullptr || Tee.m_Seat < 0 || Tee.m_Seat >= SeatCount || Tee.m_Seat >= MAX_SEATS || Tee.m_Id < 0)
+			if(Tee.m_Seat < 0 || Tee.m_Seat >= SeatCount || Tee.m_Seat >= MAX_SEATS || Tee.m_Id < 0)
+				continue;
+			pOut->m_aSeatAvatarVisualId[Tee.m_Seat] = Tee.m_Id;
+			pOut->m_SeatAvatarTick = ServerTick;
+			if(pSeatClients == nullptr)
 				continue;
 			const int Source = pSeatClients[Tee.m_Seat];
 			if(Source < 0 || Source >= MAX_CLIENTS)
@@ -2016,6 +2022,13 @@ void CaptureEmoticonRoutes(const CProjection &Projection, const CProjectionInput
 			pOut->m_SeatTick = ServerTick;
 		}
 	}
+}
+
+int ResolveSeatEmoticonVisualId(int Seat, bool ReceiverSeesSeats, const CEmoticonRoutes &Routes)
+{
+	if(!ReceiverSeesSeats || Routes.m_SeatAvatarTick < 0 || Seat < 0 || Seat >= MAX_SEATS)
+		return -1;
+	return Routes.m_aSeatAvatarVisualId[Seat];
 }
 
 CEmoticonRouteResult ResolveEmoticonRoute(int SenderClientId, bool SenderIsSpectator, bool SenderIsSeated, int ReceiverClientId,

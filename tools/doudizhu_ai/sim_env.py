@@ -22,6 +22,15 @@ ACTION_EXT_DIM = 124
 ORACLE_DIM = 168
 MAX_ACTIONS = 256
 
+V3_CARD_CHANNELS = 36
+V3_NUM_RANKS = 15
+V3_CARD_MATRIX_DIM = V3_CARD_CHANNELS * V3_NUM_RANKS  # 540
+V3_HIST_DIM = 5 * 162  # 810
+V3_CTX_DIM = 160
+V3_BELIEF_DIM = 108
+V3_ACTION_DIM = 156
+V3_ORACLE_DIM = 180
+
 
 def default_library_path() -> pathlib.Path:
     root = pathlib.Path(__file__).resolve().parents[2]  # ddnet_doudizhu/
@@ -221,3 +230,174 @@ def state_x(obs: Dict[str, np.ndarray], mode: str) -> np.ndarray:
         base = obs["x_dz"][:319] if role == 0 else obs["x_dz"][:430]
         return np.concatenate([base, obs["x_ext"]], axis=0)
     raise ValueError(f"unknown state mode: {mode}")
+
+
+class SimPoolV3(SimPool):
+    """Multi-threaded batched V3 simulation pool with zero-copy NumPy buffers."""
+
+    def __init__(self, n_envs: int = 128, num_threads: int = 8, lib_path: Optional[pathlib.Path] = None):
+        super().__init__(n_envs=n_envs, lib_path=lib_path)
+        self.num_threads = max(1, int(num_threads))
+        c = self.lib
+        c.sim_reset_v3_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ]
+        c.sim_reset_v3_batch.restype = ctypes.c_int
+        c.sim_get_obs_v3_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_int,
+        ]
+        c.sim_get_obs_v3_batch.restype = ctypes.c_int
+        c.sim_step_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ]
+        c.sim_step_batch.restype = ctypes.c_int
+        c.sim_load_cpp_model.argtypes = [ctypes.c_char_p]
+        c.sim_load_cpp_model.restype = ctypes.c_int
+        c.sim_bot_action_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int,
+            ctypes.POINTER(ctypes.c_uint64), ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ]
+        c.sim_bot_action_batch.restype = ctypes.c_int
+
+        n = self.n_envs
+        self._max_total_actions = n * MAX_ACTIONS
+        self._seats = np.empty(n, dtype=np.int32)
+        self._roles = np.empty(n, dtype=np.int32)
+        self._landlords = np.empty(n, dtype=np.int32)
+        self._cards = np.empty((n, V3_CARD_CHANNELS, V3_NUM_RANKS), dtype=np.float32)
+        self._z_v3 = np.empty((n, 5, 162), dtype=np.float32)
+        self._ctx = np.empty((n, V3_CTX_DIM), dtype=np.float32)
+        self._bmask = np.empty((n, V3_BELIEF_DIM), dtype=np.float32)
+        self._bknown = np.empty((n, V3_BELIEF_DIM), dtype=np.float32)
+        self._btarget = np.empty((n, V3_BELIEF_DIM), dtype=np.float32)
+        self._xdz = np.empty((n, DZ_STATE_DIM), dtype=np.float32)
+        self._ora = np.empty((n, V3_ORACLE_DIM), dtype=np.float32)
+        self._pgap = np.empty(n, dtype=np.float32)
+        self._acounts = np.empty(n, dtype=np.int32)
+        self._aoffsets = np.empty(n, dtype=np.int32)
+        self._acts_v3 = np.empty((self._max_total_actions, V3_ACTION_DIM), dtype=np.float32)
+        self._acts_dz = np.empty((self._max_total_actions, ACTION_DZ_DIM), dtype=np.float32)
+
+    def load_cpp_model(self, path: Optional[str]) -> None:
+        raw = b"" if not path else str(path).encode("utf-8")
+        rc = int(self.lib.sim_load_cpp_model(raw))
+        if rc != 0:
+            raise RuntimeError(f"sim_load_cpp_model failed rc={rc} path={path}")
+
+    def reset_batch(self, env_indices, seed0s, seed1s, reveal_modes, bid_modes) -> np.ndarray:
+        idx = np.ascontiguousarray(env_indices, dtype=np.int32)
+        s0 = np.ascontiguousarray(seed0s, dtype=np.uint64)
+        s1 = np.ascontiguousarray(seed1s, dtype=np.uint64)
+        rm = np.ascontiguousarray(reveal_modes, dtype=np.int32)
+        bm = np.ascontiguousarray(bid_modes, dtype=np.int32)
+        rc_out = np.empty(len(idx), dtype=np.int32)
+        self.lib.sim_reset_v3_batch(
+            self.handle, len(idx),
+            idx.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            s0.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+            s1.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+            rm.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            bm.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            self.num_threads,
+            rc_out.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        )
+        return rc_out
+
+    def get_obs_v3_batch(self, env_indices, need_dz: bool = True, need_oracle: bool = True) -> dict:
+        idx = np.ascontiguousarray(env_indices, dtype=np.int32)
+        k = len(idx)
+        c_f = ctypes.POINTER(ctypes.c_float)
+        c_i = ctypes.POINTER(ctypes.c_int)
+        null_f = ctypes.cast(0, c_f)
+        total = int(self.lib.sim_get_obs_v3_batch(
+            self.handle, k, idx.ctypes.data_as(c_i), self.num_threads,
+            self._seats.ctypes.data_as(c_i),
+            self._roles.ctypes.data_as(c_i),
+            self._landlords.ctypes.data_as(c_i),
+            self._cards.ctypes.data_as(c_f),
+            self._z_v3.ctypes.data_as(c_f),
+            self._ctx.ctypes.data_as(c_f),
+            self._bmask.ctypes.data_as(c_f),
+            self._bknown.ctypes.data_as(c_f),
+            self._btarget.ctypes.data_as(c_f),
+            self._xdz.ctypes.data_as(c_f) if need_dz else null_f,
+            self._ora.ctypes.data_as(c_f) if need_oracle else null_f,
+            self._pgap.ctypes.data_as(c_f) if need_oracle else null_f,
+            self._acounts.ctypes.data_as(c_i),
+            self._aoffsets.ctypes.data_as(c_i),
+            self._acts_v3.ctypes.data_as(c_f),
+            self._acts_dz.ctypes.data_as(c_f) if need_dz else null_f,
+            self._max_total_actions,
+        ))
+        if total < 0:
+            raise RuntimeError(f"sim_get_obs_v3_batch failed rc={total}")
+        return {
+            "env_indices": idx,
+            "seats": self._seats[:k],
+            "roles": self._roles[:k],
+            "landlords": self._landlords[:k],
+            "cards": self._cards[:k],
+            "z": self._z_v3[:k],
+            "ctx": self._ctx[:k],
+            "belief_mask": self._bmask[:k],
+            "belief_known": self._bknown[:k],
+            "belief_target": self._btarget[:k],
+            "x_dz": self._xdz[:k] if need_dz else None,
+            "oracle": self._ora[:k] if need_oracle else None,
+            "plays_gap": self._pgap[:k] if need_oracle else None,
+            "act_counts": self._acounts[:k],
+            "act_offsets": self._aoffsets[:k],
+            "actions_v3": self._acts_v3[:total],
+            "actions_dz": self._acts_dz[:total] if need_dz else None,
+        }
+
+    def step_batch(self, env_indices, action_indices, auto_double: bool = False):
+        idx = np.ascontiguousarray(env_indices, dtype=np.int32)
+        acts = np.ascontiguousarray(action_indices, dtype=np.int32)
+        k = len(idx)
+        c_i = ctypes.POINTER(ctypes.c_int)
+        done = np.zeros(k, dtype=np.int32)
+        ll_won = np.zeros(k, dtype=np.int32)
+        ll_delta = np.zeros(k, dtype=np.int32)
+        bombs = np.zeros(k, dtype=np.int32)
+        spring = np.zeros(k, dtype=np.int32)
+        seat_deltas = np.zeros((k, 3), dtype=np.int32)
+        rc = int(self.lib.sim_step_batch(
+            self.handle, k, idx.ctypes.data_as(c_i), acts.ctypes.data_as(c_i),
+            1 if auto_double else 0, self.num_threads,
+            done.ctypes.data_as(c_i), ll_won.ctypes.data_as(c_i),
+            ll_delta.ctypes.data_as(c_i), bombs.ctypes.data_as(c_i),
+            spring.ctypes.data_as(c_i), seat_deltas.ctypes.data_as(c_i),
+        ))
+        if rc != 0:
+            raise RuntimeError(f"sim_step_batch failed rc={rc}")
+        return done.astype(bool), ll_won.astype(bool), ll_delta, bombs, spring.astype(bool), seat_deltas
+
+    def bot_action_batch(self, env_indices, bot_level: int, seeds) -> np.ndarray:
+        idx = np.ascontiguousarray(env_indices, dtype=np.int32)
+        sds = np.ascontiguousarray(seeds, dtype=np.uint64)
+        out = np.empty(len(idx), dtype=np.int32)
+        rc = int(self.lib.sim_bot_action_batch(
+            self.handle, len(idx),
+            idx.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            int(bot_level),
+            sds.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+            self.num_threads,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        ))
+        if rc != 0:
+            raise RuntimeError(f"sim_bot_action_batch failed rc={rc}")
+        return out

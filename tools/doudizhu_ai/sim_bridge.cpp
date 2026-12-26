@@ -1,4 +1,5 @@
 #include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/bot_nn.h>
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/rules.h>
 #include <game/server/doudizhu/session.h>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 bool IsInterrupted()
@@ -26,6 +28,7 @@ constexpr int EXT_STATE_DIM = 60;
 constexpr int ACTION_DZ_DIM = 54;
 constexpr int ACTION_EXT_DIM = 124;
 constexpr int ORACLE_DIM = 168;
+constexpr int V3_ORACLE_DIM = 180;
 
 CConfig FastConfig()
 {
@@ -156,10 +159,12 @@ bool IsTeammateSeat(int A, int B, int LandlordSeat)
 struct SActionEntry
 {
 	bool m_Pass = false;
+	CPlay m_Play;
 	CCardList m_Cards;
 	std::array<uint8_t, 15> m_aCounts{};
 	float m_aDz[54] = {};
 	float m_aExt[ACTION_EXT_DIM] = {};
+	float m_aV3[V3_ACTION_DIM] = {};
 };
 
 struct SEnv
@@ -171,6 +176,8 @@ struct SEnv
 	int m_LandlordWon = 0;
 	int m_LandlordDelta = 0;
 	int m_BombCount = 0;
+	int m_SpringFlag = 0;
+	int m_aSeatDelta[3] = {};
 	std::vector<SActionEntry> m_aActions;
 	uint64_t m_CacheKey = 0;
 
@@ -205,6 +212,20 @@ void BuildActions(SEnv &Env, const CBotObservation &Observation)
 	int aHandCounts[15] = {};
 	for(const CCard &Card : Observation.m_Hand)
 		aHandCounts[Card.m_Rank]++;
+	const int HandEstPlays = EstimateRemainingPlays(Observation.m_Hand);
+
+	int aPlayedTotal[15] = {};
+	for(const CActionRecord &Rec : Observation.m_aHistory)
+	{
+		if(Rec.m_Type != EActionType::PLAY)
+			continue;
+		for(const CCard &Card : Rec.m_Cards)
+			if(Card.m_Rank < RANK_COUNT)
+				aPlayedTotal[Card.m_Rank]++;
+	}
+	int aUnseenCounts[15] = {};
+	for(int Rank = 0; Rank < 15; Rank++)
+		aUnseenCounts[Rank] = std::max(0, (Rank < 13 ? 4 : 1) - aHandCounts[Rank] - aPlayedTotal[Rank]);
 
 	const CPlay Previous = Observation.m_RoundOpen ? CPlay() : Observation.m_LastPlay;
 	const std::vector<CPlay> Responses = LegalResponses(Observation.m_Hand, Previous);
@@ -212,6 +233,7 @@ void BuildActions(SEnv &Env, const CBotObservation &Observation)
 	{
 		SActionEntry Entry;
 		Entry.m_Pass = false;
+		Entry.m_Play = Play;
 		Entry.m_Cards = Play.m_Cards;
 		for(const CCard &Card : Play.m_Cards)
 			Entry.m_aCounts[Card.m_Rank]++;
@@ -239,6 +261,7 @@ void BuildActions(SEnv &Env, const CBotObservation &Observation)
 		if(Combo >= 0 && Combo <= 14)
 			Entry.m_aExt[108 + Combo] = 1.0f;
 		Entry.m_aExt[123] = static_cast<int>(Play.m_Cards.size()) == static_cast<int>(Observation.m_Hand.size()) ? 1.0f : 0.0f;
+		ExtractV3Action(Observation, Play, false, aHandCounts, HandEstPlays, aUnseenCounts, Entry.m_aV3);
 		Env.m_aActions.push_back(Entry);
 		if(static_cast<int>(Env.m_aActions.size()) >= MAX_ACTIONS)
 			break;
@@ -257,6 +280,7 @@ void BuildActions(SEnv &Env, const CBotObservation &Observation)
 			PassEntry.m_aExt[108 + Index] = 0.0f;
 		PassEntry.m_aExt[108] = 1.0f;
 		PassEntry.m_aExt[123] = 0.0f;
+		ExtractV3Action(Observation, CPlay(), true, aHandCounts, HandEstPlays, aUnseenCounts, PassEntry.m_aV3);
 		Env.m_aActions.push_back(PassEntry);
 	}
 }
@@ -819,6 +843,433 @@ int sim_get_raw_state(void *handle, int env_idx, int *p_out, int out_len)
 		Count++;
 	}
 	p_out[0] = Count;
+	return 0;
+}
+} // extern "C"
+
+namespace
+{
+struct SSimRng
+{
+	uint64_t m_State;
+	explicit SSimRng(uint64_t Seed) : m_State(Seed) {}
+	uint64_t Next()
+	{
+		uint64_t Z = (m_State += 0x9E3779B97F4A7C15ULL);
+		Z = (Z ^ (Z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+		Z = (Z ^ (Z >> 27)) * 0x94D049BB133111EBULL;
+		return Z ^ (Z >> 31);
+	}
+	int Below(int Bound) { return Bound <= 1 ? 0 : static_cast<int>((Next() >> 32) % static_cast<uint64_t>(Bound)); }
+	double Unit() { return static_cast<double>(Next() >> 11) * (1.0 / 9007199254740992.0); }
+};
+
+void FillBeliefTargetV3(const CTableSession &Session, int Seat, int Role, float *pOut)
+{
+	const int L = Session.LandlordSeat();
+	const int SeatCount = Session.SeatCount();
+	const int LDown = DouZeroSeatOfRole(1, L, SeatCount);
+	const int LUp = DouZeroSeatOfRole(2, L, SeatCount);
+	const int Other1 = Role == 0 ? LDown : L;
+	const int Other2 = Role == 0 ? LUp : (Role == 1 ? LUp : LDown);
+	CountCardsToMultiHot(Session.Seat(Other1).m_Hand, pOut);
+	CountCardsToMultiHot(Session.Seat(Other2).m_Hand, pOut + 54);
+}
+
+void FillOracleV3(const CTableSession &Session, int Role, float *pOut, float *pCampPlaysGap)
+{
+	const int L = Session.LandlordSeat();
+	const int SeatCount = Session.SeatCount();
+	const int LDown = DouZeroSeatOfRole(1, L, SeatCount);
+	const int LUp = DouZeroSeatOfRole(2, L, SeatCount);
+	const int aSeats[3] = {L, LDown, LUp};
+	int aPlays[3] = {};
+	for(int R = 0; R < 3; R++)
+	{
+		const CCardList &Hand = Session.Seat(aSeats[R]).m_Hand;
+		CountCardsToMultiHot(Hand, &pOut[R * 54]);
+		int aCnt[15] = {};
+		for(const CCard &Card : Hand)
+			if(Card.m_Rank < RANK_COUNT)
+				aCnt[Card.m_Rank]++;
+		const int Plays = EstimateRemainingPlays(Hand);
+		aPlays[R] = Plays;
+		int Bombs = 0, Singles = 0;
+		for(int K = 0; K < 15; K++)
+		{
+			if(aCnt[K] == 4) Bombs++;
+			else if(aCnt[K] == 1) Singles++;
+		}
+		const bool HasRocket = aCnt[RANK_BLACK_JOKER] > 0 && aCnt[RANK_RED_JOKER] > 0;
+		const int Ctrl = aCnt[RANK_ACE] + aCnt[RANK_TWO] + aCnt[RANK_BLACK_JOKER] + aCnt[RANK_RED_JOKER];
+		float *pS = pOut + 162 + R * 6;
+		pS[0] = static_cast<float>(Plays) / 12.0f;
+		pS[1] = static_cast<float>(Hand.size()) / 20.0f;
+		pS[2] = static_cast<float>(Bombs) / 4.0f;
+		pS[3] = HasRocket ? 1.0f : 0.0f;
+		pS[4] = static_cast<float>(Ctrl) / 8.0f;
+		pS[5] = static_cast<float>(Singles) / 12.0f;
+	}
+	if(pCampPlaysGap)
+	{
+		const float LandlordPlays = static_cast<float>(aPlays[0]);
+		const float BestFarmerPlays = static_cast<float>(std::min(aPlays[1], aPlays[2]));
+		// Positive = acting camp is closer to emptying hand than opposing camp.
+		*pCampPlaysGap = (Role == 0) ? (BestFarmerPlays - LandlordPlays) : (LandlordPlays - BestFarmerPlays);
+	}
+}
+
+int ResetEnvV3(SEnv &Env, uint64_t Seed0, uint64_t Seed1, int RevealMode, int BidMode)
+{
+	if(BidMode == 1)
+		return ResetEnv(Env, Seed0, Seed1, RevealMode);
+
+	Env = SEnv();
+	uint64_t aSeed[2] = {Seed0, Seed1};
+	SSimRng Rng(Seed0 ^ (Seed1 * 0x9E3779B97F4A7C15ULL));
+	for(int Attempt = 0; Attempt < 16; Attempt++)
+	{
+		CTableSession Session;
+		if(!Session.Init(FastConfig(), aSeed))
+			return -1;
+		for(int Seat = 0; Seat < Session.SeatCount(); Seat++)
+			Session.SetBot(Seat, true);
+		char aStartError[128] = "";
+		if(!Session.TryStartFullTable(aStartError, sizeof(aStartError)))
+			return -2;
+
+		bool Redealt = false;
+		bool Failed = false;
+		for(int Step = 0; Step < 300; Step++)
+		{
+			const ESessionState State = Session.State();
+			if(State == ESessionState::LOBBY)
+			{
+				Redealt = true;
+				break;
+			}
+			if(State == ESessionState::SETTLING)
+			{
+				Failed = true;
+				break;
+			}
+			if(State == ESessionState::DEALING || State == ESessionState::BOTTOM_REVEAL)
+			{
+				Session.Tick();
+				continue;
+			}
+			const int Seat = Session.ActingSeat();
+			if(Seat < 0)
+			{
+				Session.Tick();
+				continue;
+			}
+			if(State == ESessionState::PLAYING)
+			{
+				Env.m_LandlordSeat = Session.LandlordSeat();
+				Env.m_Session = std::move(Session);
+				Env.m_Active = true;
+				Env.m_Done = false;
+				return 0;
+			}
+			CBotObservation Obs = ObservationFromSession(Session, Seat);
+			CBotDecision Decision;
+			Decision.m_Action.m_Seat = Seat;
+			const int Str = HandStrength(Obs.m_Hand) + (Rng.Below(13) - 6);
+			if(State == ESessionState::BIDDING)
+			{
+				int Desired = 0;
+				if(Str >= 28) Desired = 3;
+				else if(Str >= 22) Desired = 2;
+				else if(Str >= 16) Desired = 1;
+				if(Rng.Unit() < 0.12)
+					Desired = Rng.Below(4);
+				const int Val = Desired > Obs.m_HighestBid ? Desired : 0;
+				Decision.m_Action.m_Type = EActionType::BID;
+				Decision.m_Action.m_Value = Val;
+			}
+			else if(State == ESessionState::ROBBING)
+			{
+				const bool DoRob = Obs.m_RobEnabled && (Str >= 26 || Rng.Unit() < 0.15);
+				Decision.m_Action.m_Type = DoRob ? EActionType::ROB : EActionType::DECLINE_ROB;
+			}
+			else if(State == ESessionState::REVEAL)
+			{
+				bool DoReveal = false;
+				if(RevealMode == 1)
+					DoReveal = true;
+				else if(RevealMode == 2)
+					DoReveal = (Str >= 30) || (Rng.Unit() < 0.15);
+				Decision.m_Action.m_Type = DoReveal ? EActionType::REVEAL : EActionType::PASS;
+			}
+			if(ApplyStateAction(Session, Obs, Decision) != 0)
+			{
+				Failed = true;
+				break;
+			}
+		}
+		if(Failed)
+			return -3;
+		if(Redealt)
+		{
+			aSeed[0] += 1;
+			aSeed[1] += 131;
+			continue;
+		}
+		Env.m_LandlordSeat = Session.LandlordSeat();
+		Env.m_Session = std::move(Session);
+		Env.m_Active = true;
+		Env.m_Done = false;
+		return 0;
+	}
+	return -4;
+}
+
+template<typename Fn>
+void ParallelFor(int Count, int MaxThreads, Fn &&Func)
+{
+	if(Count <= 0)
+		return;
+	const int Threads = std::max(1, std::min(MaxThreads, Count / 4));
+	if(Threads <= 1)
+	{
+		for(int i = 0; i < Count; i++)
+			Func(i);
+		return;
+	}
+	std::vector<std::thread> Workers;
+	Workers.reserve(static_cast<size_t>(Threads));
+	for(int T = 0; T < Threads; T++)
+	{
+		const int Begin = (Count * T) / Threads;
+		const int End = (Count * (T + 1)) / Threads;
+		Workers.emplace_back([Begin, End, &Func]() {
+			for(int i = Begin; i < End; i++)
+				Func(i);
+		});
+	}
+	for(std::thread &W : Workers)
+		W.join();
+}
+} // namespace
+
+extern "C"
+{
+int sim_reset_v3_batch(void *handle, int count, const int *p_env_indices,
+	const uint64_t *p_seed0, const uint64_t *p_seed1, const int *p_reveal_modes,
+	const int *p_bid_modes, int num_threads, int *p_out_rc)
+{
+	SPool *pPool = static_cast<SPool *>(handle);
+	if(!pPool || count <= 0 || !p_env_indices || !p_seed0 || !p_seed1 || !p_reveal_modes || !p_bid_modes)
+		return -10;
+	const int PoolSize = static_cast<int>(pPool->m_aEnvs.size());
+	ParallelFor(count, std::max(1, num_threads), [&](int k) {
+		const int Idx = p_env_indices[k];
+		int Rc = -10;
+		if(Idx >= 0 && Idx < PoolSize)
+			Rc = ResetEnvV3(*pPool->m_aEnvs[Idx], p_seed0[k], p_seed1[k], p_reveal_modes[k], p_bid_modes[k]);
+		if(p_out_rc)
+			p_out_rc[k] = Rc;
+	});
+	return 0;
+}
+
+int sim_get_obs_v3_batch(void *handle, int count, const int *p_env_indices, int num_threads,
+	int *p_seats, int *p_roles, int *p_landlords,
+	float *p_cards, float *p_z, float *p_ctx,
+	float *p_belief_mask, float *p_belief_known, float *p_belief_target,
+	float *p_x_dz, float *p_oracle, float *p_camp_plays_gap,
+	int *p_act_counts, int *p_act_offsets,
+	float *p_actions_v3, float *p_actions_dz, int max_total_actions)
+{
+	SPool *pPool = static_cast<SPool *>(handle);
+	if(!pPool || count <= 0 || !p_env_indices)
+		return -10;
+	const int PoolSize = static_cast<int>(pPool->m_aEnvs.size());
+	std::vector<int> aCounts(static_cast<size_t>(count), 0);
+
+	// Pass 1 (parallel): build actions + extract all fixed-size state tensors.
+	ParallelFor(count, std::max(1, num_threads), [&](int k) {
+		const int Idx = p_env_indices[k];
+		if(Idx < 0 || Idx >= PoolSize)
+			return;
+		SEnv &Env = *pPool->m_aEnvs[Idx];
+		if(!Env.m_Active || Env.m_Session.State() != ESessionState::PLAYING)
+			return;
+		const int Seat = Env.m_Session.ActingSeat();
+		if(Seat < 0)
+			return;
+		const CBotObservation Obs = ObservationFromSession(Env.m_Session, Seat);
+		int Role = 0;
+		ExtractV3State(Obs,
+			p_cards ? p_cards + static_cast<size_t>(k) * V3_CARD_MATRIX_DIM : nullptr,
+			p_z ? p_z + static_cast<size_t>(k) * V3_HIST_DIM : nullptr,
+			p_ctx ? p_ctx + static_cast<size_t>(k) * V3_CTX_DIM : nullptr,
+			p_belief_mask ? p_belief_mask + static_cast<size_t>(k) * V3_BELIEF_DIM : nullptr,
+			p_belief_known ? p_belief_known + static_cast<size_t>(k) * V3_BELIEF_DIM : nullptr,
+			&Role);
+		if(p_seats) p_seats[k] = Seat;
+		if(p_roles) p_roles[k] = Role;
+		if(p_landlords) p_landlords[k] = Obs.m_LandlordSeat;
+		if(p_belief_target)
+			FillBeliefTargetV3(Env.m_Session, Seat, Role, p_belief_target + static_cast<size_t>(k) * V3_BELIEF_DIM);
+		if(p_x_dz)
+			FillDZState(Obs, p_x_dz + static_cast<size_t>(k) * DZ_STATE_DIM, Role);
+		if(p_oracle || p_camp_plays_gap)
+		{
+			float aTmpOracle[V3_ORACLE_DIM];
+			float *pOra = p_oracle ? (p_oracle + static_cast<size_t>(k) * V3_ORACLE_DIM) : aTmpOracle;
+			FillOracleV3(Env.m_Session, Role, pOra, p_camp_plays_gap ? &p_camp_plays_gap[k] : nullptr);
+		}
+		BuildActions(Env, Obs);
+		aCounts[k] = static_cast<int>(Env.m_aActions.size());
+	});
+
+	// Prefix sum offsets sequentially.
+	int Total = 0;
+	for(int k = 0; k < count; k++)
+	{
+		if(p_act_offsets) p_act_offsets[k] = Total;
+		if(p_act_counts) p_act_counts[k] = aCounts[k];
+		Total += aCounts[k];
+	}
+	if(Total > max_total_actions)
+		return -20;
+
+	// Pass 2 (parallel): copy flat action arrays into contiguous output buffers.
+	if(p_actions_v3 || p_actions_dz)
+	{
+		ParallelFor(count, std::max(1, num_threads), [&](int k) {
+			const int Idx = p_env_indices[k];
+			const int N = aCounts[k];
+			if(N <= 0 || Idx < 0 || Idx >= PoolSize)
+				return;
+			const SEnv &Env = *pPool->m_aEnvs[Idx];
+			const int Off = p_act_offsets ? p_act_offsets[k] : 0;
+			for(int a = 0; a < N; a++)
+			{
+				if(p_actions_v3)
+					std::memcpy(p_actions_v3 + static_cast<size_t>(Off + a) * V3_ACTION_DIM,
+						Env.m_aActions[a].m_aV3, sizeof(float) * V3_ACTION_DIM);
+				if(p_actions_dz)
+					std::memcpy(p_actions_dz + static_cast<size_t>(Off + a) * ACTION_DZ_DIM,
+						Env.m_aActions[a].m_aDz, sizeof(float) * ACTION_DZ_DIM);
+			}
+		});
+	}
+	return Total;
+}
+
+int sim_step_batch(void *handle, int count, const int *p_env_indices, const int *p_action_indices,
+	int auto_double, int num_threads,
+	int *p_done, int *p_landlord_won, int *p_landlord_delta, int *p_bomb_count, int *p_spring, int *p_seat_deltas)
+{
+	SPool *pPool = static_cast<SPool *>(handle);
+	if(!pPool || count <= 0 || !p_env_indices || !p_action_indices)
+		return -10;
+	const int PoolSize = static_cast<int>(pPool->m_aEnvs.size());
+	int FirstErr = 0;
+	ParallelFor(count, std::max(1, num_threads), [&](int k) {
+		const int Idx = p_env_indices[k];
+		if(Idx < 0 || Idx >= PoolSize)
+			return;
+		SEnv &Env = *pPool->m_aEnvs[Idx];
+		if(!Env.m_Active || Env.m_Session.State() != ESessionState::PLAYING)
+			return;
+		const int Seat = Env.m_Session.ActingSeat();
+		const CBotObservation Obs = ObservationFromSession(Env.m_Session, Seat);
+		BuildActions(Env, Obs);
+		const int ActIdx = p_action_indices[k];
+		if(ActIdx < 0 || ActIdx >= static_cast<int>(Env.m_aActions.size()))
+		{
+			FirstErr = -13;
+			return;
+		}
+		if(auto_double && Obs.m_CanDouble && Seat != Obs.m_LandlordSeat)
+		{
+			const int Str = HandStrength(Obs.m_Hand);
+			if(Str >= 26)
+				Env.m_Session.Double(Seat);
+		}
+		const SActionEntry &Entry = Env.m_aActions[ActIdx];
+		char aError[128] = "";
+		bool Applied = Entry.m_Pass ? Env.m_Session.Pass(Seat, aError, sizeof(aError)) :
+									  Env.m_Session.Play(Seat, Entry.m_Cards, aError, sizeof(aError));
+		if(!Applied)
+		{
+			FirstErr = -14;
+			return;
+		}
+		Env.InvalidateCache();
+		if(Env.m_Session.State() == ESessionState::SETTLING)
+		{
+			Env.m_Done = true;
+			const CSettleResult &Settle = Env.m_Session.SettleResult();
+			Env.m_LandlordWon = Settle.m_LandlordWon ? 1 : 0;
+			Env.m_LandlordDelta = Settle.m_aDelta[Env.m_Session.LandlordSeat()];
+			Env.m_BombCount = Env.m_Session.BombCount();
+			Env.m_SpringFlag = (Settle.m_Spring || Settle.m_AntiSpring) ? 1 : 0;
+			for(int S = 0; S < 3; S++)
+				Env.m_aSeatDelta[S] = Settle.m_aDelta[S];
+		}
+		if(p_done) p_done[k] = Env.m_Done ? 1 : 0;
+		if(p_landlord_won) p_landlord_won[k] = Env.m_LandlordWon;
+		if(p_landlord_delta) p_landlord_delta[k] = Env.m_LandlordDelta;
+		if(p_bomb_count) p_bomb_count[k] = Env.m_BombCount;
+		if(p_spring) p_spring[k] = Env.m_SpringFlag;
+		if(p_seat_deltas)
+		{
+			p_seat_deltas[k * 3 + 0] = Env.m_aSeatDelta[0];
+			p_seat_deltas[k * 3 + 1] = Env.m_aSeatDelta[1];
+			p_seat_deltas[k * 3 + 2] = Env.m_aSeatDelta[2];
+		}
+	});
+	return FirstErr;
+}
+
+int sim_load_cpp_model(const char *p_path)
+{
+	if(!p_path || p_path[0] == '\0')
+	{
+		SetGlobalExpertModel(nullptr);
+		return 0;
+	}
+	std::string Err;
+	auto pModel = LoadExpertModelFromFile(p_path, &Err);
+	if(!pModel)
+		return -1;
+	SetGlobalExpertModel(std::move(pModel));
+	return 0;
+}
+
+int sim_bot_action_batch(void *handle, int count, const int *p_env_indices, int bot_level,
+	const uint64_t *p_seeds, int num_threads, int *p_out_actions)
+{
+	SPool *pPool = static_cast<SPool *>(handle);
+	if(!pPool || count <= 0 || !p_env_indices || !p_seeds || !p_out_actions)
+		return -10;
+	const int PoolSize = static_cast<int>(pPool->m_aEnvs.size());
+	const EBotLevel Level = static_cast<EBotLevel>(std::max(0, std::min(2, bot_level)));
+	const CBotSearchSettings Settings = ProductSettings();
+	ParallelFor(count, std::max(1, num_threads), [&](int k) {
+		const int Idx = p_env_indices[k];
+		if(Idx < 0 || Idx >= PoolSize)
+		{
+			p_out_actions[k] = -10;
+			return;
+		}
+		SEnv &Env = *pPool->m_aEnvs[Idx];
+		if(!Env.m_Active || Env.m_Session.State() != ESessionState::PLAYING)
+		{
+			p_out_actions[k] = -11;
+			return;
+		}
+		const int Seat = Env.m_Session.ActingSeat();
+		const CBotObservation Obs = ObservationFromSession(Env.m_Session, Seat);
+		BuildActions(Env, Obs);
+		const CBotDecision Decision = ChooseBotAction(Obs, Level, Settings, p_seeds[k]);
+		p_out_actions[k] = FindActionIndex(Env, Decision.m_Action);
+	});
 	return 0;
 }
 } // extern "C"

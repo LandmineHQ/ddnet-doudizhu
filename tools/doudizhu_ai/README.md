@@ -1,42 +1,37 @@
-# 斗地主专家档 AI 离线训练、蒸馏与后训练框架
+# 斗地主 AI 离线训练、蒸馏、PTIE-PPO 后训练与导出框架（V3/V4）
 
-本目录包含 `EBotLevel::EXPERT`（「AI 老千」）的完整离线训练、蒸馏、RL 后训练、反事实阶段头学习、INT8 量化导出、数值一致性校验与基准对比工具链。
+本目录包含斗地主纯神经网络三档 AI（`DDZNN01` v4，驱动 `BASIC`/`ADVANCED`/`EXPERT` 全部三档，零启发式 AI）的完整离线训练、双教师在线蒸馏、PerfectDou PTIE-PPO 自对弈强化学习、AlphaDou 逆向归纳阶段头训练、INT8 量化导出、数值一致性校验与基准对照工具链。
 
-> **运行时零 ML 依赖**：游戏服务端仅使用纯 C++17 推理代码（`src/game/server/doudizhu/bot_nn.{h,cpp}`、`bot_expert.cpp`、`bot.cpp`）加载 `data/doudizhu_ai.bin`；不依赖 PyTorch/ONNX。模型缺失或损坏时自动安全回退到内置纯 C++17 搜索/启发式。全部推理输入严格来自 `CBotObservation` 公开字段。
+> **运行时零 ML 依赖**：游戏服务端仅通过纯 C++17 推理代码（`src/game/server/doudizhu/bot_nn.{h,cpp}`、`bot_expert.cpp`、`bot.cpp`）加载 `data/doudizhu_ai.bin`；不依赖 PyTorch/ONNX。模型缺失或损坏时统一走最小合法安全兜底（`NO_MODEL`）。全部在线推理与 AI 社交反应输入严格来自 `CBotObservation` 公开字段。
 
 ## 一、目录结构
 
 | 文件 | 用途 |
 | --- | --- |
-| `sim_bridge.cpp` | C-ABI 原生仿真桥接库（CMake 目标 `doudizhu_sim`，`EXCLUDE_FROM_ALL`），直接驱动服务端 `CTableSession` / `rules.cpp` / `bot.cpp`，返回 DouZero 兼容特征、扩展公开特征及训练期专用 oracle 向量 |
-| `sim_env.py` | `doudizhu_sim` 的 `ctypes` 向量化环境封装（`SimPool`、`state_x`），自动查找 `build-release/` 或 `build/` 下的 `.dll`/`.so`/`.dylib` |
-| `model.py` | PyTorch 模型定义：`DDZCardNet`（因子化双输出出牌网）、`LandlordLstmModel`/`FarmerLstmModel`（DouZero 教师结构）、`OmniscientCritic`（仅训练期使用的全知价值基线）、`PhaseDecisionNet`（叫分/抢地主/明牌/加倍四阶段残差 MLP） |
+| `sim_bridge.cpp` | C-ABI 多线程原生仿真桥接库（CMake 目标 `doudizhu_sim`，`EXCLUDE_FROM_ALL`），直接复用服务端 `ExtractV3State`/`ExtractV3Action`/`CTableSession`/`rules.cpp`，并行批量输出 V3 公开张量、108 维硬约束信念掩码、DouZero 教师输入及训练期专用 180 维全知 oracle 向量 |
+| `sim_env.py` | `doudizhu_sim` 的 `ctypes` 零拷贝批量环境封装（`SimPoolV3` 与旧版 `SimPool`），自动查找 `build-release/` 或 `build/` 下的动态库 |
+| `model.py` | PyTorch 模型定义：`DDZNetV3`（5.67M/角色：Conv1D + ConvResBlock + `LSTM(162→256)` + `4×640` Pre-LN SiLU ResNet + 108 维公开掩码信念头 + FiLM `2×256` 动作残差头，输出 AlphaDou `[win_logit, q_win, q_loss]`）、`OmniscientCriticV3`（仅训练期使用的全知价值基线）、`PhaseDecisionNetV3`（`2×384` Pre-LN SiLU ResNet 四阶段头）、以及旧版 `DDZCardNet`/`PhaseDecisionNet` 与 DouZero 教师封装 |
 | `paths.py` | 仓库相对路径与工作目录解析（支持 `--workdir` 与环境变量 `DDZ_AI_WORKDIR`，默认 `<repo>/ai_work`） |
-| `verify_parity.py` | 校验 C++ `sim_bridge` 与独立 Python 参考实现的 DouZero 特征逐元素一致，并执行教师模型对 `ADVANCED` 的基线门槛校验 |
-| `distill.py` | **Phase 1 蒸馏**：在线双教师（`douzero_WP` + `douzero_ADP`）蒸馏 + DAgger 自探索，训练 3 个角色出牌网络 `DDZCardNet` |
-| `finetune_rl.py` | **Phase 1 RL 后训练**：在真实 C++ 规则引擎上使用 `OmniscientCritic` 方差缩减目标 + 未明牌状态 KL 锚点 + 明牌局混合采样的强化学习微调 |
-| `phase2_datagen.cpp` | **Phase 2 反事实数据生成器**（CMake 目标 `doudizhu_phase2_datagen`，`EXCLUDE_FROM_ALL`）：多线程同牌配对反事实 rollout 生成 `DDZP2D01` 数据集，并内置 `--eval-vs-v1` 高手桌直接对比评估 |
-| `train_phase2.py` | **Phase 2 阶段头训练**：读取 `DDZP2D01` 数据集，以绝对 EV（MSE+SmoothL1）+ 成对反事实优势 + 校准胜率 BCE 联合损失训练 `bid`/`rob`/`reveal`/`double` 四个头 |
-| `run_phase2.py` | **Phase 2 流水线编排**：自动按逆向归纳顺序 `double → reveal → rob → bid` 串联数据生成、训练与中间导出（支持 `--round 1` 正式正则化流程与 `--round 2` 实验性 IBR 迭代） |
-| `export_weights.py` | 将 Phase 1（v1）或 Phase 1 + Phase 2（v2）权重按行对称 INT8 量化导出为 `DDZNN01` 二进制（`data/doudizhu_ai.bin`），并同步校验 INT8 漂移与生成 C++ 单测夹具 `src/test/fixtures/doudizhu_ai_ref.json` |
-| `compare_jsonl.py` | 对 `doudizhu_bot_benchmark` 产出的两份 JSONL 做同局配对统计（总体 / 同地主 / 异地主三层，双侧精确 McNemar p 值与 95% 置信区间） |
+| `distill_v3.py` | **Stage 1（双教师在线蒸馏 + DAgger + 信念预训练）**：向量化 2D Softmax KL + 成对顶动作 Margin 排序 + AlphaDou 先验 + DouZero+ 信念 BCE，支持 `--roles all|farmers` 与 `--resume` 定向深度精炼 |
+| `rl_v3.py` | **Stage 2（PerfectDou PTIE + AlphaDou + 信念 + 历史联盟自对弈 RL）**：`OmniscientCriticV3` 预热 + 精确 on-policy Boltzmann 裁剪 PPO + 单位底注归一化 AlphaDou 分解值头 + 历史快照/教师混合联盟自对弈 |
+| `phase2_datagen.cpp` | **Stage 3 反事实数据生成器与多模型基准器**（CMake 目标 `doudizhu_phase2_datagen`，`EXCLUDE_FROM_ALL`）：多线程同牌配对反事实 rollout 生成 `DDZP2D01` 数据集，并内置 `--eval-vs-model <base.bin> --eval-cand-level ... --eval-base-level ...` 多线程同牌对照与延迟分位数统计 |
+| `train_phase2_v3.py` | **Stage 3 阶段头训练**：用 AlphaDou `[win_logit, q_win, q_loss]` 条件值分解 + 成对反事实优势 + 校准胜率 BCE 训练 `PhaseDecisionNetV3`（`bid`/`rob`/`reveal`/`double`） |
+| `run_phase2_v3.py` | **Stage 3 逆向归纳流水线编排**：自动按 `double → reveal → rob → bid` 逆序串联数据生成、训练、中间导出与最终 `data/doudizhu_ai.bin` + 单测夹具安装 |
+| `export_weights_v3.py` | 将 `DDZNetV3`（v3）或 `DDZNetV3 + PhaseDecisionNetV3`（v4）按行对称 INT8 量化导出为 `DDZNN01` 二进制（约 19.16 MB，CRC32 校验），自动运行 NumPy 精确量化副本校验漂移/argmax 一致率并写出 `src/test/fixtures/doudizhu_ai_ref.json` |
+| `distill.py` / `finetune_rl.py` / `train_phase2.py` / `run_phase2.py` / `export_weights.py` | 旧版 v1/v2 兼容流水线脚本（保留供历史复现） |
+| `verify_parity.py` / `compare_jsonl.py` | DouZero 特征一致性校验与 `doudizhu_bot_benchmark` JSONL 配对统计工具 |
 | `requirements.txt` | 离线训练 Python 依赖（`numpy`、`torch`） |
 
-## 二、网络结构与二进制格式（`DDZNN01` v2）
+## 二、二进制格式（`DDZNN01` v4）
 
-- **Phase 1 出牌网络（`DDZCardNet` × 3 角色）**：
-  - 角色：`landlord`（状态维度 `319 + 60 = 379`）、`landlord_down` / `landlord_up`（`430 + 60 = 490`）。
-  - 结构：`LSTM(162 → 128)` 处理最近 15 手历史（5×162）→ 2 个 384 维残差 MLP 块 → `s_proj(192)`（每状态仅算一次）→ 与 124 维动作特征经因子化动作头融合，输出 `[WP, ADP]`。
-- **Phase 2 非出牌阶段头（`PhaseDecisionNet` × 4 阶段）**：
-  - 维度：`bid` `120 → 8`（4 动作 × `[ev, wp_logit]`）、`rob` `128 → 4`、`reveal` `176 → 4`、`double` `292 → 4`，统一隐层宽度 192、单残差块。
-  - 特征全部来自公开信息（96 维手牌结构摘要 + 阶段公开桌况），由 `src/game/server/doudizhu/bot_nn.cpp` 与 `phase2_datagen.cpp` 共享同一提取器。
-- **量化与封装**：`DDZNN01\0` 20 字节头（magic + version + header_size + CRC32）+ 逐行对称 INT8 权重与 FP32 行缩放/偏置；线上 C++ 加载期校验 CRC 与维度并预反量化，约 3.76 MB。
+- **文件头**：20 字节（`DDZNN01\0` + `uint32 version=4` + `uint32 header_size=20` + `uint32 crc32`）。
+- **出牌角色块 × 3**（`landlord`、`landlord_down`、`landlord_up`，合计 `17.01M` 参数）：Conv1D/ConvResBlock 权重、LSTM-256 门权重、4×640 Pre-LN SiLU ResNet、108 维信念头与 FiLM 2×256 动作残差头，全部逐行对称 INT8 + FP32 scale/bias。
+- **阶段头块 × 4**（`bid`/`rob`/`reveal`/`double`，合计 `2.66M` 参数）：输入维度 `120 / 128 / 176 / 292`，输出维度 `12 / 6 / 6 / 6`（每合法动作 `[win_logit, q_win, q_loss]`），统一隐层 384、双 Pre-LN SiLU 残差块。
+- **兼容性**：线上 `CBotNeuralModel` 同时支持加载 v1/v2（供旧权重头对头基准）与 v3/v4；总文件体积约 19.16 MB。
 
 ## 三、环境准备
 
 ### 1. 编译离线 C++ 工具
-
-这些目标均标记 `EXCLUDE_FROM_ALL`，不影响默认服务端构建与 CI 发布包：
 
 ```sh
 cmake -S . -B build-release -G Ninja -DCLIENT=OFF -DTOOLS=OFF -DSERVER=ON -DDOWNLOAD_GTEST=ON -DCMAKE_BUILD_TYPE=Release
@@ -45,125 +40,85 @@ cmake --build build-release --target doudizhu_sim doudizhu_phase2_datagen doudiz
 
 > Windows + MinGW 交叉编译 Rust 时需追加 `-DCMAKE_RUST_COMPILER_TARGET=x86_64-pc-windows-gnu`。
 
-### 2. 安装 Python 依赖
-
-建议使用独立虚拟环境（GPU 训练请按本机 CUDA 版本安装对应 PyTorch wheel）：
+### 2. Python 环境与 DouZero 教师权重
 
 ```sh
 python -m venv .venv-ai
-# 激活环境后：
 pip install -r tools/doudizhu_ai/requirements.txt
 ```
 
-### 3. 准备工作目录与 DouZero 教师权重
-
-所有大体积训练中间产物（教师权重、PyTorch `.pt` checkpoint、反事实 `.bin` 数据集）均放在仓库跟踪范围之外的工作目录，默认 `<repo>/ai_work`（已加入 `.gitignore`），也可通过 `--workdir <dir>` 或环境变量 `DDZ_AI_WORKDIR` 指定。
-
-从开源项目 [kwai/DouZero](https://github.com/kwai/DouZero)（Apache-2.0，署名见仓库根目录 `license.txt`）获取预训练权重并按如下布局放置：
+所有大体积中间产物放在仓库外的工作目录（默认 `<repo>/ai_work`，已 `.gitignore`，或通过 `--workdir` / `DDZ_AI_WORKDIR` 指定）。从开源项目 [kwai/DouZero](https://github.com/kwai/DouZero)（Apache-2.0，署名见 `license.txt`）放置教师权重：
 
 ```text
 <workdir>/teachers/
-├── douzero_WP/
-│   ├── landlord.ckpt
-│   ├── landlord_down.ckpt
-│   └── landlord_up.ckpt
-└── douzero_ADP/
-    ├── landlord.ckpt
-    ├── landlord_down.ckpt
-    └── landlord_up.ckpt
+├── douzero_WP/{landlord,landlord_down,landlord_up}.ckpt
+└── douzero_ADP/{landlord,landlord_down,landlord_up}.ckpt
 ```
 
-## 四、完整训练与导出流程
+## 四、三阶段完整训练与导出流程
 
-以下命令均在仓库根目录执行（可使用 `--workdir` 或 `DDZ_AI_WORKDIR` 指定工作目录）。
+以下命令均在仓库根目录执行：
 
-### 步骤 1：特征一致性与教师门槛检查
-
-```sh
-python tools/doudizhu_ai/verify_parity.py --workdir ai_work --states 500 --deals 200
-```
-
-只检查 C++ 与 Python 特征一致而不跑教师对局时可加 `--skip-teacher`。
-
-### 步骤 2：Phase 1 双教师在线蒸馏（出牌主干）
+### Stage 1：双教师在线蒸馏 + DAgger + 信念预训练
 
 ```sh
-python tools/doudizhu_ai/distill.py \
+python -u tools/doudizhu_ai/distill_v3.py \
   --workdir ai_work \
-  --envs 128 --batch-states 192 --max-steps 6000 \
-  --lr 1e-3 --epsilon 0.04 --eval-every 600 --eval-deals 100
+  --envs 256 --batch-states 192 --micro-batch 96 --max-steps 12000 \
+  --lr 8e-4 --eval-every 1500 --eval-deals 200
 ```
 
-产出最优模型 `<workdir>/checkpoints/student_distill.pt`。
+产出 `<workdir>/checkpoints/ddz_v3_distill.pt`。
 
-### 步骤 3（可选）：Phase 1 RL 后训练
-
-以蒸馏模型为初始化，在真实 C++ 规则引擎里混入明牌局与多种对手组合进行后训练（`OmniscientCritic` 仅训练期使用，不导出）：
+### Stage 2：PerfectDou PTIE + AlphaDou + 历史联盟自对弈 RL
 
 ```sh
-python tools/doudizhu_ai/finetune_rl.py \
+python -u tools/doudizhu_ai/rl_v3.py \
   --workdir ai_work \
-  --init-ckpt ai_work/checkpoints/student_distill.pt \
-  --envs 64 --max-updates 400 --lr 1.5e-4 --kl-coef 0.6 --reveal-frac 0.35
+  --init-ckpt ai_work/checkpoints/ddz_v3_distill.pt \
+  --envs 192 --episodes-per-update 64 --batch-states 768 \
+  --max-updates 1400 --lr 4.5e-5 --kl-coef 0.12 --ppo-coef 1.0 --ppo-clip 0.15 \
+  --critic-warmup 45 --reveal-frac 0.25 --eval-every 150 --eval-deals 200
 ```
 
-产出 `<workdir>/checkpoints/student_rl.pt`（须在未参与训练的开发集确认无退化后再采用；当前随仓库发布的权重直接选用验证表现最优的 `student_distill.pt` 作为 Phase 1 基座）。
-
-### 步骤 4：Phase 2 逆向归纳反事实训练（叫分 / 抢地主 / 明牌 / 加倍）
-
-一条命令跑完 Round 1（逆序 `double → reveal → rob → bid`，带正则化 `lr=5e-4, weight_decay=5e-3, dropout=0.25`，并自动安装导出到 `data/doudizhu_ai.bin` 与单测夹具）：
+可选：若地主端经 RL 显著超越教师而双农民端仍有蒸馏空间，可锁定 RL 地主权重并仅对两名农民角色运行定向蒸馏与明牌校准：
 
 ```sh
-python tools/doudizhu_ai/run_phase2.py \
-  --round 1 --workdir ai_work --threads 8 --install-repo-model
+python -u tools/doudizhu_ai/distill_v3.py \
+  --workdir ai_work --roles farmers \
+  --resume ai_work/checkpoints/ddz_v3_hybrid_init.pt \
+  --out-name ddz_v3_final.pt \
+  --max-steps 6000 --lr 2.5e-4 --reveal-frac 0.15 --eval-every 1500 --eval-deals 200
 ```
 
-如需分步手动执行或调整单阶段参数，可直接调用 `doudizhu_phase2_datagen` 与 `train_phase2.py`：
+### Stage 3：逆向归纳 Phase-2 训练与 `DDZNN01` v4 导出安装
 
 ```sh
-# 示例：单独生成 double 反事实数据集并训练
-./build-release/doudizhu_phase2_datagen --stage double --deals 24000 --threads 8 \
-  --seed 1000001 --model ai_work/phase2/v1_phase1.bin --out ai_work/phase2/r1_double.bin \
-  --enable-heads none --mix-adv-ratio 0.50 --adv-worlds 6 --force-reveal-prob 0.25
-
-python tools/doudizhu_ai/train_phase2.py \
-  --stage double --data ai_work/phase2/r1_double.bin \
-  --ckpt ai_work/phase2/phase2_r1_reg.pt --epochs 35 --lr 5e-4 --weight-decay 5e-3 --dropout 0.25
+python -u tools/doudizhu_ai/run_phase2_v3.py \
+  --workdir ai_work \
+  --play-ckpt ai_work/checkpoints/ddz_v3_final.pt \
+  --threads 10 \
+  --deals-double 12000 --deals-reveal 10000 --deals-rob 12000 --deals-bid 12000 \
+  --install-repo-model
 ```
 
-> **关于风控护栏与 Round 2**：
-> - `train_phase2.py`、`phase2_datagen.cpp` 与服务端 `src/game/server/doudizhu/bot.cpp` 保持同一组风控参数（`WP_BONUS=0.8`、抢地主 `ΔEV > 0.30`、明牌 `ΔEV > 0.80 && WP ≥ 0.65`、加倍 `ΔEV > 0.50 && WP ≥ 0.58`）；若调参须三处同步。
-> - `run_phase2.py --round 2` 提供实验性 Iterated Best Response 迭代。实测中 Round 2 容易在三家均采用学习型叫抢时出现过度叠倍、导致高手桌收益回落，因此正式发布版本采用 Round 1 正则化模型（`phase2_r1_reg.pt`）。
+自动按 `double → reveal → rob → bid` 顺序生成反事实数据、训练 4 个 `PhaseDecisionNetV3` 阶段头，导出 `data/doudizhu_ai.bin`（`DDZNN01` v4）并生成 `src/test/fixtures/doudizhu_ai_ref.json`。
 
-### 步骤 5：量化导出与 C++ 单元测试校验
+### 验证与离线配对基准
 
 ```sh
-python tools/doudizhu_ai/export_weights.py \
-  --ckpt ai_work/checkpoints/student_distill.pt \
-  --phase2-ckpt ai_work/phase2/phase2_r1_reg.pt \
-  --phase2-data-dir ai_work/phase2 \
-  --out data/doudizhu_ai.bin \
-  --fixture src/test/fixtures/doudizhu_ai_ref.json
-
+# 1. C++ 全量单测（含 V4 INT8 <1e-4 逐层一致性与公开信息边界）
 ./build-release/testrunner --gtest_filter='*DouDizhu*' --gtest_brief=1
+
+# 2. 模型对模型 / 档位对档位多线程配对基准与延迟分位数
+./build-release/doudizhu_phase2_datagen \
+  --model data/doudizhu_ai.bin \
+  --eval-vs-model data/doudizhu_ai.bin \
+  --eval-cand-level expert --eval-base-level advanced \
+  --deals 400 --threads 8 --seed 20270101
+
+# 3. 完整手牌基准（EXPERT vs ADVANCED，含 0 失败 / 0 回退验证）
+./build-release/doudizhu_bot_benchmark --full-hand --deals 400 --threads 8 --seed 20270101
 ```
 
-`DouDizhuExpert.NeuralModelLoadsAndMatchesReferenceParity` 会校验全部 3 个出牌角色网与 4 个阶段头的 C++ INT8 输出与 Python 量化副本差异 `< 1e-4`、与 FP32 的 drift 满足阈值；`PhaseFeatureExtractorsRespectPublicContract` 校验未公开手牌改动不影响任何特征或决策。
-
-### 步骤 6：离线配对基准与统计对比
-
-```sh
-# 全手基准（允许叫抢改变地主），评估 v2 对 ADVANCED
-./build-release/doudizhu_bot_benchmark --full-hand --deals 400 --threads 6 --seed 20270101 \
-  --out ai_work/bench/v2_20270101.jsonl --summary ai_work/bench/v2_20270101.json
-
-# 同局配对比较两份基准 JSONL（例如 v2 vs v1）
-python tools/doudizhu_ai/compare_jsonl.py \
-  ai_work/bench/v2_20270101.jsonl ai_work/bench/v1_20270101.jsonl "v2 vs v1 (20270101)"
-
-# 高手桌直接对比（1 席 v2 对 2 席 v1）
-./build-release/doudizhu_phase2_datagen --eval-vs-v1 --deals 400 --threads 6 \
-  --seed 20270101 --model data/doudizhu_ai.bin
-```
-
-完整的基准实测数字与设计边界见 [docs/doudizhu/ai.md](../../docs/doudizhu/ai.md)。
+完整实测强度与延迟报告见 [docs/doudizhu/ai.md](../../docs/doudizhu/ai.md)。

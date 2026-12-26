@@ -5397,13 +5397,33 @@ TEST(DouDizhuPresentation, EmoticonRoutesCoverSpectatorsSeatedAndLobbyViews)
 	// A spectator is invisible from the lobby.
 	EXPECT_EQ(ResolveEmoticonRoute(11, true, false, 4, false, true, false, LobbyRoutes).m_Action, EEmoticonRouteAction::DROP);
 
-	// Bot seats have no human client and capture no seat source.
+	// Bot seats have no human client and capture no human seat source, while still
+	// capturing m_aSeatAvatarVisualId so server-driven bot seats can emit bubble
+	// emoticons on seated, spectator and lobby snapshots.
 	{
 		int aBotSeatClients[MAX_SEATS] = {-1, -1, -1, -1};
 		CEmoticonRoutes Routes;
 		CaptureEmoticonRoutes(LobbyProjection, LobbyTest.m_Input, aBotSeatClients, SeatCount, 400, &Routes);
 		EXPECT_EQ(Routes.m_SeatTick, -1);
+		EXPECT_EQ(Routes.m_SeatAvatarTick, 400);
 		EXPECT_EQ(ResolveEmoticonRoute(0, false, true, 4, false, true, false, Routes).m_Action, EEmoticonRouteAction::DROP);
+		for(int Seat = 0; Seat < SeatCount; Seat++)
+		{
+			EXPECT_EQ(ResolveSeatEmoticonVisualId(Seat, true, Routes), LobbySeatIds[Seat]);
+			EXPECT_EQ(ResolveSeatEmoticonVisualId(Seat, false, Routes), -1);
+		}
+		CEmoticonRoutes SeatedBotRoutes;
+		CaptureEmoticonRoutes(SeatedProjection, SeatedTest.m_Input, aBotSeatClients, SeatCount, 410, &SeatedBotRoutes);
+		EXPECT_EQ(SeatedBotRoutes.m_SeatTick, -1);
+		EXPECT_EQ(SeatedBotRoutes.m_SeatAvatarTick, 410);
+		for(int Seat = 1; Seat < SeatCount; Seat++)
+			EXPECT_EQ(ResolveSeatEmoticonVisualId(Seat, true, SeatedBotRoutes), SeatedSeatIds[Seat]);
+		CEmoticonRoutes SpecBotRoutes;
+		CaptureEmoticonRoutes(SpectatorProjection, SpectatorTest.m_Input, aBotSeatClients, SeatCount, 420, &SpecBotRoutes);
+		EXPECT_EQ(SpecBotRoutes.m_SeatTick, -1);
+		EXPECT_EQ(SpecBotRoutes.m_SeatAvatarTick, 420);
+		for(int Seat = 0; Seat < SeatCount; Seat++)
+			EXPECT_EQ(ResolveSeatEmoticonVisualId(Seat, true, SpecBotRoutes), SpectatorRoutes.m_aSeatVisualId[Seat]);
 	}
 
 	// A peer of a walkable room: stock when the receiver snaps the real player,

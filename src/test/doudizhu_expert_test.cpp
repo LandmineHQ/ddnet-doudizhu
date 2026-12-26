@@ -24,6 +24,51 @@ namespace
 {
 using namespace doudizhu;
 
+bool ResolveDataFile(const char *pRelative, std::string &OutPath)
+{
+	const char *apPrefixes[] = {"", "../", "../../", "build-release/", "build/"};
+	for(const char *pPrefix : apPrefixes)
+	{
+		std::string Candidate = std::string(pPrefix) + pRelative;
+		std::ifstream File(Candidate, std::ios::binary);
+		if(File.good())
+		{
+			OutPath = Candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
+struct SScopedExpertModel
+{
+	std::shared_ptr<const CBotNeuralModel> m_Prev;
+	explicit SScopedExpertModel(const std::string &BinPath)
+	{
+		m_Prev = GetGlobalExpertModel();
+		if(BinPath.empty())
+		{
+			SetGlobalExpertModel(nullptr);
+			return;
+		}
+		std::string Error;
+		std::shared_ptr<const CBotNeuralModel> pModel = LoadExpertModelFromFile(BinPath.c_str(), &Error);
+		EXPECT_NE(pModel, nullptr) << Error;
+		SetGlobalExpertModel(std::move(pModel));
+	}
+	~SScopedExpertModel()
+	{
+		SetGlobalExpertModel(m_Prev);
+	}
+};
+
+std::string RequireDefaultExpertModelPath()
+{
+	std::string BinPath;
+	EXPECT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath)) << "missing data/doudizhu_ai.bin";
+	return BinPath;
+}
+
 CCardList MakeCards(std::initializer_list<int> Ranks)
 {
 	CCardList Cards;
@@ -392,6 +437,7 @@ CBotObservation MakeFixedWorldObservation(const CCardList &Hand0, const CCardLis
 
 CAction ChooseFixedWorld(const CBotObservation &Observation, uint64_t Seed)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	CBotSearchSettings Settings;
 	Settings.m_Worlds = 4;
 	Settings.m_PlayoutsPerWorld = 2;
@@ -408,6 +454,7 @@ CAction ChooseFixedWorld(const CBotObservation &Observation, uint64_t Seed)
 
 TEST(DouDizhuExpert, ExpertChoosesLegalDeterministicAction)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	CTableSession Session;
 	CConfig Config;
 	Config.m_DealTicks = 2;
@@ -474,6 +521,7 @@ TEST(DouDizhuExpert, ExpertChoosesLegalDeterministicAction)
 
 TEST(DouDizhuExpert, RevealedLandlordObservedByFarmerSearchesNormally)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	// Real session driven observation: the landlord reveals a real 20-card hand,
 	// then both farmers later act with the revealed hand public. Before the
 	// sampling fix this produced zero worlds and zero rejected worlds because
@@ -811,6 +859,7 @@ TEST(DouDizhuExpert, FixedWorldStrategies)
 
 TEST(DouDizhuExpert, DoesNotSplitFourAsTrioSingle)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	CBotObservation Observation;
 	Observation.m_Seat = 2;
 	Observation.m_LandlordSeat = 0;
@@ -858,6 +907,7 @@ TEST(DouDizhuExpert, BadObservationDoesNotCrashOrOverrunBudget)
 
 TEST(DouDizhuExpert, HiddenOpponentHandsDoNotAffectDecision)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	// Build two session-backed observations with identical public facts; only
 	// the unseen cards differ between seats in the underlying session. The
 	// observation itself never carries those hands, so the expert decision must
@@ -889,6 +939,7 @@ TEST(DouDizhuExpert, HiddenOpponentHandsDoNotAffectDecision)
 
 TEST(DouDizhuExpert, AdvancedActionIsUnchangedByExpertRefactor)
 {
+	SScopedExpertModel ModelGuard(RequireDefaultExpertModelPath());
 	CTableSession Session;
 	CConfig Config;
 	Config.m_DealTicks = 2;
@@ -953,44 +1004,6 @@ TEST(DouDizhuExpert, AdvancedActionIsUnchangedByExpertRefactor)
 
 namespace
 {
-bool ResolveDataFile(const char *pRelative, std::string &OutPath)
-{
-	const char *apPrefixes[] = {"", "../", "../../", "build-release/", "build/"};
-	for(const char *pPrefix : apPrefixes)
-	{
-		std::string Candidate = std::string(pPrefix) + pRelative;
-		std::ifstream File(Candidate, std::ios::binary);
-		if(File.good())
-		{
-			OutPath = Candidate;
-			return true;
-		}
-	}
-	return false;
-}
-
-struct SScopedExpertModel
-{
-	std::shared_ptr<const CBotNeuralModel> m_Prev;
-	explicit SScopedExpertModel(const std::string &BinPath)
-	{
-		m_Prev = GetGlobalExpertModel();
-		if(BinPath.empty())
-		{
-			SetGlobalExpertModel(nullptr);
-			return;
-		}
-		std::string Error;
-		std::shared_ptr<const CBotNeuralModel> pModel = LoadExpertModelFromFile(BinPath.c_str(), &Error);
-		EXPECT_NE(pModel, nullptr) << Error;
-		SetGlobalExpertModel(std::move(pModel));
-	}
-	~SScopedExpertModel()
-	{
-		SetGlobalExpertModel(m_Prev);
-	}
-};
-
 SRefState RefStateFromHands(const CCardList &Hand0, const CCardList &Hand1, const CCardList &Hand2,
 	int ActingSeat, int LandlordSeat, bool RoundOpen, const CCardList &LastCards, int LastSeat)
 {
@@ -1076,9 +1089,6 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 		LoadExpertModelFromMemory(BinData.data(), BinData.size(), &ModelError);
 	ASSERT_NE(pModel, nullptr) << ModelError;
 	ASSERT_EQ(pModel->NumRoles(), 3);
-	EXPECT_EQ(pModel->StateDim(0), 379);
-	EXPECT_EQ(pModel->StateDim(1), 490);
-	EXPECT_EQ(pModel->StateDim(2), 490);
 
 	std::ifstream RefFile(RefPath, std::ios::binary);
 	ASSERT_TRUE(RefFile.good());
@@ -1096,6 +1106,195 @@ TEST(DouDizhuExpert, NeuralModelLoadsAndMatchesReferenceParity)
 			return static_cast<double>(pV->u.integer);
 		return pV->u.dbl;
 	};
+
+	if(pModel->IsV3())
+	{
+		auto V3Score = [](double WinLogit, double QWin, double QLoss) -> double {
+			const double Pw = 1.0 / (1.0 + std::exp(-WinLogit));
+			const double Ev = Pw * QWin + (1.0 - Pw) * QLoss;
+			return (2.0 * Pw - 1.0) + 0.12 * std::tanh(Ev * 0.25);
+		};
+
+		double MaxDiffQuant = 0.0;
+		double MaxDiffBeliefQuant = 0.0;
+		double MaxDiffFp32Pw = 0.0;
+		double MaxDiffFp32Score = 0.0;
+		int QuantArgmaxMatch = 0;
+		int Fp32ArgmaxMatch = 0;
+		int TotalEvaluated = 0;
+
+		for(int FixtureIndex = 0; FixtureIndex < NumFixtures; FixtureIndex++)
+		{
+			const json_value *pFix = json_array_get(pFixtures, FixtureIndex);
+			ASSERT_NE(pFix, nullptr);
+			const int Role = static_cast<int>(AsDouble(json_object_get(pFix, "role")));
+			const int ExpectedArgmax = static_cast<int>(AsDouble(json_object_get(pFix, "expected_argmax")));
+			const int QuantArgmax = static_cast<int>(AsDouble(json_object_get(pFix, "quant_argmax")));
+			const json_value *pCards = json_object_get(pFix, "cards");
+			const json_value *pZ = json_object_get(pFix, "z");
+			const json_value *pCtx = json_object_get(pFix, "ctx");
+			const json_value *pBmask = json_object_get(pFix, "belief_mask");
+			const json_value *pBknown = json_object_get(pFix, "belief_known");
+			const json_value *pActions = json_object_get(pFix, "actions");
+			const json_value *pFp32 = json_object_get(pFix, "fp32");
+			const json_value *pQuantPy = json_object_get(pFix, "quant_py");
+			const json_value *pBelQuantPy = json_object_get(pFix, "belief_quant_py");
+			ASSERT_NE(pCards, nullptr);
+			ASSERT_NE(pZ, nullptr);
+			ASSERT_NE(pCtx, nullptr);
+			ASSERT_NE(pBmask, nullptr);
+			ASSERT_NE(pBknown, nullptr);
+			ASSERT_NE(pActions, nullptr);
+			ASSERT_NE(pFp32, nullptr);
+			ASSERT_NE(pQuantPy, nullptr);
+			ASSERT_NE(pBelQuantPy, nullptr);
+			ASSERT_EQ(json_array_length(pCards), V3_CARD_MATRIX_DIM);
+			ASSERT_EQ(json_array_length(pZ), V3_HIST_STEPS);
+			ASSERT_EQ(json_array_length(pCtx), V3_CTX_DIM);
+			ASSERT_EQ(json_array_length(pBmask), V3_BELIEF_DIM);
+			ASSERT_EQ(json_array_length(pBknown), V3_BELIEF_DIM);
+			const int NumActions = json_array_length(pActions);
+			ASSERT_GT(NumActions, 0);
+
+			std::vector<float> aCards(V3_CARD_MATRIX_DIM);
+			for(int i = 0; i < V3_CARD_MATRIX_DIM; i++)
+				aCards[i] = static_cast<float>(AsDouble(json_array_get(pCards, i)));
+			std::vector<float> aZ(V3_HIST_DIM);
+			for(int t = 0; t < V3_HIST_STEPS; t++)
+			{
+				const json_value *pRow = json_array_get(pZ, t);
+				ASSERT_EQ(json_array_length(pRow), V3_HIST_STEP_DIM);
+				for(int j = 0; j < V3_HIST_STEP_DIM; j++)
+					aZ[t * V3_HIST_STEP_DIM + j] = static_cast<float>(AsDouble(json_array_get(pRow, j)));
+			}
+			std::vector<float> aCtx(V3_CTX_DIM);
+			for(int i = 0; i < V3_CTX_DIM; i++)
+				aCtx[i] = static_cast<float>(AsDouble(json_array_get(pCtx, i)));
+			std::vector<float> aBmask(V3_BELIEF_DIM), aBknown(V3_BELIEF_DIM);
+			for(int i = 0; i < V3_BELIEF_DIM; i++)
+			{
+				aBmask[i] = static_cast<float>(AsDouble(json_array_get(pBmask, i)));
+				aBknown[i] = static_cast<float>(AsDouble(json_array_get(pBknown, i)));
+			}
+			std::vector<float> aActions(static_cast<size_t>(NumActions) * V3_ACTION_DIM);
+			for(int a = 0; a < NumActions; a++)
+			{
+				const json_value *pAction = json_array_get(pActions, a);
+				ASSERT_EQ(json_array_length(pAction), V3_ACTION_DIM);
+				for(int f = 0; f < V3_ACTION_DIM; f++)
+					aActions[static_cast<size_t>(a) * V3_ACTION_DIM + f] =
+						static_cast<float>(AsDouble(json_array_get(pAction, f)));
+			}
+
+			std::vector<float> aOut(static_cast<size_t>(NumActions) * 3, 0.0f);
+			float aBelOut[V3_BELIEF_DIM] = {};
+			ASSERT_TRUE(pModel->EvaluateRawV3(Role, aCards.data(), aZ.data(), aCtx.data(),
+				aBmask.data(), aBknown.data(), aActions.data(), NumActions, aOut.data(), aBelOut));
+
+			for(int b = 0; b < V3_BELIEF_DIM; b++)
+				MaxDiffBeliefQuant = std::max(MaxDiffBeliefQuant,
+					std::fabs(static_cast<double>(aBelOut[b]) - AsDouble(json_array_get(pBelQuantPy, b))));
+
+			int Argmax = 0;
+			double BestSc = -1e18;
+			for(int a = 0; a < NumActions; a++)
+			{
+				const json_value *pQuantRow = json_array_get(pQuantPy, a);
+				const json_value *pFp32Row = json_array_get(pFp32, a);
+				ASSERT_EQ(json_array_length(pQuantRow), 3);
+				ASSERT_EQ(json_array_length(pFp32Row), 3);
+				for(int k = 0; k < 3; k++)
+					MaxDiffQuant = std::max(MaxDiffQuant,
+						std::fabs(static_cast<double>(aOut[a * 3 + k]) - AsDouble(json_array_get(pQuantRow, k))));
+				const double OutPw = 1.0 / (1.0 + std::exp(-static_cast<double>(aOut[a * 3 + 0])));
+				const double FpPw = 1.0 / (1.0 + std::exp(-AsDouble(json_array_get(pFp32Row, 0))));
+				MaxDiffFp32Pw = std::max(MaxDiffFp32Pw, std::fabs(OutPw - FpPw));
+				const double OutSc = V3Score(aOut[a * 3 + 0], aOut[a * 3 + 1], aOut[a * 3 + 2]);
+				const double FpSc = V3Score(AsDouble(json_array_get(pFp32Row, 0)),
+					AsDouble(json_array_get(pFp32Row, 1)), AsDouble(json_array_get(pFp32Row, 2)));
+				MaxDiffFp32Score = std::max(MaxDiffFp32Score, std::fabs(OutSc - FpSc));
+				if(OutSc > BestSc)
+				{
+					BestSc = OutSc;
+					Argmax = a;
+				}
+			}
+			QuantArgmaxMatch += (Argmax == QuantArgmax ? 1 : 0);
+			Fp32ArgmaxMatch += (Argmax == ExpectedArgmax ? 1 : 0);
+			TotalEvaluated++;
+		}
+		EXPECT_LT(MaxDiffQuant, 1e-4) << "C++ V3 INT8 differs from Python quant replica";
+		EXPECT_LT(MaxDiffBeliefQuant, 1e-4) << "C++ V3 belief differs from Python quant replica";
+		EXPECT_LT(MaxDiffFp32Pw, 0.04) << "INT8 win-prob drift exceeds tolerance";
+		EXPECT_LT(MaxDiffFp32Score, 0.06) << "INT8 decision score drift exceeds tolerance";
+		EXPECT_EQ(QuantArgmaxMatch, TotalEvaluated);
+		EXPECT_GE(Fp32ArgmaxMatch * 100, TotalEvaluated * 94)
+			<< "C++ V3 argmax agreement with FP32: " << Fp32ArgmaxMatch << "/" << TotalEvaluated;
+
+		if(pModel->HasPhaseModels())
+		{
+			EXPECT_EQ(pModel->FormatVersion(), 4);
+			EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::BID), BID_FEATURE_DIM);
+			EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::BID), 12);
+			EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::ROB), ROB_FEATURE_DIM);
+			EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::ROB), 6);
+			EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::REVEAL), REVEAL_FEATURE_DIM);
+			EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::REVEAL), 6);
+			EXPECT_EQ(pModel->PhaseInDim(EPhaseHead::DOUBLE), DOUBLE_FEATURE_DIM);
+			EXPECT_EQ(pModel->PhaseOutDim(EPhaseHead::DOUBLE), 6);
+
+			const json_value *pPhaseFixtures = json_object_get(pRoot, "phase_fixtures");
+			ASSERT_NE(pPhaseFixtures, nullptr) << "v4 model requires phase_fixtures in reference json";
+			ASSERT_EQ(pPhaseFixtures->type, json_array);
+			const int NumPhaseFixtures = json_array_length(pPhaseFixtures);
+			ASSERT_GE(NumPhaseFixtures, 4);
+			double PhaseMaxQuantDiff = 0.0;
+			double PhaseMaxFp32EvDiff = 0.0;
+			double PhaseMaxFp32PwDiff = 0.0;
+			for(int Index = 0; Index < NumPhaseFixtures; Index++)
+			{
+				const json_value *pFix = json_array_get(pPhaseFixtures, Index);
+				const int HeadIdx = static_cast<int>(AsDouble(json_object_get(pFix, "head")));
+				const EPhaseHead Head = static_cast<EPhaseHead>(HeadIdx);
+				const json_value *pFeat = json_object_get(pFix, "features");
+				const json_value *pFp32 = json_object_get(pFix, "fp32");
+				const json_value *pQuantPy = json_object_get(pFix, "quant_py");
+				const int InDim = pModel->PhaseInDim(Head);
+				const int OutDim = pModel->PhaseOutDim(Head);
+				ASSERT_EQ(json_array_length(pFeat), InDim);
+				ASSERT_EQ(json_array_length(pFp32), OutDim);
+				ASSERT_EQ(json_array_length(pQuantPy), OutDim);
+				std::vector<float> Feat(static_cast<size_t>(InDim));
+				for(int f = 0; f < InDim; f++)
+					Feat[static_cast<size_t>(f)] = static_cast<float>(AsDouble(json_array_get(pFeat, f)));
+				std::vector<float> Out(static_cast<size_t>(OutDim), 0.0f);
+				ASSERT_TRUE(pModel->EvaluatePhaseRaw(Head, Feat.data(), Out.data()));
+				for(int o = 0; o < OutDim; o++)
+					PhaseMaxQuantDiff = std::max(PhaseMaxQuantDiff,
+						std::fabs(static_cast<double>(Out[o]) - AsDouble(json_array_get(pQuantPy, o))));
+				const int NumActs = OutDim / 3;
+				for(int a = 0; a < NumActs; a++)
+				{
+					const double PwOut = 1.0 / (1.0 + std::exp(-static_cast<double>(Out[a * 3 + 0])));
+					const double PwFp = 1.0 / (1.0 + std::exp(-AsDouble(json_array_get(pFp32, a * 3 + 0))));
+					const double EvOut = PwOut * Out[a * 3 + 1] + (1.0 - PwOut) * Out[a * 3 + 2];
+					const double EvFp = PwFp * AsDouble(json_array_get(pFp32, a * 3 + 1)) +
+						(1.0 - PwFp) * AsDouble(json_array_get(pFp32, a * 3 + 2));
+					PhaseMaxFp32PwDiff = std::max(PhaseMaxFp32PwDiff, std::fabs(PwOut - PwFp));
+					PhaseMaxFp32EvDiff = std::max(PhaseMaxFp32EvDiff, std::fabs(EvOut - EvFp));
+				}
+			}
+			EXPECT_LT(PhaseMaxQuantDiff, 1e-4) << "C++ V4 INT8 phase head differs from Python quant replica";
+			EXPECT_LT(PhaseMaxFp32EvDiff, 0.65) << "INT8 V4 phase EV drift exceeds tolerance";
+			EXPECT_LT(PhaseMaxFp32PwDiff, 0.04) << "INT8 V4 phase WP drift exceeds tolerance";
+		}
+		json_value_free(pRoot);
+		return;
+	}
+
+	EXPECT_EQ(pModel->StateDim(0), 379);
+	EXPECT_EQ(pModel->StateDim(1), 490);
+	EXPECT_EQ(pModel->StateDim(2), 490);
 
 	double MaxDiffQuant = 0.0;
 	double MaxDiffFp32Wp = 0.0;
@@ -1682,6 +1881,84 @@ TEST(DouDizhuExpert, PhaseDecisionsLegalDeterministicAndFallbackSafe)
 		const CBotDecision EDec = ChooseBotAction(BidObs, EBotLevel::EXPERT, CBotSearchSettings(), 7);
 		const CBotDecision BDec = ChooseBotAction(BidObs, EBotLevel::BASIC, CBotSearchSettings(), 7);
 		EXPECT_TRUE(SameAction(EDec.m_Action, BDec.m_Action));
+		EXPECT_TRUE(EDec.m_FellBack);
+		EXPECT_EQ(EDec.m_FallbackReason, EBotFallbackReason::NO_MODEL);
 	}
+}
+
+TEST(DouDizhuExpert, V3FeatureAndBeliefMaskRespectPublicContract)
+{
+	std::string BinPath;
+	ASSERT_TRUE(ResolveDataFile("data/doudizhu_ai.bin", BinPath));
+	SScopedExpertModel ModelGuard(BinPath);
+
+	CTableSession Session;
+	const uint64_t aSeed[2] = {0x2233445566778899ULL, 0x1020304050607080ULL};
+	ASSERT_TRUE(Session.Init(FastConfig(), aSeed));
+	for(int Seat = 0; Seat < 3; Seat++)
+		Session.SetBot(Seat, true);
+	ASSERT_TRUE(Session.TryStartFullTable());
+	while(Session.State() == ESessionState::DEALING)
+		Session.Tick();
+	while(Session.State() == ESessionState::BIDDING)
+		ASSERT_TRUE(Session.Bid(Session.ActingSeat(), 3));
+	while(Session.State() == ESessionState::ROBBING)
+		ASSERT_TRUE(Session.DeclineRob(Session.ActingSeat()));
+	while(Session.State() == ESessionState::BOTTOM_REVEAL)
+		Session.Tick();
+	ASSERT_TRUE(Session.DeclineReveal());
+	ASSERT_EQ(Session.State(), ESessionState::PLAYING);
+
+	const int Landlord = Session.LandlordSeat();
+	const int Farmer = (Landlord + 1) % 3;
+	const CBotObservation Base = ObservationFromSession(Session, Farmer);
+
+	// Unrevealed opponent hands must NEVER alter V3 tensors or belief constraints.
+	CBotObservation A = Base;
+	CBotObservation B = Base;
+	B.m_aRevealed[Landlord] = false;
+	B.m_aPublicHands[Landlord] = MakeCards({RANK_TWO, RANK_TWO, RANK_RED_JOKER, RANK_BLACK_JOKER});
+
+	float aCardsA[V3_CARD_MATRIX_DIM] = {}, aCardsB[V3_CARD_MATRIX_DIM] = {};
+	float aZA[V3_HIST_DIM] = {}, aZB[V3_HIST_DIM] = {};
+	float aCtxA[V3_CTX_DIM] = {}, aCtxB[V3_CTX_DIM] = {};
+	float aMaskA[V3_BELIEF_DIM] = {}, aMaskB[V3_BELIEF_DIM] = {};
+	float aKnownA[V3_BELIEF_DIM] = {}, aKnownB[V3_BELIEF_DIM] = {};
+	int RoleA = -1, RoleB = -1;
+	ExtractV3State(A, aCardsA, aZA, aCtxA, aMaskA, aKnownA, &RoleA);
+	ExtractV3State(B, aCardsB, aZB, aCtxB, aMaskB, aKnownB, &RoleB);
+	EXPECT_EQ(RoleA, RoleB);
+	EXPECT_EQ(std::memcmp(aCardsA, aCardsB, sizeof(aCardsA)), 0);
+	EXPECT_EQ(std::memcmp(aZA, aZB, sizeof(aZA)), 0);
+	EXPECT_EQ(std::memcmp(aCtxA, aCtxB, sizeof(aCtxA)), 0);
+	EXPECT_EQ(std::memcmp(aMaskA, aMaskB, sizeof(aMaskA)), 0);
+	EXPECT_EQ(std::memcmp(aKnownA, aKnownB, sizeof(aKnownA)), 0);
+
+	// Public bottom cards must be pinned to the landlord in farmer belief constraints.
+	ASSERT_TRUE(A.m_BottomPublic);
+	ASSERT_FALSE(A.m_BottomCards.empty());
+	// For a farmer, ExtractV3State orders Other1 = landlord (slots 0..53),
+	// Other2 = teammate (slots 54..107).
+	int aBottomCounts[RANK_COUNT] = {};
+	CountCards(A.m_BottomCards, aBottomCounts);
+	for(int Rank = 0; Rank < 13; Rank++)
+	{
+		if(aBottomCounts[Rank] > 0)
+		{
+			EXPECT_FLOAT_EQ(aMaskA[Rank * 4 + 0], 1.0f);
+			EXPECT_FLOAT_EQ(aKnownA[Rank * 4 + 0], 1.0f);
+		}
+	}
+
+	// Revealed landlord hand must determine all 108 belief slots exactly for a farmer.
+	CBotObservation Rev = A;
+	Rev.m_aRevealed[Landlord] = true;
+	Rev.m_aPublicHands[Landlord] = Session.Seat(Landlord).m_Hand;
+	float aCardsR[V3_CARD_MATRIX_DIM] = {}, aZR[V3_HIST_DIM] = {}, aCtxR[V3_CTX_DIM] = {};
+	float aMaskR[V3_BELIEF_DIM] = {}, aKnownR[V3_BELIEF_DIM] = {};
+	int RoleR = -1;
+	ExtractV3State(Rev, aCardsR, aZR, aCtxR, aMaskR, aKnownR, &RoleR);
+	for(int i = 0; i < V3_BELIEF_DIM; i++)
+		EXPECT_FLOAT_EQ(aMaskR[i], 1.0f) << "revealed landlord leaves zero hidden card uncertainty at slot " << i;
 }
 } // namespace

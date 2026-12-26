@@ -22,10 +22,7 @@ constexpr int SEQUENCE_TOP_RANK = RANK_ACE;
 constexpr int MIN_STRAIGHT = 5;
 constexpr int MIN_PAIR_STRAIGHT = 3;
 constexpr int MIN_AIRPLANE = 2;
-// Total cards at which the sampled world is solved exactly instead of scored
-// by a heuristic truncation.
-constexpr int EXACT_CARDS_LIMIT = 7;
-constexpr int EXACT_TABLE_SIZE = 1 << 16;
+constexpr int EXACT_TABLE_SIZE = 1 << 15; // 32768 entries
 constexpr int MAX_POLICY_WING_COMBOS = 16;
 constexpr int UNKNOWN = -2;
 
@@ -135,135 +132,6 @@ int TotalFromCounts(const int *pCounts)
 	return Sum;
 }
 
-int RankCount(const int *pCounts, int Rank)
-{
-	return Rank >= 0 && Rank < RANK_COUNT ? pCounts[Rank] : 0;
-}
-
-int EstimatePlays(const int *pSource)
-{
-	int Counts[RANK_COUNT];
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-		Counts[Rank] = pSource[Rank];
-	int Plays = 0;
-	if(Counts[RANK_BLACK_JOKER] > 0 && Counts[RANK_RED_JOKER] > 0)
-	{
-		Plays++;
-		Counts[RANK_BLACK_JOKER] = 0;
-		Counts[RANK_RED_JOKER] = 0;
-	}
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-	{
-		if(Counts[Rank] == 4)
-		{
-			Plays++;
-			Counts[Rank] = 0;
-		}
-	}
-	for(int Start = 0; Start <= SEQUENCE_TOP_RANK;)
-	{
-		if(Counts[Start] < 3)
-		{
-			Start++;
-			continue;
-		}
-		int End = Start;
-		while(End + 1 <= SEQUENCE_TOP_RANK && Counts[End + 1] >= 3)
-			End++;
-		if(End - Start + 1 >= MIN_AIRPLANE)
-		{
-			Plays++;
-			for(int Rank = Start; Rank <= End; Rank++)
-				Counts[Rank] -= 3;
-		}
-		Start = End + 1;
-	}
-	for(int Start = 0; Start <= SEQUENCE_TOP_RANK;)
-	{
-		if(Counts[Start] < 2)
-		{
-			Start++;
-			continue;
-		}
-		int End = Start;
-		while(End + 1 <= SEQUENCE_TOP_RANK && Counts[End + 1] >= 2)
-			End++;
-		if(End - Start + 1 >= MIN_PAIR_STRAIGHT)
-		{
-			Plays++;
-			for(int Rank = Start; Rank <= End; Rank++)
-				Counts[Rank] -= 2;
-		}
-		Start = End + 1;
-	}
-	for(int Start = 0; Start <= SEQUENCE_TOP_RANK;)
-	{
-		if(Counts[Start] < 1)
-		{
-			Start++;
-			continue;
-		}
-		int End = Start;
-		while(End + 1 <= SEQUENCE_TOP_RANK && Counts[End + 1] >= 1)
-			End++;
-		if(End - Start + 1 >= MIN_STRAIGHT)
-		{
-			Plays++;
-			for(int Rank = Start; Rank <= End; Rank++)
-				Counts[Rank] -= 1;
-		}
-		Start = End + 1;
-	}
-	int Trios = 0;
-	int Pairs = 0;
-	int Singles = 0;
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-	{
-		if(Counts[Rank] >= 3)
-			Trios++;
-		else if(Counts[Rank] == 2)
-			Pairs++;
-		else if(Counts[Rank] == 1)
-			Singles++;
-	}
-	const int PairsAbsorbed = std::min(Trios, Pairs);
-	Pairs -= PairsAbsorbed;
-	const int SinglesAbsorbed = std::min(Trios - PairsAbsorbed, Singles);
-	Singles -= SinglesAbsorbed;
-	Plays += Trios + Pairs + Singles;
-	return std::max(Plays, 0);
-}
-
-double HandControl(const int *pCounts)
-{
-	double Control = 0.0;
-	Control += 0.30 * RankCount(pCounts, RANK_TWO);
-	Control += 0.55 * RankCount(pCounts, RANK_BLACK_JOKER);
-	Control += 0.85 * RankCount(pCounts, RANK_RED_JOKER);
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-	{
-		if(pCounts[Rank] == 4)
-			Control += 1.05;
-	}
-	return Control;
-}
-
-int HandStrengthFromCounts(const int *pCounts)
-{
-	const int Plays = EstimatePlays(pCounts);
-	const int Twos = RankCount(pCounts, RANK_TWO);
-	const int Jokers = RankCount(pCounts, RANK_BLACK_JOKER) + RankCount(pCounts, RANK_RED_JOKER);
-	int Bombs = 0;
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-	{
-		if(pCounts[Rank] == 4)
-			Bombs++;
-	}
-	const int Shape = 4 * (10 - Plays);
-	const int Control = 3 * Twos + 5 * Jokers;
-	return Shape + Control + 8 * Bombs;
-}
-
 struct CSimPosition
 {
 	int m_SeatCount = 3;
@@ -290,11 +158,9 @@ int TotalCards(const CSimPosition &Position)
 	return Total;
 }
 
-bool IsTeammate(int A, int B, int LandlordSeat)
+bool IsTeammateSeat(int A, int B, int LandlordSeat)
 {
-	if(A < 0 || B < 0 || A == B)
-		return false;
-	return A != LandlordSeat && B != LandlordSeat;
+	return A >= 0 && B >= 0 && A != B && A != LandlordSeat && B != LandlordSeat;
 }
 
 void ApplySimPass(CSimPosition &Position, int Seat)
@@ -418,10 +284,6 @@ void GenerateLeadMoves(const int *pCounts, std::vector<SMove> &Moves, bool WideW
 		}
 		if(pCounts[Rank] >= 3)
 		{
-			// Three matching cards are a legal trio even when the fourth
-			// matching card remains in hand. Trio+single must still use a wing
-			// of a different rank, generated below, because four equal cards
-			// are interpreted as a bomb by EvaluatePlay.
 			aRemove[Rank] = 3;
 			AddShapeMove(Moves, COMBO_TRIO, Rank, 0, 0, aRemove);
 		}
@@ -466,8 +328,6 @@ void GenerateLeadMoves(const int *pCounts, std::vector<SMove> &Moves, bool WideW
 	{
 		if(pCounts[Rank] != 4)
 			continue;
-		// Four with two singles must use two distinct ranks, matching
-		// EvaluatePlay's left-over check. A pair cannot serve as two singles.
 		for(int First = 0; First < RANK_COUNT; First++)
 		{
 			if(First == Rank || pCounts[First] < 1)
@@ -589,8 +449,7 @@ void GenerateMoves(const CSimPosition &Position, int Seat, std::vector<SMove> &M
 	}
 }
 
-// Complete exact endgame solver for small sampled worlds. All farmers share the
-// same minimizer utility, so the game is a two-team zero-sum minimax.
+// Complete exact two-team zero-sum minimax endgame solver with transposition table.
 struct SExactKey
 {
 	std::array<std::array<uint8_t, RANK_COUNT>, MAX_SEATS> m_aCounts{};
@@ -658,7 +517,7 @@ public:
 		m_Nodes(Nodes), m_Budget(Budget), m_TableSize(TableSize), m_TableMask(TableSize - 1)
 	{
 	}
-	int Solve(const CSimPosition &Position, int NodeLimit, int MaxCards = EXACT_CARDS_LIMIT)
+	int Solve(const CSimPosition &Position, int NodeLimit, int MaxCards)
 	{
 		if(TotalCards(Position) > MaxCards)
 			return UNKNOWN;
@@ -730,11 +589,36 @@ private:
 		if(Moves.empty())
 			return UNKNOWN;
 		const int CurrentCards = HandCards(Position, Seat);
+		// Immediate win shortcut before sorting.
+		for(const SMove &Move : Moves)
+		{
+			if(!Move.m_Pass && Move.m_Shape.m_Cards == CurrentCards)
+			{
+				const int WinVal = LandlordTurn ? 1 : -1;
+				Slot = static_cast<size_t>(Hash) & m_TableMask;
+				for(int Probe = 0; Probe < 128; Probe++)
+				{
+					if(!m_Table[Slot].m_Valid || m_Table[Slot].m_Key == Key)
+					{
+						m_Table[Slot].m_Key = Key;
+						m_Table[Slot].m_Result = static_cast<int8_t>(WinVal);
+						m_Table[Slot].m_Valid = 1;
+						break;
+					}
+					Slot = (Slot + 1) & m_TableMask;
+				}
+				return WinVal;
+			}
+		}
+
+		// Order moves for rapid alpha-beta cutoff: big non-bomb sheds first,
+		// teammate pass early when mate holds <= 2 cards, bombs later.
+		const bool MateLeadsNearWin = !Position.m_RoundOpen &&
+			IsTeammateSeat(Position.m_LastPlaySeat, Seat, Position.m_LandlordSeat) &&
+			HandCards(Position, Position.m_LastPlaySeat) <= 2;
 		std::sort(Moves.begin(), Moves.end(), [&](const SMove &Left, const SMove &Right) {
-			const bool LeftWin = !Left.m_Pass && Left.m_Shape.m_Cards == CurrentCards;
-			const bool RightWin = !Right.m_Pass && Right.m_Shape.m_Cards == CurrentCards;
-			if(LeftWin != RightWin)
-				return LeftWin;
+			if(MateLeadsNearWin && Left.m_Pass != Right.m_Pass)
+				return Left.m_Pass;
 			const bool LeftBomb = !Left.m_Pass &&
 				(Left.m_Shape.m_Combination == COMBO_BOMB || Left.m_Shape.m_Combination == COMBO_ROCKET);
 			const bool RightBomb = !Right.m_Pass &&
@@ -743,6 +627,8 @@ private:
 				return !LeftBomb;
 			if(Left.m_Shape.m_Cards != Right.m_Shape.m_Cards)
 				return Left.m_Shape.m_Cards > Right.m_Shape.m_Cards;
+			if(Left.m_Shape.m_MainRank != Right.m_Shape.m_MainRank)
+				return Left.m_Shape.m_MainRank > Right.m_Shape.m_MainRank;
 			return Left.m_Pass < Right.m_Pass;
 		});
 
@@ -800,17 +686,11 @@ private:
 			Slot = static_cast<size_t>(Hash) & m_TableMask;
 			for(int Probe = 0; Probe < 128; Probe++)
 			{
-				SExactEntry &Entry = m_Table[Slot];
-				if(!Entry.m_Valid)
+				if(!m_Table[Slot].m_Valid || m_Table[Slot].m_Key == Key)
 				{
-					Entry.m_Key = Key;
-					Entry.m_Result = static_cast<int8_t>(Result);
-					Entry.m_Valid = 1;
-					break;
-				}
-				if(Entry.m_Key == Key)
-				{
-					Entry.m_Result = static_cast<int8_t>(Result);
+					m_Table[Slot].m_Key = Key;
+					m_Table[Slot].m_Result = static_cast<int8_t>(Result);
+					m_Table[Slot].m_Valid = 1;
 					break;
 				}
 				Slot = (Slot + 1) & m_TableMask;
@@ -820,275 +700,10 @@ private:
 	}
 };
 
-struct CRolloutResult
-{
-	double m_Value = 0.0;
-	int m_Depth = 0;
-	bool m_BudgetHit = false;
-};
-
-double ExplainTruncation(const CSimPosition &Position, bool Expert);
-
-// Weighted average of one root candidate over sampled worlds.
-struct CCandidateValue
-{
-	double m_Sum = 0.0;
-	double m_WeightSum = 0.0;
-	int m_Count = 0;
-	// Weighted mean; missing coverage is never treated as a measured zero.
-	double Mean() const { return m_Count > 0 && m_WeightSum > 0.0 ? m_Sum / m_WeightSum : -1e9; }
-};
-double ExplainTruncation(const CSimPosition &Position, bool Expert)
-{
-	if(Position.m_LandlordSeat < 0)
-		return 0.0;
-	if(Position.m_WinnerSeat >= 0)
-		return Position.m_WinnerSeat == Position.m_LandlordSeat ? 1.0 : -1.0;
-
-	const int LandlordSeat = Position.m_LandlordSeat;
-	const int LandlordPlays = EstimatePlays(Position.m_aCounts[LandlordSeat]);
-	int FarmerMinPlays = 99;
-	int FarmerMinCards = 0;
-	int FarmerTotalCards = 0;
-	double FarmerControl = 0.0;
-	for(int Seat = 0; Seat < Position.m_SeatCount; Seat++)
-	{
-		if(Seat == LandlordSeat)
-			continue;
-		const int Plays = EstimatePlays(Position.m_aCounts[Seat]);
-		if(Plays < FarmerMinPlays)
-		{
-			FarmerMinPlays = Plays;
-			FarmerMinCards = HandCards(Position, Seat);
-		}
-		FarmerTotalCards += HandCards(Position, Seat);
-		FarmerControl += HandControl(Position.m_aCounts[Seat]);
-	}
-	const double LandlordControl = HandControl(Position.m_aCounts[LandlordSeat]);
-	double Value = static_cast<double>(FarmerMinPlays - LandlordPlays) / 5.0;
-	if(Expert)
-	{
-		Value += 0.16 * (LandlordControl - FarmerControl);
-		if(Position.m_LastPlaySeat >= 0)
-		{
-			const bool LeaderIsLandlord = Position.m_LastPlaySeat == LandlordSeat;
-			Value += LeaderIsLandlord ? 0.12 : -0.12;
-		}
-		if(FarmerMinCards > 0 && FarmerMinCards <= 2)
-			Value -= 0.18;
-		if(LandlordPlays <= 1)
-			Value += 0.15;
-		Value -= 0.012 * static_cast<double>(FarmerTotalCards);
-	}
-	else
-	{
-		if(FarmerMinCards > 0 && FarmerMinCards <= 2)
-			Value -= 0.12;
-	}
-	return std::max(-0.99, std::min(0.99, Value));
-}
-
-double QualityOfCounts(const int *pCounts)
-{
-	if(TotalFromCounts(pCounts) == 0)
-		return 100.0;
-	return -2.1 * static_cast<double>(EstimatePlays(pCounts)) -
-		0.08 * static_cast<double>(TotalFromCounts(pCounts)) -
-		0.22 * HandControl(pCounts);
-}
-
-double MoveStructurePenalty(const int *pBefore, const int *pAfter, const SMove &Move, bool UrgentOpponent,
-	bool MateWinning)
-{
-	if(Move.m_Pass)
-		return 0.0;
-	double Penalty = 0.0;
-	const bool Bomb = Move.m_Shape.m_Combination == COMBO_BOMB;
-	const bool Rocket = Move.m_Shape.m_Combination == COMBO_ROCKET;
-	if(Bomb || Rocket)
-	{
-		if(!UrgentOpponent && !MateWinning && Move.m_Shape.m_Cards < TotalFromCounts(pBefore) &&
-			TotalFromCounts(pAfter) > 1)
-			Penalty -= Bomb ? 4.8 : 5.5;
-	}
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-	{
-		const int Before = pBefore[Rank];
-		const int After = pAfter[Rank];
-		if(Before == 4 && After > 0)
-			Penalty -= 2.4;
-		else if(Before == 3 && After == 2)
-			Penalty -= 0.7;
-		else if(Before == 3 && After == 1)
-			Penalty -= 1.2;
-		else if(Before == 2 && After == 1)
-			Penalty -= 0.35;
-		if(Before == 2 && After == 0 && Move.m_Shape.m_Combination == COMBO_SINGLE)
-			Penalty -= 0.5;
-	}
-	if(pBefore[RANK_BLACK_JOKER] > 0 && pBefore[RANK_RED_JOKER] > 0)
-	{
-		if((pAfter[RANK_BLACK_JOKER] == 0) != (pAfter[RANK_RED_JOKER] == 0))
-			Penalty -= 3.5;
-	}
-	return Penalty;
-}
-
-SMove SelectPolicyMove(CSimPosition &Position, int Seat, CExpertPrng &Rng, double Noise, bool Expert)
-{
-	std::vector<SMove> Moves;
-	GenerateMoves(Position, Seat, Moves, false);
-	std::vector<SMove> Options;
-	Options.reserve(Moves.size() + 1);
-	for(const SMove &Move : Moves)
-		Options.push_back(Move);
-	const bool RoundOpen = Position.m_RoundOpen;
-	if(!RoundOpen)
-	{
-		SMove Pass;
-		Pass.m_Pass = true;
-		Options.push_back(Pass);
-	}
-	const int *pCurrent = Position.m_aCounts[Seat];
-	const int CurrentCards = HandCards(Position, Seat);
-	const int LandlordSeat = Position.m_LandlordSeat;
-
-	int AnyOpponentMin = 99;
-	int MateCards = 99;
-	for(int Other = 0; Other < Position.m_SeatCount; Other++)
-	{
-		if(Other == Seat)
-			continue;
-		const int Cards = HandCards(Position, Other);
-		if(IsTeammate(Other, Seat, LandlordSeat))
-			MateCards = std::min(MateCards, Cards);
-		else
-			AnyOpponentMin = std::min(AnyOpponentMin, Cards);
-	}
-	const bool OpponentUrgent = AnyOpponentMin <= 2;
-	const bool OpponentOne = AnyOpponentMin == 1;
-	const bool MateLeads = !RoundOpen && Position.m_LastPlaySeat >= 0 &&
-		IsTeammate(Position.m_LastPlaySeat, Seat, LandlordSeat);
-	const bool MateWinning = MateLeads && (MateCards <= 5);
-
-	double BestScore = -1e18;
-	const SMove *pBest = nullptr;
-	for(const SMove &Move : Options)
-	{
-		int aAfter[RANK_COUNT];
-		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-			aAfter[Rank] = pCurrent[Rank] - Move.m_aRemove[Rank];
-		if(Move.m_Pass)
-		{
-			double Score = QualityOfCounts(pCurrent);
-			Score += RoundOpen ? -100.0 : 0.0;
-			Score -= OpponentUrgent ? 4.5 : 0.85;
-			if(MateLeads)
-				Score += MateWinning ? 3.5 : 1.1;
-			if(MateCards <= 2)
-				Score += 2.0;
-			if(Noise > 0.0)
-				Score += Noise * (Rng.Unit() - 0.5) * 0.9;
-			if(Score > BestScore)
-			{
-				BestScore = Score;
-				pBest = &Move;
-			}
-			continue;
-		}
-		const bool WinsNow = Move.m_Shape.m_Cards == CurrentCards;
-		double Score = QualityOfCounts(aAfter);
-		if(WinsNow)
-			Score += 100.0;
-		else
-		{
-			Score += 0.75; // Tempo: making a play gains the lead if uncontested.
-			Score += MoveStructurePenalty(pCurrent, aAfter, Move, OpponentUrgent, MateWinning);
-			if(MateLeads && MateWinning && !WinsNow)
-				Score -= 2.6;
-			if(MateLeads && !MateWinning && !WinsNow)
-				Score -= 0.35;
-			if(OpponentUrgent)
-				Score += 1.8;
-			if(OpponentOne && Move.m_Shape.m_Combination == COMBO_SINGLE &&
-				Move.m_Shape.m_MainRank < RANK_TWO)
-				Score -= 2.2;
-			if(Expert && RoundOpen && MateCards <= 2 && Move.m_Shape.m_Combination != COMBO_SINGLE &&
-				Move.m_Shape.m_Combination != COMBO_PAIR && Move.m_Shape.m_Cards < TotalFromCounts(pCurrent))
-				Score -= 0.25;
-		}
-		Score -= 0.025 * Move.m_Shape.m_MainRank;
-		if(Noise > 0.0)
-			Score += Noise * (Rng.Unit() - 0.5) * 1.2;
-		if(Score > BestScore)
-		{
-			BestScore = Score;
-			pBest = &Move;
-		}
-	}
-	if(pBest == nullptr)
-	{
-		SMove Pass;
-		Pass.m_Pass = true;
-		return Pass;
-	}
-	SMove Chosen = *pBest;
-	ApplySimMove(Position, Seat, Chosen);
-	return Chosen;
-}
-
-CRolloutResult RunExpertRollout(CSimPosition Position, CExpertPrng &Rng, int OurSeat, int MaxDepth,
-	double Noise, int NodeBudget, int &Nodes, CExactSolver *pSolver, uint64_t CommonSeed = 0)
-{
-	CRolloutResult Result;
-	int Depth = 0;
-	while(Position.m_WinnerSeat < 0 && Depth < MaxDepth)
-	{
-		if(pSolver != nullptr && TotalCards(Position) <= EXACT_CARDS_LIMIT)
-		{
-			const int Exact = pSolver->Solve(Position, NodeBudget);
-			if(Exact != UNKNOWN)
-			{
-				Result.m_Value = OurSeat == Position.m_LandlordSeat ? static_cast<double>(Exact) : -static_cast<double>(Exact);
-				Result.m_Depth = Depth;
-				Result.m_BudgetHit = false;
-				return Result;
-			}
-		}
-		if(Nodes >= NodeBudget)
-		{
-			Result.m_BudgetHit = true;
-			break;
-		}
-		const int Seat = Position.m_CurrentSeat;
-		if(Noise > 0.0 && CommonSeed != 0)
-		{
-			// Common random numbers: every root candidate evaluated in the
-			// same (world, playout) stream sees the same policy perturbation at
-			// the same ply and seat, so candidate differences are not inflated
-			// by unrelated RNG draws.
-			CExpertPrng PlyRng(MixSeed(CommonSeed,
-				static_cast<uint64_t>(Depth) * 131 + static_cast<uint64_t>(Seat) * 17 + 1));
-			SelectPolicyMove(Position, Seat, PlyRng, Noise, true);
-		}
-		else
-		{
-			SelectPolicyMove(Position, Seat, Rng, Noise, true);
-		}
-		Nodes++;
-		Depth++;
-	}
-	double Value = ExplainTruncation(Position, true);
-	if(OurSeat != Position.m_LandlordSeat)
-		Value = -Value;
-	Result.m_Value = Value;
-	Result.m_Depth = Depth;
-	return Result;
-}
-
 struct CWorld
 {
 	int m_aCounts[MAX_SEATS][RANK_COUNT] = {};
+	CCardList m_aHands[MAX_SEATS];
 	double m_Weight = 1.0;
 };
 
@@ -1104,10 +719,7 @@ bool IsSeatPublic(const CBotObservation &Observation, int Seat)
 		static_cast<int>(Observation.m_aPublicHands[Seat].size()) == Observation.m_aHandCounts[Seat];
 }
 
-// Builds the unseen card pool for a sampled world. Revealed opponents are
-// removed from the pool and copied verbatim into every world; their hand count
-// is therefore never added to the sample total. An unrevealed landlord keeps
-// any still-unplayed public bottom cards pinned to its own seat.
+// Reconstructs the unseen card pool from public facts only.
 bool BuildUnseenPoolExpert(const CBotObservation &Observation, CCardList &Pool)
 {
 	CCardList Remaining = StandardDeck();
@@ -1139,18 +751,12 @@ bool BuildUnseenPoolExpert(const CBotObservation &Observation, CCardList &Pool)
 		int SampleCount = Observation.m_aHandCounts[Seat];
 		if(IsSeatPublic(Observation, Seat))
 		{
-			// A revealed seat's entire hand is already removed from the pool
-			// below and is copied verbatim into every world. It must not be
-			// sampled a second time from the remaining cards.
 			for(const CCard &Card : Observation.m_aPublicHands[Seat])
 				RemoveExact(Card);
 			SampleCount = 0;
 		}
 		else if(Seat == Observation.m_LandlordSeat && Observation.m_BottomPublic)
 		{
-			// Bottom cards are public facts and belong to the landlord. Pin any
-			// still-unplayed bottom card to the landlord instead of sampling it
-			// into a farmer hand.
 			for(const CCard &Card : Observation.m_BottomCards)
 			{
 				if(RemoveExact(Card))
@@ -1167,20 +773,72 @@ bool BuildUnseenPoolExpert(const CBotObservation &Observation, CCardList &Pool)
 	return true;
 }
 
-bool AssignWorldExpert(const CBotObservation &Observation, const CCardList &Pool, CExpertPrng &Rng, CWorld &World)
+void GetOtherSeatsOrdered(const CBotObservation &Observation, int &Other1, int &Other2)
 {
-	CCardList Shuffled = Pool;
-	ShuffleAny(Shuffled, Rng);
-	size_t Index = 0;
-	for(int Offset = 1; Offset < Observation.m_SeatCount; Offset++)
+	const int L = Observation.m_LandlordSeat >= 0 ? Observation.m_LandlordSeat : 0;
+	const int LDown = (L + 1) % Observation.m_SeatCount;
+	const int LUp = (L + 2) % Observation.m_SeatCount;
+	if(Observation.m_Seat == L)
 	{
-		const int Seat = (Observation.m_Seat + Offset) % Observation.m_SeatCount;
+		Other1 = LDown;
+		Other2 = LUp;
+	}
+	else if(Observation.m_Seat == LDown)
+	{
+		Other1 = L;
+		Other2 = LUp;
+	}
+	else
+	{
+		Other1 = L;
+		Other2 = LDown;
+	}
+}
+
+double ExpectedCountFromBelief54(const float *pBel54, int Rank)
+{
+	if(!pBel54)
+		return 0.5;
+	if(Rank < 13)
+	{
+		double Sum = 0.0;
+		for(int K = 0; K < 4; K++)
+			Sum += static_cast<double>(pBel54[Rank * 4 + K]);
+		return Sum;
+	}
+	return static_cast<double>(pBel54[Rank == RANK_BLACK_JOKER ? 52 : 53]);
+}
+
+// Assigns unseen cards to the two other seats respecting revealed hands,
+// unplayed bottom cards pinned to the landlord, exact hand counts, and optional
+// neural belief probabilities (DouZero+ belief head).
+bool AssignWorldBelief(const CBotObservation &Observation, const CCardList &Pool,
+	const float *pBelief108, CExpertPrng &Rng, CWorld &World)
+{
+	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
+	{
+		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+			World.m_aCounts[Seat][Rank] = 0;
+		World.m_aHands[Seat].clear();
+	}
+	World.m_aHands[Observation.m_Seat] = Observation.m_Hand;
+	for(const CCard &Card : Observation.m_Hand)
+		World.m_aCounts[Observation.m_Seat][Card.m_Rank]++;
+
+	int Other1 = -1;
+	int Other2 = -1;
+	GetOtherSeatsOrdered(Observation, Other1, Other2);
+	int aNeed[2] = {0, 0};
+	const int aTargets[2] = {Other1, Other2};
+	for(int k = 0; k < 2; k++)
+	{
+		const int Seat = aTargets[k];
 		if(IsSeatPublic(Observation, Seat))
 		{
-			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-				World.m_aCounts[Seat][Rank] = 0;
+			World.m_aHands[Seat] = Observation.m_aPublicHands[Seat];
 			for(const CCard &Card : Observation.m_aPublicHands[Seat])
 				World.m_aCounts[Seat][Card.m_Rank]++;
+			aNeed[k] = 0;
 			continue;
 		}
 		int Count = Observation.m_aHandCounts[Seat];
@@ -1188,8 +846,6 @@ bool AssignWorldExpert(const CBotObservation &Observation, const CCardList &Pool
 			return false;
 		if(Seat == Observation.m_LandlordSeat && Observation.m_BottomPublic)
 		{
-			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-				World.m_aCounts[Seat][Rank] = 0;
 			for(const CCard &Card : Observation.m_BottomCards)
 			{
 				bool Played = false;
@@ -1205,26 +861,85 @@ bool AssignWorldExpert(const CBotObservation &Observation, const CCardList &Pool
 				}
 				if(Played)
 					continue;
+				World.m_aHands[Seat].push_back(Card);
 				World.m_aCounts[Seat][Card.m_Rank]++;
 				Count--;
 			}
 		}
+		if(Count < 0)
+			return false;
+		aNeed[k] = Count;
+	}
+	if(aNeed[0] + aNeed[1] != static_cast<int>(Pool.size()))
+		return false;
+
+	CCardList Shuffled = Pool;
+	ShuffleAny(Shuffled, Rng);
+	int Rem0 = aNeed[0];
+	int Rem1 = aNeed[1];
+	for(const CCard &Card : Shuffled)
+	{
+		int Pick = 0;
+		if(Rem0 == 0)
+			Pick = 1;
+		else if(Rem1 == 0)
+			Pick = 0;
+		else if(pBelief108 != nullptr)
+		{
+			const double E0 = ExpectedCountFromBelief54(pBelief108, Card.m_Rank);
+			const double E1 = ExpectedCountFromBelief54(pBelief108 + 54, Card.m_Rank);
+			const double W0 = (E0 + 0.20) * static_cast<double>(Rem0);
+			const double W1 = (E1 + 0.20) * static_cast<double>(Rem1);
+			const double P0 = W0 / (W0 + W1);
+			Pick = Rng.Unit() < P0 ? 0 : 1;
+		}
 		else
 		{
-			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-				World.m_aCounts[Seat][Rank] = 0;
+			const double P0 = static_cast<double>(Rem0) / static_cast<double>(Rem0 + Rem1);
+			Pick = Rng.Unit() < P0 ? 0 : 1;
 		}
-		if(Count < 0 || Index + static_cast<size_t>(Count) > Shuffled.size())
-			return false;
-		for(int Card = 0; Card < Count; Card++)
-			World.m_aCounts[Seat][Shuffled[Index + Card].m_Rank]++;
-		Index += static_cast<size_t>(Count);
+		const int Seat = aTargets[Pick];
+		World.m_aHands[Seat].push_back(Card);
+		World.m_aCounts[Seat][Card.m_Rank]++;
+		if(Pick == 0)
+			Rem0--;
+		else
+			Rem1--;
 	}
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-		World.m_aCounts[Observation.m_Seat][Rank] = 0;
-	for(const CCard &Card : Observation.m_Hand)
-		World.m_aCounts[Observation.m_Seat][Card.m_Rank]++;
-	return Index == Shuffled.size();
+	for(int k = 0; k < 2; k++)
+		SortCards(World.m_aHands[aTargets[k]]);
+	return Rem0 == 0 && Rem1 == 0;
+}
+
+double BeliefWorldWeight(const CBotObservation &Observation, const CWorld &World, const float *pBelief108)
+{
+	if(!pBelief108)
+		return 1.0;
+	int Other1 = -1;
+	int Other2 = -1;
+	GetOtherSeatsOrdered(Observation, Other1, Other2);
+	double LogProb = 0.0;
+	const int aTargets[2] = {Other1, Other2};
+	for(int k = 0; k < 2; k++)
+	{
+		const float *pB = pBelief108 + k * 54;
+		const int *pC = World.m_aCounts[aTargets[k]];
+		for(int R = 0; R < 13; R++)
+		{
+			for(int Slot = 0; Slot < 4; Slot++)
+			{
+				const double P = std::max(0.03, std::min(0.97, static_cast<double>(pB[R * 4 + Slot])));
+				LogProb += (pC[R] > Slot) ? std::log(P) : std::log(1.0 - P);
+			}
+		}
+		for(int J = 0; J < 2; J++)
+		{
+			const double P = std::max(0.03, std::min(0.97, static_cast<double>(pB[52 + J])));
+			LogProb += (pC[RANK_BLACK_JOKER + J] > 0) ? std::log(P) : std::log(1.0 - P);
+		}
+	}
+	// Tempered likelihood keeps world weights smooth and non-degenerate.
+	return std::exp(std::max(-20.0, std::min(20.0, LogProb * 0.12)));
 }
 
 struct CHistoryContext
@@ -1430,75 +1145,6 @@ bool WorldMatchesHistoryStrict(const CBotObservation &Observation, const CWorld 
 	return true;
 }
 
-// Soft Bayesian compatibility with public bidding, robbing, revealing and
-// doubling actions. It never hard-rejects a world: in a real table a human may
-// bid or double for reasons outside this heuristic, so these act as prior
-// weights only.
-double WorldActionLikelihood(const CBotObservation &Observation, const CWorld &World,
-	int aInitial[MAX_SEATS][RANK_COUNT])
-{
-	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
-		for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-			aInitial[Seat][Rank] = Seat < Observation.m_SeatCount ? World.m_aCounts[Seat][Rank] : 0;
-	for(const CActionRecord &Record : Observation.m_aHistory)
-	{
-		if(Record.m_Type == EActionType::PLAY && Record.m_Seat >= 0 && Record.m_Seat < Observation.m_SeatCount)
-		{
-			for(const CCard &Card : Record.m_Cards)
-				aInitial[Record.m_Seat][Card.m_Rank]++;
-		}
-	}
-	// The landlord received the bottom three cards after bidding/robbing; strip
-	// them to recover the 17-card hand that was bid with.
-	if(Observation.m_LandlordSeat >= 0 && Observation.m_LandlordSeat < Observation.m_SeatCount &&
-		Observation.m_BottomPublic)
-	{
-		for(const CCard &Card : Observation.m_BottomCards)
-			aInitial[Observation.m_LandlordSeat][Card.m_Rank] =
-				std::max(0, aInitial[Observation.m_LandlordSeat][Card.m_Rank] - 1);
-	}
-	double Weight = 1.0;
-	int HighestBid = 0;
-	for(const CActionRecord &Record : Observation.m_aHistory)
-	{
-		if(Record.m_Seat < 0 || Record.m_Seat >= Observation.m_SeatCount || Record.m_Seat == Observation.m_Seat)
-			continue;
-		const int *pHand = aInitial[Record.m_Seat];
-		const int Strength = HandStrengthFromCounts(pHand);
-		if(Record.m_Type == EActionType::BID)
-		{
-			int Desired = 0;
-			if(Strength >= 28)
-				Desired = 3;
-			else if(Strength >= 22)
-				Desired = 2;
-			else if(Strength >= 16)
-				Desired = 1;
-			const int Expected = Desired > HighestBid ? Desired : 0;
-			Weight *= Expected == Record.m_Value ? 1.0 : 0.45;
-		}
-		else if(Record.m_Type == EActionType::ROB || Record.m_Type == EActionType::DECLINE_ROB)
-		{
-			const bool Expected = Observation.m_RobEnabled && Strength >= 26;
-			const bool Observed = Record.m_Type == EActionType::ROB;
-			Weight *= Expected == Observed ? 1.0 : 0.4;
-		}
-		else if(Record.m_Type == EActionType::REVEAL)
-		{
-			const bool Possible = Strength >= 30;
-			Weight *= Possible ? 1.15 : 0.25;
-		}
-		else if(Record.m_Type == EActionType::DOUBLE)
-		{
-			if(Record.m_Seat != Observation.m_LandlordSeat)
-				Weight *= Strength >= 24 ? 1.15 : 0.25;
-		}
-		if(Record.m_Type == EActionType::BID)
-			HighestBid = std::max(HighestBid, Record.m_Value);
-	}
-	return Weight;
-}
-
 CSimPosition MakeSimPositionExpert(const CBotObservation &Observation, const CWorld &World)
 {
 	CSimPosition Position;
@@ -1528,27 +1174,7 @@ CSimPosition MakeSimPositionExpert(const CBotObservation &Observation, const CWo
 	return Position;
 }
 
-double QuickCandidateScreenScore(const CBotObservation &Observation, const SMove &Move)
-{
-	int aAfter[RANK_COUNT];
-	int aCurrent[RANK_COUNT] = {};
-	for(const CCard &Card : Observation.m_Hand)
-		aCurrent[Card.m_Rank]++;
-	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-		aAfter[Rank] = aCurrent[Rank] - Move.m_aRemove[Rank];
-	if(Move.m_Pass)
-		return QualityOfCounts(aCurrent) - 0.35;
-	const int CardsNow = static_cast<int>(Observation.m_Hand.size());
-	double Score = QualityOfCounts(aAfter);
-	if(Move.m_Shape.m_Cards == CardsNow)
-		Score += 100.0;
-	if(Move.m_Shape.m_Combination == COMBO_BOMB || Move.m_Shape.m_Combination == COMBO_ROCKET)
-		Score -= 1.2;
-	Score -= 0.02 * Move.m_Shape.m_MainRank;
-	return Score;
-}
-
-std::vector<SMove> BuildExpertRootCandidates(const CBotObservation &Observation)
+std::vector<SMove> BuildUniqueRootCandidates(const CBotObservation &Observation)
 {
 	std::vector<SMove> Candidates;
 	const CPlay Previous = Observation.m_RoundOpen ? CPlay() : Observation.m_LastPlay;
@@ -1566,16 +1192,7 @@ std::vector<SMove> BuildExpertRootCandidates(const CBotObservation &Observation)
 				Existing.m_Shape.m_WingSize != Move.m_Shape.m_WingSize ||
 				Existing.m_Shape.m_Cards != Move.m_Shape.m_Cards)
 				continue;
-			bool Same = true;
-			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-			{
-				if(Existing.m_aRemove[Rank] != Move.m_aRemove[Rank])
-				{
-					Same = false;
-					break;
-				}
-			}
-			if(Same)
+			if(Existing.m_aRemove == Move.m_aRemove)
 				return;
 		}
 		Candidates.push_back(Move);
@@ -1597,30 +1214,6 @@ std::vector<SMove> BuildExpertRootCandidates(const CBotObservation &Observation)
 	return Candidates;
 }
 
-SMove FallbackCandidate(const CBotObservation &Observation, const std::vector<SMove> &Candidates, bool &pHasAction)
-{
-	pHasAction = false;
-	if(!Candidates.empty())
-	{
-		int Best = 0;
-		double BestScore = -1e18;
-		for(size_t Index = 0; Index < Candidates.size(); Index++)
-		{
-			const double Score = QuickCandidateScreenScore(Observation, Candidates[Index]);
-			if(Score > BestScore)
-			{
-				BestScore = Score;
-				Best = static_cast<int>(Index);
-			}
-		}
-		pHasAction = true;
-		return Candidates[Best];
-	}
-	SMove Pass;
-	Pass.m_Pass = true;
-	return Pass;
-}
-
 CAction BuildPlayAction(const CBotObservation &Observation, const SMove &Move, const CCardList &Hand)
 {
 	CAction Action;
@@ -1628,7 +1221,6 @@ CAction BuildPlayAction(const CBotObservation &Observation, const SMove &Move, c
 	Action.m_Type = Move.m_Pass ? EActionType::PASS : EActionType::PLAY;
 	if(Move.m_Pass)
 		return Action;
-	// Convert rank removals back to concrete cards from the observed hand.
 	CCardList Remaining = Hand;
 	for(int Rank = 0; Rank < RANK_COUNT; Rank++)
 	{
@@ -1656,21 +1248,21 @@ CAction BuildPlayAction(const CBotObservation &Observation, const SMove &Move, c
 	return Action;
 }
 
-bool SampleExpertWorlds(const CBotObservation &Observation, const CBotSearchSettings &Settings,
-	uint64_t Seed, std::vector<CWorld> &Worlds, int &Rejected)
+bool SampleBeliefWorlds(const CBotObservation &Observation, const CBotSearchSettings &Settings,
+	uint64_t Seed, const float *pBelief108, std::vector<CWorld> &Worlds, int &Rejected)
 {
 	Worlds.clear();
 	Rejected = 0;
 	CCardList Pool;
 	if(!BuildUnseenPoolExpert(Observation, Pool))
 		return false;
-	const int DesiredWorlds = Settings.m_Worlds;
-	const int Attempts = std::max(DesiredWorlds * 8, DesiredWorlds + 8);
+	const int DesiredWorlds = std::max(1, Settings.m_Worlds);
+	const int Attempts = std::max(DesiredWorlds * 6, DesiredWorlds + 6);
 	for(int Attempt = 0; Attempt < Attempts && static_cast<int>(Worlds.size()) < DesiredWorlds; Attempt++)
 	{
 		CExpertPrng Rng(MixSeed(MixSeed(Seed, static_cast<uint64_t>(Attempt) + 1), 0x5EED));
 		CWorld World;
-		if(!AssignWorldExpert(Observation, Pool, Rng, World))
+		if(!AssignWorldBelief(Observation, Pool, pBelief108, Rng, World))
 		{
 			Rejected++;
 			continue;
@@ -1681,17 +1273,12 @@ bool SampleExpertWorlds(const CBotObservation &Observation, const CBotSearchSett
 			Rejected++;
 			continue;
 		}
-		int aInitial[MAX_SEATS][RANK_COUNT] = {};
-		double Weight = WorldActionLikelihood(Observation, World, aInitial);
+		double Weight = BeliefWorldWeight(Observation, World, pBelief108);
 		if(Settings.m_PassImpliesNoBeat)
 			Weight *= std::pow(0.72, static_cast<double>(std::min(PassContradictions, 6)));
-		if(Weight <= 0.0)
-			Weight = 1e-6;
-		World.m_Weight = Weight;
-		Worlds.push_back(World);
+		World.m_Weight = std::max(1e-6, Weight);
+		Worlds.push_back(std::move(World));
 	}
-	// Keep the most likely worlds. The likelihood is soft, so unlikely human
-	// actions lower a world's rank without making it impossible.
 	std::stable_sort(Worlds.begin(), Worlds.end(), [](const CWorld &Left, const CWorld &Right) {
 		return Left.m_Weight > Right.m_Weight;
 	});
@@ -1702,11 +1289,11 @@ bool SampleExpertWorlds(const CBotObservation &Observation, const CBotSearchSett
 
 } // namespace
 
-CBotDecision ChooseExpertAction(const CBotObservation &Observation, const CBotSearchSettings &Settings,
-	uint64_t Seed)
+CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLevel Level,
+	const CBotSearchSettings &Settings, uint64_t Seed)
 {
 	CBotDecision Decision;
-	Decision.m_Level = EBotLevel::EXPERT;
+	Decision.m_Level = Level;
 	Decision.m_Action.m_Seat = Observation.m_Seat;
 	Decision.m_Action.m_Type = EActionType::PASS;
 
@@ -1725,473 +1312,339 @@ CBotDecision ChooseExpertAction(const CBotObservation &Observation, const CBotSe
 		return Decision;
 	}
 
-	const std::vector<SMove> Candidates = BuildExpertRootCandidates(Observation);
-	Decision.m_Candidates = static_cast<int>(Candidates.size());
-	bool HasFallback = false;
-	const SMove Fallback = FallbackCandidate(Observation, Candidates, HasFallback);
-	if(!HasFallback)
+	const std::vector<SMove> Candidates = BuildUniqueRootCandidates(Observation);
+	const int CandidateCount = static_cast<int>(Candidates.size());
+	Decision.m_Candidates = CandidateCount;
+	if(CandidateCount == 0)
 	{
-		Decision.m_Action = BuildPlayAction(Observation, Fallback, Observation.m_Hand);
 		Decision.m_FellBack = true;
 		Decision.m_FallbackReason = EBotFallbackReason::NO_CANDIDATES;
 		return Decision;
 	}
 
-	const std::shared_ptr<const CBotNeuralModel> pModel = GetGlobalExpertModel();
-	if(pModel)
+	// Minimal safe legal move when model or public counts are invalid (no heuristic AI).
+	const int HandCardsNow = static_cast<int>(Observation.m_Hand.size());
+	auto SafeLegalIndex = [&]() -> int {
+		for(int i = 0; i < CandidateCount; i++)
+		{
+			if(!Candidates[i].m_Pass && Candidates[i].m_Shape.m_Cards == HandCardsNow)
+				return i;
+		}
+		if(!Observation.m_RoundOpen)
+		{
+			for(int i = 0; i < CandidateCount; i++)
+				if(Candidates[i].m_Pass)
+					return i;
+		}
+		return 0;
+	};
+
+	int TotalRem = 0;
+	for(int Seat = 0; Seat < Observation.m_SeatCount; Seat++)
+		TotalRem += std::max(0, Observation.m_aHandCounts[Seat]);
+
+	auto FinishNeural = [&](int BestIndex, double Value, int Nodes, int Simulations, int Worlds, int Rejected, bool UsedSearch) {
+		Decision.m_Action = BuildPlayAction(Observation, Candidates[BestIndex], Observation.m_Hand);
+		Decision.m_Value = Value;
+		Decision.m_Nodes = std::min(Settings.m_NodeBudget, std::max(1, Nodes));
+		Decision.m_Simulations = std::max(1, Simulations);
+		Decision.m_Worlds = std::max(1, Worlds);
+		Decision.m_RejectedWorlds = Rejected;
+		Decision.m_MaxDepthReached = TotalRem;
+		Decision.m_UsedSearch = UsedSearch;
+		Decision.m_Coverage = UsedSearch ? 1.0 : -1.0;
+		Decision.m_FellBack = false;
+		Decision.m_FallbackReason = EBotFallbackReason::NONE;
+		return Decision;
+	};
+
+	CCardList UnseenPool;
+	if(!BuildUnseenPoolExpert(Observation, UnseenPool))
 	{
-		CCardList UnseenPool;
-		if(!BuildUnseenPoolExpert(Observation, UnseenPool))
-		{
-			Decision.m_Action = BuildPlayAction(Observation, Fallback, Observation.m_Hand);
-			Decision.m_FellBack = true;
-			Decision.m_FallbackReason = EBotFallbackReason::UNSEEN_POOL_FAILED;
-			return Decision;
-		}
-		const int CandidateCount = static_cast<int>(Candidates.size());
-		const int HandCards = static_cast<int>(Observation.m_Hand.size());
-		int TotalRem = 0;
-		for(int Seat = 0; Seat < Observation.m_SeatCount; Seat++)
-			TotalRem += std::max(0, Observation.m_aHandCounts[Seat]);
-		auto FinishNeural = [&](int BestIndex, double Value, int Nodes, int Simulations, int Worlds, int Rejected) {
-			Decision.m_Action = BuildPlayAction(Observation, Candidates[BestIndex], Observation.m_Hand);
-			Decision.m_Value = Value;
-			Decision.m_Nodes = std::min(Settings.m_NodeBudget, std::max(1, Nodes));
-			Decision.m_Simulations = std::max(1, Simulations);
-			Decision.m_Worlds = std::max(1, Worlds);
-			Decision.m_RejectedWorlds = Rejected;
-			Decision.m_MaxDepthReached = TotalRem;
-			Decision.m_UsedSearch = true;
-			Decision.m_Coverage = 1.0;
-			Decision.m_FellBack = false;
-			Decision.m_FallbackReason = EBotFallbackReason::NONE;
-			return Decision;
-		};
-		// Immediate one-play win shortcut.
-		for(int Index = 0; Index < CandidateCount; Index++)
-		{
-			if(!Candidates[Index].m_Pass && Candidates[Index].m_Shape.m_Cards == HandCards)
-				return FinishNeural(Index, 1.0, 1, 1, 1, 0);
-		}
-		if(CandidateCount == 1)
-			return FinishNeural(0, 0.0, 1, 1, 1, 0);
-
-		std::vector<CPlay> CandidatePlays(CandidateCount);
-		std::vector<char> CandidateIsPass(CandidateCount, 0);
-		for(int Index = 0; Index < CandidateCount; Index++)
-		{
-			if(Candidates[Index].m_Pass)
-			{
-				CandidateIsPass[Index] = 1;
-				continue;
-			}
-			const CAction PlayAction = BuildPlayAction(Observation, Candidates[Index], Observation.m_Hand);
-			if(PlayAction.m_Type == EActionType::PLAY)
-			{
-				CandidatePlays[Index] = EvaluatePlay(PlayAction.m_Cards);
-				CandidateIsPass[Index] = 0;
-			}
-			else
-			{
-				CandidateIsPass[Index] = 1;
-			}
-		}
-		std::vector<SNeuralActionEval> Evals;
-		if(pModel->EvaluateObservation(Observation, CandidatePlays, CandidateIsPass, Evals))
-		{
-			std::vector<double> NnScores(CandidateCount, 0.0);
-			for(int Index = 0; Index < CandidateCount; Index++)
-				NnScores[Index] = Evals[Index].Score();
-			std::vector<int> Order(CandidateCount);
-			for(int Index = 0; Index < CandidateCount; Index++)
-				Order[Index] = Index;
-			std::stable_sort(Order.begin(), Order.end(), [&](int Left, int Right) {
-				return NnScores[Left] > NnScores[Right];
-			});
-			int BestIdx = Order[0];
-			double BestScore = NnScores[BestIdx];
-			int ExactNodes = 0;
-			int ExactSims = 1;
-			int WorldsUsed = 1;
-			int RejectedWorlds = 0;
-			const int ExactBudget = std::min(Settings.m_NodeBudget, 8000);
-			bool SolvedExactOverlay = false;
-
-			// Exact Overlay 1: zero-hidden-information endgames (revealed landlord
-			// seen from a farmer seat, or both other seats public).
-			const bool ActorIsFarmer = Observation.m_Seat != Observation.m_LandlordSeat;
-			const bool LandlordRevealed = IsSeatPublic(Observation, Observation.m_LandlordSeat);
-			const int OtherA = (Observation.m_Seat + 1) % Observation.m_SeatCount;
-			const int OtherB = (Observation.m_Seat + 2) % Observation.m_SeatCount;
-			const bool BothOthersPublic = IsSeatPublic(Observation, OtherA) && IsSeatPublic(Observation, OtherB);
-			if(Observation.m_SeatCount == 3 && TotalRem <= 14 && ((ActorIsFarmer && LandlordRevealed) || BothOthersPublic))
-			{
-				CWorld ExactWorld;
-				bool ValidExact = true;
-				for(int Seat = 0; Seat < 3; Seat++)
-				{
-					for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-						ExactWorld.m_aCounts[Seat][Rank] = 0;
-					if(Seat == Observation.m_Seat)
-					{
-						for(const CCard &Card : Observation.m_Hand)
-							ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
-					}
-					else if(IsSeatPublic(Observation, Seat))
-					{
-						for(const CCard &Card : Observation.m_aPublicHands[Seat])
-							ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
-					}
-					else
-					{
-						for(const CCard &Card : UnseenPool)
-							ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
-					}
-					int HandTotal = 0;
-					for(int Rank = 0; Rank < RANK_COUNT; Rank++)
-						HandTotal += ExactWorld.m_aCounts[Seat][Rank];
-					if(HandTotal != Observation.m_aHandCounts[Seat])
-					{
-						ValidExact = false;
-						break;
-					}
-				}
-				if(ValidExact)
-				{
-					CExactSolver OverlaySolver(ExactNodes, ExactBudget, 8192);
-					const CSimPosition BasePos = MakeSimPositionExpert(Observation, ExactWorld);
-					for(int Idx : Order)
-					{
-						if(ExactNodes >= ExactBudget)
-							break;
-						CSimPosition Child = BasePos;
-						ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
-						const int LandlordVal = OverlaySolver.Solve(Child, ExactBudget, 14);
-						if(LandlordVal == UNKNOWN)
-							continue;
-						const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
-						ExactSims++;
-						if(ActorVal == 1)
-						{
-							BestIdx = Idx;
-							BestScore = 1.0;
-							SolvedExactOverlay = true;
-							break;
-						}
-					}
-				}
-			}
-
-			// Exact Overlay 2: small unrevealed endgame exact solve over sampled worlds (<= 9 cards).
-			if(!SolvedExactOverlay && TotalRem <= 9 && Settings.m_NodeBudget >= 500)
-			{
-				CBotSearchSettings SmallSettings = Settings;
-				SmallSettings.m_Worlds = std::min(Settings.m_Worlds, 8);
-				std::vector<CWorld> SmallWorlds;
-				int SmallRejected = 0;
-				if(SampleExpertWorlds(Observation, SmallSettings, Seed, SmallWorlds, SmallRejected))
-				{
-					WorldsUsed = static_cast<int>(SmallWorlds.size());
-					RejectedWorlds = SmallRejected;
-					const int K = std::min(CandidateCount, std::min(6, static_cast<int>(Order.size())));
-					const int ExactCap = std::min(Settings.m_NodeBudget, 6000);
-					std::vector<double> ExactWeightSum(K, 0.0);
-					std::vector<double> ExactSum(K, 0.0);
-					int FullSolvedWorlds = 0;
-					// Reuse one L2-friendly transposition table across all worlds
-					// (SExactKey includes all three hands so worlds never collide).
-					CExactSolver WorldSolver(ExactNodes, ExactCap, 4096);
-					for(const CWorld &World : SmallWorlds)
-					{
-						const double W = WorldWeight(World);
-						const CSimPosition BasePos = MakeSimPositionExpert(Observation, World);
-						bool WorldAllSolved = true;
-						std::vector<int> WorldVals(K, 0);
-						for(int c = 0; c < K; c++)
-						{
-							if(ExactNodes >= ExactCap)
-							{
-								WorldAllSolved = false;
-								break;
-							}
-							const int Idx = Order[c];
-							CSimPosition Child = BasePos;
-							ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
-							const int LandlordVal = WorldSolver.Solve(Child, ExactCap, 9);
-							if(LandlordVal == UNKNOWN)
-							{
-								WorldAllSolved = false;
-								break;
-							}
-							const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
-							WorldVals[c] = ActorVal;
-							ExactSims++;
-						}
-						if(WorldAllSolved)
-						{
-							FullSolvedWorlds++;
-							for(int c = 0; c < K; c++)
-							{
-								ExactWeightSum[c] += W;
-								ExactSum[c] += WorldVals[c] * W;
-							}
-						}
-					}
-					if(FullSolvedWorlds > 0 && FullSolvedWorlds >= std::min(4, static_cast<int>(SmallWorlds.size())))
-					{
-						int BlendBestIdx = BestIdx;
-						double BlendBestScore = -1e18;
-						for(int c = 0; c < K; c++)
-						{
-							if(ExactWeightSum[c] <= 0.0)
-								continue;
-							const double ExactMean = ExactSum[c] / ExactWeightSum[c];
-							const double Blend = 0.70 * ExactMean + 0.30 * NnScores[Order[c]];
-							if(Blend > BlendBestScore)
-							{
-								BlendBestScore = Blend;
-								BlendBestIdx = Order[c];
-							}
-						}
-						if(BlendBestScore > -1e17)
-						{
-							BestIdx = BlendBestIdx;
-							BestScore = BlendBestScore;
-						}
-					}
-				}
-			}
-			Decision.m_Candidates = CandidateCount;
-			return FinishNeural(BestIdx, BestScore, ExactNodes, ExactSims, WorldsUsed, RejectedWorlds);
-		}
-	}
-
-	std::vector<CWorld> Worlds;
-	int Rejected = 0;
-	if(!SampleExpertWorlds(Observation, Settings, Seed, Worlds, Rejected))
-	{
-		Decision.m_Action = BuildPlayAction(Observation, Fallback, Observation.m_Hand);
+		Decision.m_Action = BuildPlayAction(Observation, Candidates[SafeLegalIndex()], Observation.m_Hand);
 		Decision.m_FellBack = true;
 		Decision.m_FallbackReason = EBotFallbackReason::UNSEEN_POOL_FAILED;
 		return Decision;
 	}
-	if(Worlds.empty())
+
+	// Immediate one-play win shortcut for all neural tiers.
+	for(int Index = 0; Index < CandidateCount; Index++)
 	{
-		Decision.m_Action = BuildPlayAction(Observation, Fallback, Observation.m_Hand);
-		Decision.m_RejectedWorlds = Rejected;
+		if(!Candidates[Index].m_Pass && Candidates[Index].m_Shape.m_Cards == HandCardsNow)
+			return FinishNeural(Index, 1.0, 1, 1, 1, 0, Level != EBotLevel::BASIC);
+	}
+	if(CandidateCount == 1)
+		return FinishNeural(0, 0.0, 1, 1, 1, 0, Level != EBotLevel::BASIC);
+
+	const std::shared_ptr<const CBotNeuralModel> pModel = GetGlobalExpertModel();
+	if(!pModel)
+	{
+		Decision.m_Action = BuildPlayAction(Observation, Candidates[SafeLegalIndex()], Observation.m_Hand);
 		Decision.m_FellBack = true;
-		Decision.m_FallbackReason = EBotFallbackReason::NO_WORLDS;
+		Decision.m_FallbackReason = EBotFallbackReason::NO_MODEL;
 		return Decision;
 	}
-	Decision.m_Worlds = static_cast<int>(Worlds.size());
-	Decision.m_RejectedWorlds = Rejected;
 
-	const int CandidateCount = static_cast<int>(Candidates.size());
-	std::vector<CCandidateValue> ScreenValues(CandidateCount);
-	int Nodes = 0;
-	int Simulations = 0;
-	int MaxDepthReached = 0;
-	CExactSolver ExactSolver(Nodes, Settings.m_NodeBudget);
-
-	// Stage 1: screen every legal root candidate with a fair share of the
-	// bounded screen budget on world 0. Dividing the remaining budget by the
-	// remaining candidates guarantees that a long candidate list cannot leave
-	// tail candidates (including PASS, low singles/pairs, or bombs) unmeasured.
-	const int ScreenPly = std::min(Settings.m_MaxDepth, 12);
-	const int ScreenBudget = std::max(1, Settings.m_NodeBudget / 3);
-	for(int CandidateIndex = 0; CandidateIndex < CandidateCount && Nodes < ScreenBudget; CandidateIndex++)
-	{
-		const int RemainingCandidates = std::max(1, CandidateCount - CandidateIndex);
-		const int FairShare = std::max(1, (ScreenBudget - Nodes) / RemainingCandidates);
-		const SMove &Candidate = Candidates[CandidateIndex];
-		CExpertPrng Rng(MixSeed(MixSeed(Seed, static_cast<uint64_t>(CandidateIndex) + 1), 0xA11CE));
-		CSimPosition Position = MakeSimPositionExpert(Observation, Worlds[0]);
-		ApplySimMove(Position, Observation.m_Seat, Candidate);
-		const CRolloutResult Result = RunExpertRollout(Position, Rng, Observation.m_Seat,
-			ScreenPly, 0.0, std::min(ScreenBudget, Nodes + FairShare), Nodes, nullptr);
-		const double Weight = WorldWeight(Worlds[0]);
-		ScreenValues[CandidateIndex].m_Sum += Result.m_Value * Weight;
-		ScreenValues[CandidateIndex].m_WeightSum += Weight;
-		ScreenValues[CandidateIndex].m_Count++;
-		Simulations++;
-		MaxDepthReached = std::max(MaxDepthReached, Result.m_Depth);
-	}
-
-	// Keep candidates by the measured screen value. Immediate wins are always
-	// ranked first; heuristic quick scores only break exact ties.
-	std::vector<int> Order(CandidateCount);
-	for(int Index = 0; Index < CandidateCount; Index++)
-		Order[Index] = Index;
-	const int HandCards = static_cast<int>(Observation.m_Hand.size());
-	std::stable_sort(Order.begin(), Order.end(), [&](int Left, int Right) {
-		const bool LeftWin = !Candidates[Left].m_Pass && Candidates[Left].m_Shape.m_Cards == HandCards;
-		const bool RightWin = !Candidates[Right].m_Pass && Candidates[Right].m_Shape.m_Cards == HandCards;
-		if(LeftWin != RightWin)
-			return LeftWin;
-		const double LeftMean = ScreenValues[Left].Mean();
-		const double RightMean = ScreenValues[Right].Mean();
-		if(LeftMean != RightMean)
-			return LeftMean > RightMean;
-		return QuickCandidateScreenScore(Observation, Candidates[Left]) >
-			QuickCandidateScreenScore(Observation, Candidates[Right]);
-	});
-	const int KeepLimit = std::min(CandidateCount, std::max(Settings.m_MaxCandidates, 12));
-	std::vector<int> Keep;
-	Keep.reserve(KeepLimit);
-	std::vector<char> Used(CandidateCount, 0);
-	auto AddKeep = [&](int Index) {
-		if(Index >= 0 && Index < CandidateCount && !Used[Index] && static_cast<int>(Keep.size()) < KeepLimit)
-		{
-			Used[Index] = 1;
-			Keep.push_back(Index);
-		}
-	};
-	// Preserve structural categories even when their screen mean is noisy:
-	// immediate wins, PASS, the lowest single/pair, then one best-measured
-	// representative of every combination still available.
-	for(int Index : Order)
-	{
-		if(!Candidates[Index].m_Pass && Candidates[Index].m_Shape.m_Cards == HandCards)
-			AddKeep(Index);
-	}
+	std::vector<CPlay> CandidatePlays(CandidateCount);
+	std::vector<char> CandidateIsPass(CandidateCount, 0);
+	std::vector<CAction> CandidateActions(CandidateCount);
 	for(int Index = 0; Index < CandidateCount; Index++)
 	{
-		if(Candidates[Index].m_Pass)
+		CandidateActions[Index] = BuildPlayAction(Observation, Candidates[Index], Observation.m_Hand);
+		if(Candidates[Index].m_Pass || CandidateActions[Index].m_Type != EActionType::PLAY)
 		{
-			AddKeep(Index);
-			break;
+			CandidateIsPass[Index] = 1;
 		}
-	}
-	int LowestSingle = -1;
-	int LowestPair = -1;
-	for(int Index = 0; Index < CandidateCount; Index++)
-	{
-		if(Candidates[Index].m_Pass)
-			continue;
-		const ECombination Combination = Candidates[Index].m_Shape.m_Combination;
-		if(Combination == COMBO_SINGLE &&
-			(LowestSingle < 0 ||
-				Candidates[Index].m_Shape.m_MainRank < Candidates[LowestSingle].m_Shape.m_MainRank))
-			LowestSingle = Index;
-		if(Combination == COMBO_PAIR &&
-			(LowestPair < 0 ||
-				Candidates[Index].m_Shape.m_MainRank < Candidates[LowestPair].m_Shape.m_MainRank))
-			LowestPair = Index;
-	}
-	AddKeep(LowestSingle);
-	AddKeep(LowestPair);
-	bool aComboSeen[16] = {};
-	for(int Index : Order)
-	{
-		if(Candidates[Index].m_Pass)
-			continue;
-		const int Combination = static_cast<int>(Candidates[Index].m_Shape.m_Combination);
-		if(Combination <= 0 || Combination >= 16 || aComboSeen[Combination])
-			continue;
-		aComboSeen[Combination] = true;
-		AddKeep(Index);
-	}
-	for(int Index : Order)
-	{
-		if(static_cast<int>(Keep.size()) >= KeepLimit)
-			break;
-		AddKeep(Index);
-	}
-
-	std::vector<CCandidateValue> FinalValues(CandidateCount);
-	const int Playouts = std::max(1, Settings.m_PlayoutsPerWorld);
-	if(!Keep.empty())
-	{
-		const int TotalStreams = static_cast<int>(Worlds.size()) * Playouts;
-		for(int Stream = 0; Stream < TotalStreams && Nodes < Settings.m_NodeBudget; Stream++)
+		else
 		{
-			const int WorldIndex = Stream / Playouts;
-			const int Playout = Stream % Playouts;
-			for(int Offset = 0; Offset < static_cast<int>(Keep.size()) && Nodes < Settings.m_NodeBudget; Offset++)
-			{
-				const int CandidateIndex = Keep[(Offset + Stream) % Keep.size()];
-				const SMove &Candidate = Candidates[CandidateIndex];
-				CExpertPrng Rng(MixSeed(MixSeed(Seed,
-					static_cast<uint64_t>(WorldIndex) * 131 + static_cast<uint64_t>(CandidateIndex) * 17 +
-						static_cast<uint64_t>(Playout) + 1),
-					0xA11CE));
-				// Base stream for common random numbers: depends only on
-				// (world, playout), never on the candidate index.
-				const uint64_t CommonSeed = MixSeed(MixSeed(Seed,
-					static_cast<uint64_t>(WorldIndex) * 131 + static_cast<uint64_t>(Playout) + 1),
-					0xC0FFEE);
-				CSimPosition Position = MakeSimPositionExpert(Observation, Worlds[WorldIndex]);
-				ApplySimMove(Position, Observation.m_Seat, Candidate);
-				const double Noise = Playout == 0 ? 0.0 : 0.22;
-				const CRolloutResult Result = RunExpertRollout(Position, Rng, Observation.m_Seat,
-					Settings.m_MaxDepth, Noise, Settings.m_NodeBudget, Nodes, &ExactSolver, CommonSeed);
-				const double Weight = WorldWeight(Worlds[WorldIndex]);
-				FinalValues[CandidateIndex].m_Sum += Result.m_Value * Weight;
-				FinalValues[CandidateIndex].m_WeightSum += Weight;
-				FinalValues[CandidateIndex].m_Count++;
-				Simulations++;
-				MaxDepthReached = std::max(MaxDepthReached, Result.m_Depth);
-			}
+			CandidatePlays[Index] = EvaluatePlay(CandidateActions[Index].m_Cards);
+			CandidateIsPass[Index] = 0;
 		}
 	}
 
-	int Best = -1;
-	double BestMean = -1e18;
-	for(int CandidateIndex = 0; CandidateIndex < CandidateCount; CandidateIndex++)
+	std::vector<SNeuralActionEval> Evals;
+	float aBelief[V3_BELIEF_DIM] = {};
+	const bool OkEval = pModel->EvaluateObservationWithBelief(Observation, CandidatePlays, CandidateIsPass, Evals, aBelief);
+	if(!OkEval || static_cast<int>(Evals.size()) != CandidateCount)
 	{
-		if(FinalValues[CandidateIndex].m_Count > 0)
-		{
-			const double Mean = FinalValues[CandidateIndex].Mean();
-			if(Best < 0 || Mean > BestMean)
-			{
-				Best = CandidateIndex;
-				BestMean = Mean;
-			}
-		}
-	}
-	if(Best < 0)
-	{
-		for(int CandidateIndex = 0; CandidateIndex < CandidateCount; CandidateIndex++)
-		{
-			if(ScreenValues[CandidateIndex].m_Count > 0)
-			{
-				const double Mean = ScreenValues[CandidateIndex].Mean();
-				if(Best < 0 || Mean > BestMean)
-				{
-					Best = CandidateIndex;
-					BestMean = Mean;
-				}
-			}
-		}
-	}
-	if(Best < 0)
-	{
-		Decision.m_Action = BuildPlayAction(Observation, Fallback, Observation.m_Hand);
-		Decision.m_Nodes = Nodes;
-		Decision.m_Simulations = Simulations;
-		Decision.m_MaxDepthReached = MaxDepthReached;
-		Decision.m_RejectedWorlds = Rejected;
+		Decision.m_Action = CandidateActions[SafeLegalIndex()];
 		Decision.m_FellBack = true;
 		Decision.m_FallbackReason = EBotFallbackReason::NO_ACTION;
 		return Decision;
 	}
+	const float *pBelief = pModel->IsV3() ? aBelief : nullptr;
 
-	const double ExpectedStreams = static_cast<double>(Playouts) * static_cast<double>(Worlds.size());
-	double Coverage = 0.0;
-	if(FinalValues[Best].m_Count > 0)
-		Coverage = std::min(1.0, static_cast<double>(FinalValues[Best].m_Count) / std::max(1.0, ExpectedStreams));
-	else if(ScreenValues[Best].m_Count > 0)
-		Coverage = 0.0;
-	Decision.m_Action = BuildPlayAction(Observation, Candidates[Best], Observation.m_Hand);
-	Decision.m_Value = BestMean;
-	Decision.m_Nodes = Nodes;
-	Decision.m_Simulations = Simulations;
-	Decision.m_MaxDepthReached = MaxDepthReached;
-	Decision.m_UsedSearch = FinalValues[Best].m_Count > 0 || ScreenValues[Best].m_Count > 0;
-	Decision.m_Coverage = Coverage;
-	Decision.m_FellBack = false;
-	Decision.m_FallbackReason = EBotFallbackReason::NONE;
-	return Decision;
+	std::vector<double> NnScores(CandidateCount, 0.0);
+	std::vector<int> Order(CandidateCount);
+	for(int Index = 0; Index < CandidateCount; Index++)
+	{
+		NnScores[Index] = Evals[Index].Score();
+		Order[Index] = Index;
+	}
+	std::stable_sort(Order.begin(), Order.end(), [&](int Left, int Right) {
+		return NnScores[Left] > NnScores[Right];
+	});
+
+	auto SampleBoundedNeural = [&](double Tau, double MaxGap, int MaxTopK, uint64_t Salt) -> int {
+		const double TopScore = NnScores[Order[0]];
+		const bool MateNearWin = !Observation.m_RoundOpen &&
+			IsTeammateSeat(Observation.m_LastPlaySeat, Observation.m_Seat, Observation.m_LandlordSeat) &&
+			Observation.m_aHandCounts[Observation.m_LastPlaySeat] <= 2;
+
+		const int TopK = std::min(CandidateCount, MaxTopK);
+		std::vector<int> PoolIdx;
+		std::vector<double> Weights;
+		double WeightSum = 0.0;
+		for(int k = 0; k < TopK; k++)
+		{
+			const int Idx = Order[k];
+			if(k > 0 && TopScore - NnScores[Idx] > MaxGap)
+				break;
+			if(k > 0 && MateNearWin && !Candidates[Idx].m_Pass &&
+				(Candidates[Idx].m_Shape.m_Combination == COMBO_BOMB ||
+					Candidates[Idx].m_Shape.m_Combination == COMBO_ROCKET))
+				continue;
+			const double W = std::exp((NnScores[Idx] - TopScore) / Tau);
+			PoolIdx.push_back(Idx);
+			Weights.push_back(W);
+			WeightSum += W;
+		}
+		int PickIdx = Order[0];
+		if(PoolIdx.size() > 1 && WeightSum > 0.0)
+		{
+			CExpertPrng Rng(MixSeed(Seed, static_cast<uint64_t>(Observation.m_Seat) * 97 + Salt));
+			double Target = Rng.Unit() * WeightSum;
+			for(size_t i = 0; i < PoolIdx.size(); i++)
+			{
+				Target -= Weights[i];
+				if(Target <= 0.0 || i + 1 == PoolIdx.size())
+				{
+					PickIdx = PoolIdx[i];
+					break;
+				}
+			}
+		}
+		return PickIdx;
+	};
+
+	// ---------------------------------------------------------------------
+	// Thinking Level 0 (BASIC / AI 新手): wider bounded neural softmax sampling.
+	// ---------------------------------------------------------------------
+	if(Level == EBotLevel::BASIC)
+	{
+		const int PickIdx = SampleBoundedNeural(0.24, 0.55, 8, 0xB451CULL);
+		return FinishNeural(PickIdx, NnScores[PickIdx], 1, 1, 1, 0, false);
+	}
+
+	// ---------------------------------------------------------------------
+	// Thinking Level 1 (ADVANCED) & Thinking Level 2 (EXPERT)
+	// ---------------------------------------------------------------------
+	const bool IsExpert = Level == EBotLevel::EXPERT;
+	int BestIdx = IsExpert ? Order[0] : SampleBoundedNeural(0.085, 0.16, 4, 0xAD0A9CEDULL);
+	double BestScore = NnScores[BestIdx];
+	int SearchNodes = 1;
+	int SearchSims = 1;
+	int WorldsUsed = 1;
+	int RejectedWorlds = 0;
+	bool SolvedExactOverlay = false;
+
+	const int RevealedExactMax = IsExpert ? 20 : 8;
+	const int UnrevealedExactMax = IsExpert ? 13 : 0;
+	const int RevealedBudget = std::min(Settings.m_NodeBudget, IsExpert ? 24000 : 3000);
+	const int UnrevealedBudget = std::min(Settings.m_NodeBudget, 14000);
+
+	// Stage A: Zero-hidden-info exact endgame overlay (revealed landlord or both others public).
+	const bool ActorIsFarmer = Observation.m_Seat != Observation.m_LandlordSeat;
+	const bool LandlordRevealed = IsSeatPublic(Observation, Observation.m_LandlordSeat);
+	const int OtherA = (Observation.m_Seat + 1) % Observation.m_SeatCount;
+	const int OtherB = (Observation.m_Seat + 2) % Observation.m_SeatCount;
+	const bool BothOthersPublic = IsSeatPublic(Observation, OtherA) && IsSeatPublic(Observation, OtherB);
+	if(Observation.m_SeatCount == 3 && TotalRem <= RevealedExactMax && ((ActorIsFarmer && LandlordRevealed) || BothOthersPublic))
+	{
+		CWorld ExactWorld;
+		bool ValidExact = true;
+		for(int Seat = 0; Seat < 3; Seat++)
+		{
+			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+				ExactWorld.m_aCounts[Seat][Rank] = 0;
+			if(Seat == Observation.m_Seat)
+			{
+				for(const CCard &Card : Observation.m_Hand)
+					ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
+			}
+			else if(IsSeatPublic(Observation, Seat))
+			{
+				for(const CCard &Card : Observation.m_aPublicHands[Seat])
+					ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
+			}
+			else
+			{
+				for(const CCard &Card : UnseenPool)
+					ExactWorld.m_aCounts[Seat][Card.m_Rank]++;
+			}
+			int HandTotal = 0;
+			for(int Rank = 0; Rank < RANK_COUNT; Rank++)
+				HandTotal += ExactWorld.m_aCounts[Seat][Rank];
+			if(HandTotal != Observation.m_aHandCounts[Seat])
+			{
+				ValidExact = false;
+				break;
+			}
+		}
+		if(ValidExact)
+		{
+			CExactSolver OverlaySolver(SearchNodes, RevealedBudget, IsExpert ? 32768 : 8192);
+			const CSimPosition BasePos = MakeSimPositionExpert(Observation, ExactWorld);
+			for(int Idx : Order)
+			{
+				if(SearchNodes >= RevealedBudget)
+					break;
+				CSimPosition Child = BasePos;
+				ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
+				const int LandlordVal = OverlaySolver.Solve(Child, RevealedBudget, RevealedExactMax);
+				if(LandlordVal == UNKNOWN)
+					continue;
+				const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
+				SearchSims++;
+				if(ActorVal == 1)
+				{
+					BestIdx = Idx;
+					BestScore = 1.0;
+					SolvedExactOverlay = true;
+					break;
+				}
+			}
+		}
+	}
+
+	// Stage B (EXPERT Thinking Level 2): Unrevealed endgame exact Alpha-Beta
+	// across belief-weighted sampled worlds driven by DDZNetV3's 108-dim belief head.
+	if(IsExpert && !SolvedExactOverlay && TotalRem <= UnrevealedExactMax && Settings.m_NodeBudget >= 400)
+	{
+		CBotSearchSettings SmallSettings = Settings;
+		SmallSettings.m_Worlds = std::min(Settings.m_Worlds, 12);
+		std::vector<CWorld> SmallWorlds;
+		int SmallRejected = 0;
+		if(SampleBeliefWorlds(Observation, SmallSettings, Seed, pBelief, SmallWorlds, SmallRejected) && !SmallWorlds.empty())
+		{
+			WorldsUsed = static_cast<int>(SmallWorlds.size());
+			RejectedWorlds = SmallRejected;
+			const int K = std::min(CandidateCount, 6);
+			std::vector<double> ExactWeightSum(K, 0.0);
+			std::vector<double> ExactSum(K, 0.0);
+			int FullSolvedWorlds = 0;
+			CExactSolver WorldSolver(SearchNodes, UnrevealedBudget, 16384);
+			for(const CWorld &World : SmallWorlds)
+			{
+				const double W = WorldWeight(World);
+				const CSimPosition BasePos = MakeSimPositionExpert(Observation, World);
+				bool WorldAllSolved = true;
+				std::vector<int> WorldVals(K, 0);
+				for(int c = 0; c < K; c++)
+				{
+					if(SearchNodes >= UnrevealedBudget)
+					{
+						WorldAllSolved = false;
+						break;
+					}
+					const int Idx = Order[c];
+					CSimPosition Child = BasePos;
+					ApplySimMove(Child, Observation.m_Seat, Candidates[Idx]);
+					const int LandlordVal = WorldSolver.Solve(Child, UnrevealedBudget, UnrevealedExactMax);
+					if(LandlordVal == UNKNOWN)
+					{
+						WorldAllSolved = false;
+						break;
+					}
+					const int ActorVal = ActorIsFarmer ? -LandlordVal : LandlordVal;
+					WorldVals[c] = ActorVal;
+					SearchSims++;
+				}
+				if(WorldAllSolved)
+				{
+					FullSolvedWorlds++;
+					for(int c = 0; c < K; c++)
+					{
+						ExactWeightSum[c] += W;
+						ExactSum[c] += WorldVals[c] * W;
+					}
+				}
+			}
+			const int MinSolved = std::min(4, static_cast<int>(SmallWorlds.size()));
+			if(FullSolvedWorlds >= MinSolved)
+			{
+				int BlendBestIdx = BestIdx;
+				double BlendBestScore = -1e18;
+				const double ExactAlpha = 0.80;
+				for(int c = 0; c < K; c++)
+				{
+					if(ExactWeightSum[c] <= 0.0)
+						continue;
+					const double ExactMean = ExactSum[c] / ExactWeightSum[c];
+					const double Blend = ExactAlpha * ExactMean + (1.0 - ExactAlpha) * NnScores[Order[c]];
+					if(Blend > BlendBestScore)
+					{
+						BlendBestScore = Blend;
+						BlendBestIdx = Order[c];
+					}
+				}
+				if(BlendBestScore > -1e17)
+				{
+					BestIdx = BlendBestIdx;
+					BestScore = BlendBestScore;
+					SolvedExactOverlay = true;
+				}
+			}
+		}
+	}
+
+	return FinishNeural(BestIdx, BestScore, SearchNodes, SearchSims, WorldsUsed, RejectedWorlds, true);
+}
+
+CBotDecision ChooseExpertAction(const CBotObservation &Observation, const CBotSearchSettings &Settings,
+	uint64_t Seed)
+{
+	return ChooseNeuralPlayAction(Observation, EBotLevel::EXPERT, Settings, Seed);
 }
 
 namespace expert_test
@@ -2220,12 +1673,11 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 		Position.m_ConsecutivePasses = 0;
 	}
 
-	// Solve the whole position first so the reported game value never depends
-	// on the order in which root moves are enumerated.
 	const bool ActorLandlord = Query.m_ActingSeat == Query.m_LandlordSeat;
 	int Nodes = 0;
+	const int MaxCards = std::max(12, TotalCards(Position));
 	CExactSolver Solver(Nodes, std::max(1, NodeLimit));
-	const int LandlordValue = Solver.Solve(Position, NodeLimit);
+	const int LandlordValue = Solver.Solve(Position, NodeLimit, MaxCards);
 	Result.m_LandlordValue = LandlordValue;
 	Result.m_ActorValue = LandlordValue == UNKNOWN ? UNKNOWN :
 								(ActorLandlord ? LandlordValue : -LandlordValue);
@@ -2248,7 +1700,7 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 		Root.m_SequenceLength = Move.m_Shape.m_SequenceLength;
 		Root.m_WingSize = Move.m_Shape.m_WingSize;
 		Root.m_Cards = Move.m_Shape.m_Cards;
-		if(LandlordValue == UNKNOWN || TotalCards(Position) > EXACT_CARDS_LIMIT || Nodes >= NodeLimit)
+		if(LandlordValue == UNKNOWN || Nodes >= NodeLimit)
 		{
 			Root.m_Value = UNKNOWN;
 			Result.m_aRoots.push_back(Root);
@@ -2256,7 +1708,7 @@ SExactResult SolveExact(const SExactQuery &Query, int NodeLimit)
 		}
 		CSimPosition Child = Position;
 		ApplySimMove(Child, Query.m_ActingSeat, Move);
-		const int ChildLandlord = Solver.Solve(Child, NodeLimit);
+		const int ChildLandlord = Solver.Solve(Child, NodeLimit, MaxCards);
 		Root.m_Value = ChildLandlord == UNKNOWN ? UNKNOWN :
 													 (ActorLandlord ? ChildLandlord : -ChildLandlord);
 		Result.m_aRoots.push_back(Root);
@@ -2270,7 +1722,7 @@ std::vector<SWorldSample> SampleWorlds(const CBotObservation &Observation,
 	std::vector<SWorldSample> Out;
 	std::vector<CWorld> Worlds;
 	int Rejected = 0;
-	if(!SampleExpertWorlds(Observation, Settings, Seed, Worlds, Rejected))
+	if(!SampleBeliefWorlds(Observation, Settings, Seed, nullptr, Worlds, Rejected))
 		return Out;
 	for(const CWorld &World : Worlds)
 	{

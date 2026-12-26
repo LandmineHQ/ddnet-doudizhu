@@ -9,11 +9,14 @@
 
 namespace doudizhu
 {
-// Structured expert policy. It uses only CBotObservation public facts,
-// reconstructs the public table state, samples plausible worlds from the
-// unseen pool with weighted public-action likelihoods, evaluates every legal
-// root action through strong cooperative rollouts, and solves small sampled
-// worlds exactly. BASIC and ADVANCED stay on their original engines.
+// Neural play-phase policy shared across all three thinking tiers (BASIC = 0,
+// ADVANCED = 1, EXPERT = 2). Uses only CBotObservation public facts, the loaded
+// neural network (`data/doudizhu_ai.bin`), belief-guided multi-world lookahead
+// (EXPERT), and exact Alpha-Beta endgame solving (ADVANCED / EXPERT).
+CBotDecision ChooseNeuralPlayAction(const CBotObservation &Observation, EBotLevel Level,
+	const CBotSearchSettings &Settings, uint64_t Seed);
+
+// Convenience wrapper calling ChooseNeuralPlayAction with EBotLevel::EXPERT.
 CBotDecision ChooseExpertAction(const CBotObservation &Observation,
 	const CBotSearchSettings &Settings, uint64_t Seed);
 

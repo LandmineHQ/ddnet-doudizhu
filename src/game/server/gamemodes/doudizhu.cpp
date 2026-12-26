@@ -143,7 +143,7 @@ const char *SessionStateNameZh(doudizhu::ESessionState State)
 // comparison is exact, so the strings have to match
 // `src/engine/shared/config_variables.h` byte for byte.
 const char *const DEFAULT_MOTD_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta22 / DDNet 20.3\n"
+	"Dou Dizhu v0.0.1-beta23 / DDNet 20.3\n"
 	"斗地主服务端模组 / Server-side Dou Dizhu mode\n\n"
 	"牌面皮肤由服务端自动下发，无需手动安装。\n"
 	"Card skins are downloaded automatically by the server.\n"
@@ -155,7 +155,7 @@ const char *const DEFAULT_MOTD_BILINGUAL =
 	"玩法说明与文档 / How to play and docs:\n"
 	"https://landminehq.github.io/ddnet-doudizhu/doudizhu/quick-start";
 const char *const DEFAULT_WELCOME_BILINGUAL =
-	"Dou Dizhu v0.0.1-beta22 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
+	"Dou Dizhu v0.0.1-beta23 / DDNet 20.3 — 进服后按私聊提示完成皮肤加载与验证码。Follow the private chat to load skins and pass the card captcha.";
 
 // One join text of one language. Both the MOTD and the welcome line are built
 // here, so the address list of the two can never drift apart. The buffer is
@@ -243,16 +243,16 @@ CGameControllerDouDizhu::CGameControllerDouDizhu(CGameContext *pGameServer) :
 			if(pModel)
 			{
 				doudizhu::SetGlobalExpertModel(std::move(pModel));
-				log_info("doudizhu", "loaded expert neural model doudizhu_ai.bin (%u bytes)", ModelLen);
+				log_info("doudizhu", "loaded neural model doudizhu_ai.bin (%u bytes)", ModelLen);
 			}
 			else
 			{
-				log_error("doudizhu", "failed to load expert neural model doudizhu_ai.bin: %s (using search fallback)", ModelError.c_str());
+				log_error("doudizhu", "failed to load neural model doudizhu_ai.bin: %s (using minimal safe legal fallback)", ModelError.c_str());
 			}
 		}
 		else
 		{
-			log_warn("doudizhu", "doudizhu_ai.bin not found; EXPERT bot using search fallback");
+			log_warn("doudizhu", "doudizhu_ai.bin not found; bots using minimal safe legal fallback");
 		}
 	}
 	m_Points = std::make_unique<doudizhu::CPoints>(((CServer *)Server())->DbPool());
@@ -350,6 +350,10 @@ void CGameControllerDouDizhu::OnReset()
 	ClearVictoryTrails();
 	m_BotThink.Reset();
 	m_BotRetryTick = -1;
+	m_BotSocial.Reset();
+	m_SocialHandIndex = -1;
+	m_SocialActionCount = 0;
+	m_SocialSettleHandled = false;
 	m_TestInputCooldown = 0;
 	m_TestInputStep = 0;
 	m_TestInputCardCount = 0;
@@ -1777,6 +1781,7 @@ void CGameControllerDouDizhu::Tick()
 	// and a seat taken by a human all produce the same cues as a click would.
 	UpdateSessionAudio();
 	UpdateSessionNotices();
+	UpdateBotSocial();
 	FlushNotices();
 
 	// Chat stand-ins: a line waits until every receiver has had the identity of
@@ -1970,6 +1975,7 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 	m_aSeatIsBot[Seat] = false;
 	m_aSeatDelegate[Seat] = false;
 	m_aSeatDrivenDisplay[Seat] = false;
+	m_BotSocial.ClearSeat(Seat);
 	// Keep m_aBotChoice[Seat]: a human joining this seat must not erase the
 	// lobby AI/human toggle, which persists across hands until toggled again or
 	// the map resets.
@@ -5617,6 +5623,13 @@ void CGameControllerDouDizhu::ProcessItemResults()
 			if(m_ItemProjectiles.Spawn(Result.m_ItemKind, FromSeat, FromSlot, ToSeat, ToSlot, Server()->Tick(), &Evicted))
 				ItemImpact(Evicted.m_FromSeat, Evicted.m_FromSpectatorSlot, Evicted.m_ToSeat, Evicted.m_ToSpectatorSlot);
 		}
+		if(ToSeat >= 0 && IsPureBotSeat(ToSeat))
+		{
+			const EItemTargetKind ThrowerKind = FromSeat >= 0 ? EItemTargetKind::SEAT :
+				(FromSlot >= 0 && FromSlot < CVisualId::SPECTATORS_SHOWN ? EItemTargetKind::SPECTATOR : EItemTargetKind::NONE);
+			m_BotSocial.OnBotHitByItem(ToSeat, BotLevelForSeat(ToSeat), Item, ThrowerKind, FromSeat,
+				Result.m_ClientId, FromSlot, false, Server()->Tick());
+		}
 		const char *pItemEn = doudizhu::ItemEnglishName(Item);
 		const char *pItemZh = doudizhu::ItemChineseName(Item);
 		const int SeatClient = (Result.m_TargetSeat >= 0 && Result.m_TargetSeat < m_Session.SeatCount()) ?
@@ -5700,17 +5713,207 @@ void CGameControllerDouDizhu::UpdateSeatPoints()
 	}
 }
 
+bool CGameControllerDouDizhu::IsPureBotSeat(int Seat) const
+{
+	if(Seat < 0 || Seat >= m_Session.SeatCount())
+		return false;
+	return (m_Session.IsBot(Seat) || m_Session.IsHandoff(Seat)) && !SeatDelegated(Seat);
+}
+
+void CGameControllerDouDizhu::EmitBotEmoticon(int BotSeat, int Emoticon)
+{
+	if(BotSeat < 0 || BotSeat >= m_Session.SeatCount() || Emoticon < 0)
+		return;
+	for(int Client = 0; Client < MAX_CLIENTS; Client++)
+	{
+		if(GameServer()->m_apPlayers[Client] == nullptr)
+			continue;
+		if(!Server()->ClientIngame(Client) || Server()->IsSixup(Client) || !Server()->ClientSupportsServerMaxClients(Client))
+			continue;
+		const bool ReceiverSeesSeats = m_aFlow[Client] == EClientFlow::SEATED ||
+			m_aFlow[Client] == EClientFlow::SPECTATOR ||
+			m_aFlow[Client] == EClientFlow::LOBBY;
+		const int VisualId = doudizhu::ResolveSeatEmoticonVisualId(BotSeat, ReceiverSeesSeats, m_aEmoticonRoutes[Client]);
+		if(VisualId >= 0)
+			GameServer()->SendEmoticon(VisualId, Emoticon, Client);
+	}
+}
+
+void CGameControllerDouDizhu::DispatchBotSocialThrow(const doudizhu::CBotSocialEvent &Event, int NowTick)
+{
+	if(!IsPureBotSeat(Event.m_BotSeat) || m_Session.State() == ESessionState::LOBBY)
+		return;
+	const int ItemIndex = static_cast<int>(Event.m_Item);
+	if(ItemIndex < 0 || ItemIndex >= static_cast<int>(EItemKind::COUNT))
+		return;
+
+	const char *pBotName = doudizhu::BotIdentityName(BotLevelForSeat(Event.m_BotSeat));
+	const char *pItemEn = doudizhu::ItemEnglishName(Event.m_Item);
+	const char *pItemZh = doudizhu::ItemChineseName(Event.m_Item);
+
+	auto NotifyHitHuman = [&](int HitClient) {
+		if(HitClient < 0 || HitClient >= MAX_CLIENTS)
+			return;
+		if(GameServer()->m_apPlayers[HitClient] == nullptr || !Server()->ClientIngame(HitClient) ||
+			Server()->IsSixup(HitClient) || !Server()->ClientSupportsServerMaxClients(HitClient))
+			return;
+		if(m_aFlow[HitClient] != EClientFlow::SEATED && m_aFlow[HitClient] != EClientFlow::SPECTATOR &&
+			m_aFlow[HitClient] != EClientFlow::LOBBY)
+			return;
+		char aHitEn[192], aHitZh[192];
+		str_format(aHitEn, sizeof(aHitEn), "%s threw %s at you", pBotName, pItemEn);
+		str_format(aHitZh, sizeof(aHitZh), "%s 向你扔了%s", pBotName, pItemZh);
+		GameServer()->SendBroadcast(LanguageFor(HitClient) == ELanguage::ZH ? aHitZh : aHitEn, HitClient, true);
+		QueueSystemWhisper(HitClient, aHitEn, aHitZh);
+	};
+
+	if(Event.m_TargetKind == EItemTargetKind::SEAT)
+	{
+		const int ToSeat = Event.m_TargetSeat;
+		if(ToSeat < 0 || ToSeat >= m_Session.SeatCount() || ToSeat == Event.m_BotSeat)
+			return;
+		const bool Occupied = m_Session.ClientInSeat(ToSeat) >= 0 || m_Session.IsBot(ToSeat) || m_Session.IsHandoff(ToSeat);
+		if(!Occupied)
+			return;
+		doudizhu::CItemProjectileImpact Evicted;
+		if(m_ItemProjectiles.Spawn(ItemIndex, Event.m_BotSeat, -1, ToSeat, -1, NowTick, &Evicted))
+			ItemImpact(Evicted.m_FromSeat, Evicted.m_FromSpectatorSlot, Evicted.m_ToSeat, Evicted.m_ToSpectatorSlot);
+
+		const int SeatClient = m_Session.ClientInSeat(ToSeat);
+		const int HitClient = doudizhu::ResolveItemTargetClientId(ToSeat, -1, SeatClient,
+			m_Session.IsBot(ToSeat), m_Session.IsHandoff(ToSeat), m_Session.Seat(ToSeat).m_Connected);
+		if(HitClient >= 0)
+		{
+			NotifyHitHuman(HitClient);
+		}
+		else if(IsPureBotSeat(ToSeat))
+		{
+			m_BotSocial.OnBotHitByItem(ToSeat, BotLevelForSeat(ToSeat), Event.m_Item,
+				EItemTargetKind::SEAT, Event.m_BotSeat, -1, -1, true, NowTick);
+		}
+		log_info("doudizhu", "bot item thrown; bot_seat=%d level=%s item=%s target_seat=%d",
+			Event.m_BotSeat, doudizhu::BotLevelName(BotLevelForSeat(Event.m_BotSeat)), pItemEn, ToSeat);
+		return;
+	}
+
+	if(Event.m_TargetKind == EItemTargetKind::SPECTATOR && Event.m_TargetClientId >= 0)
+	{
+		int ToSlot = -1;
+		for(int Index = 0; Index < CVisualId::SPECTATORS_SHOWN; Index++)
+		{
+			if(m_ProjectionInput.m_aSpectators[Index].m_ClientId == Event.m_TargetClientId)
+			{
+				ToSlot = Index;
+				break;
+			}
+		}
+		if(ToSlot < 0)
+			return;
+		doudizhu::CItemProjectileImpact Evicted;
+		if(m_ItemProjectiles.Spawn(ItemIndex, Event.m_BotSeat, -1, -1, ToSlot, NowTick, &Evicted))
+			ItemImpact(Evicted.m_FromSeat, Evicted.m_FromSpectatorSlot, Evicted.m_ToSeat, Evicted.m_ToSpectatorSlot);
+		NotifyHitHuman(Event.m_TargetClientId);
+		log_info("doudizhu", "bot item thrown; bot_seat=%d level=%s item=%s target_client=%d",
+			Event.m_BotSeat, doudizhu::BotLevelName(BotLevelForSeat(Event.m_BotSeat)), pItemEn, Event.m_TargetClientId);
+	}
+}
+
+void CGameControllerDouDizhu::UpdateBotSocial()
+{
+	if(Config()->m_SvDdzTestAuto)
+		return;
+
+	const int NowTick = Server()->Tick();
+	const int SeatCount = m_Session.SeatCount();
+
+	if(m_Session.State() == ESessionState::LOBBY)
+	{
+		if(m_SocialActionCount > 0 || m_SocialSettleHandled || m_BotSocial.PendingCount() > 0)
+		{
+			m_SocialActionCount = 0;
+			m_SocialSettleHandled = false;
+			m_BotSocial.ResetHand(static_cast<uint64_t>(NowTick) ^ 0x4C4F424259ULL);
+		}
+		return;
+	}
+
+	const std::vector<doudizhu::CActionRecord> &History = m_Session.ActionHistory();
+	const int HistorySize = static_cast<int>(History.size());
+	if(m_Session.HandIndex() != m_SocialHandIndex || HistorySize < m_SocialActionCount)
+	{
+		m_SocialHandIndex = m_Session.HandIndex();
+		m_SocialActionCount = 0;
+		m_SocialSettleHandled = false;
+		const uint64_t HandSeed = (static_cast<uint64_t>(m_SocialHandIndex + 1) * 0x9E3779B97F4A7C15ULL) ^
+			static_cast<uint64_t>(NowTick);
+		m_BotSocial.ResetHand(HandSeed);
+	}
+
+	bool aIsPureBot[MAX_SEATS] = {};
+	EBotLevel aLevels[MAX_SEATS] = {};
+	bool AnyPureBot = false;
+	for(int Seat = 0; Seat < SeatCount && Seat < MAX_SEATS; Seat++)
+	{
+		aIsPureBot[Seat] = IsPureBotSeat(Seat);
+		aLevels[Seat] = BotLevelForSeat(Seat);
+		if(aIsPureBot[Seat])
+			AnyPureBot = true;
+	}
+
+	if(AnyPureBot && m_SocialActionCount < HistorySize)
+	{
+		doudizhu::CBotObservation aBotObs[MAX_SEATS];
+		for(int Seat = 0; Seat < SeatCount && Seat < MAX_SEATS; Seat++)
+		{
+			if(aIsPureBot[Seat])
+				aBotObs[Seat] = BuildBotObservation(Seat);
+		}
+		std::shared_ptr<const doudizhu::CBotNeuralModel> pModel = doudizhu::GetGlobalExpertModel();
+		for(int Index = m_SocialActionCount; Index < HistorySize; Index++)
+		{
+			m_BotSocial.OnActionObserved(History[Index], aBotObs, aIsPureBot, aLevels, SeatCount,
+				NowTick, pModel.get());
+		}
+	}
+	m_SocialActionCount = HistorySize;
+
+	if(AnyPureBot && !m_SocialSettleHandled && m_Session.State() == ESessionState::SETTLING &&
+		m_Session.SettleResult().m_Valid)
+	{
+		m_BotSocial.OnHandSettled(m_Session.SettleResult(), aIsPureBot, aLevels, SeatCount, NowTick);
+		m_SocialSettleHandled = true;
+	}
+
+	std::vector<doudizhu::CBotSocialEvent> vEvents;
+	m_BotSocial.DrainDueEvents(NowTick, vEvents);
+	for(const doudizhu::CBotSocialEvent &Event : vEvents)
+	{
+		if(!IsPureBotSeat(Event.m_BotSeat))
+			continue;
+		if(Event.m_Kind == doudizhu::EBotSocialEventKind::EMOTICON)
+			EmitBotEmoticon(Event.m_BotSeat, Event.m_Emoticon);
+		else if(Event.m_Kind == doudizhu::EBotSocialEventKind::THROW_ITEM)
+			DispatchBotSocialThrow(Event, NowTick);
+	}
+}
+
 // The eye emote the projection shows per seat, matching what the stock client
 // draws on a real character: the seat holder's character determines it (so
-// /emote and the emotional reaction to a bubble emote propagate), while bots and
-// empty seats stay neutral.
+// /emote and the emotional reaction to a bubble emote propagate), pure AI and
+// handoff seats read their social reaction eye emote, and empty seats stay
+// neutral.
 void CGameControllerDouDizhu::UpdateSeatEmotes()
 {
 	for(int Seat = 0; Seat < MAX_SEATS; Seat++)
 	{
 		m_aSeatEmotes[Seat] = EMOTE_NORMAL;
-		if(Seat >= m_Session.SeatCount() || m_Session.IsBot(Seat))
+		if(Seat >= m_Session.SeatCount())
 			continue;
+		if(IsPureBotSeat(Seat))
+		{
+			m_aSeatEmotes[Seat] = m_BotSocial.EyeEmote(Seat, Server()->Tick());
+			continue;
+		}
 		const int ClientId = m_Session.ClientInSeat(Seat);
 		if(ClientId < 0 || ClientId >= MAX_CLIENTS)
 			continue;
@@ -5777,6 +5980,7 @@ void CGameControllerDouDizhu::ReleaseSeatToLobby(int ClientId, int Seat)
 	m_aSeatIsBot[Seat] = false;
 	m_aSeatDelegate[Seat] = false;
 	m_aSeatDrivenDisplay[Seat] = false;
+	m_BotSocial.ClearSeat(Seat);
 	// Keep m_aBotChoice[Seat]: hand ends and human departures must not reset the
 	// persistent lobby AI/human toggle back to default.
 	m_aLookTargetSeat[Seat] = -1;
@@ -5843,6 +6047,7 @@ void CGameControllerDouDizhu::HandOffSeat(int ClientId, int Seat)
 	m_aSeatDelegate[Seat] = false;
 	m_aSeatDrivenDisplay[Seat] = true;
 	m_aSeatIsBot[Seat] = true;
+	m_BotSocial.ClearSeat(Seat);
 	// Keep m_aBotChoice[Seat]: the handoff is temporary and must not overwrite
 	// the persistent lobby AI/human toggle.
 	// The seat was played by a human until now, so it never had a level. It gets
@@ -6365,6 +6570,7 @@ void CGameControllerDouDizhu::ToggleSeatBot(int ViewerSeat, int TargetSeat)
 	m_Session.SetBot(TargetSeat, EnableBot);
 	m_aSeatIsBot[TargetSeat] = EnableBot;
 	m_aBotChoice[TargetSeat] = EnableBot ? 1 : 0;
+	m_BotSocial.ClearSeat(TargetSeat);
 	// The level is pinned when the seat becomes a bot, so a config change cannot
 	// switch the search under a running hand.
 	if(EnableBot)

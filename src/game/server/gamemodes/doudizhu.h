@@ -2,6 +2,7 @@
 #define GAME_SERVER_GAMEMODES_DOUDIZHU_H
 
 #include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/bot_social.h>
 #include <game/server/doudizhu/cards.h>
 #include <game/server/doudizhu/display.h>
 #include <game/server/doudizhu/input.h>
@@ -459,6 +460,16 @@ private:
 	bool m_aSeatDrivenDisplay[doudizhu::MAX_SEATS] = {};
 	doudizhu::CBotThinkGate m_BotThink;
 	int m_BotRetryTick = -1;
+	// Public-only social reactions (item throws, active emoticons, eye emotes)
+	// for pure AI and handoff seats; delegated human seats are never driven here.
+	doudizhu::CBotSocialController m_BotSocial;
+	int m_SocialHandIndex = -1;
+	int m_SocialActionCount = 0;
+	bool m_SocialSettleHandled = false;
+	bool IsPureBotSeat(int Seat) const;
+	void UpdateBotSocial();
+	void EmitBotEmoticon(int BotSeat, int Emoticon);
+	void DispatchBotSocialThrow(const doudizhu::CBotSocialEvent &Event, int NowTick);
 	// Hover-triggered item wheel per client. Inactive by default; opened only
 	// while the cursor hovers a valid opponent seat or spectator.
 	doudizhu::CItemWheelState m_aItemWheel[MAX_CLIENTS] = {};

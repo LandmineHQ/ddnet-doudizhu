@@ -2,6 +2,7 @@
 
 #include <game/gamecore.h>
 #include <game/server/doudizhu/bot.h>
+#include <game/server/doudizhu/bot_social.h>
 #include <game/server/doudizhu/interaction.h>
 #include <game/server/doudizhu/item_projectile.h>
 #include <game/server/doudizhu/presentation.h>
@@ -821,4 +822,204 @@ TEST(DouDizhuInteraction, SnapshotDeltaZeroOnStationaryProjectionAndCrcMatchesWi
 	const int FinalUnpackedSize = pDelta->UnpackDelta(pPrev->AsSnapshot(), pUnpacked.get(), pDeltaBuf->m_aData, FinalDeltaSize);
 	EXPECT_GE(FinalUnpackedSize, 0);
 	EXPECT_EQ(pUnpacked->AsSnapshot()->Crc(), pCur->AsSnapshot()->Crc());
+}
+
+namespace
+{
+CCardList MakeSocialCards(std::initializer_list<int> Ranks)
+{
+	CCardList Cards;
+	int aUsed[RANK_COUNT] = {};
+	for(int Rank : Ranks)
+	{
+		if(Rank >= RANK_BLACK_JOKER)
+		{
+			Cards.push_back({static_cast<uint8_t>(Rank), static_cast<uint8_t>(SUIT_JOKER)});
+			continue;
+		}
+		Cards.push_back({static_cast<uint8_t>(Rank), static_cast<uint8_t>(aUsed[Rank]++ % SUIT_COUNT)});
+	}
+	SortCards(Cards);
+	return Cards;
+}
+
+CBotObservation MakeSocialObs(int Seat, int Landlord, const CCardList &Hand, int C0, int C1, int C2)
+{
+	CBotObservation Obs;
+	Obs.m_Seat = Seat;
+	Obs.m_SeatCount = 3;
+	Obs.m_State = ESessionState::PLAYING;
+	Obs.m_LandlordSeat = Landlord;
+	Obs.m_Hand = Hand;
+	Obs.m_aHandCounts[0] = C0;
+	Obs.m_aHandCounts[1] = C1;
+	Obs.m_aHandCounts[2] = C2;
+	return Obs;
+}
+} // namespace
+
+TEST(DouDizhuInteraction, BotSocialThrowsAtDisruptiveTeammateAndInterferingOpponent)
+{
+	CBotSocialController Social;
+	Social.ResetHand(0x12345ULL);
+
+	const bool aPureBot[MAX_SEATS] = {false, true, true, false};
+	const EBotLevel aLevels[MAX_SEATS] = {EBotLevel::BASIC, EBotLevel::EXPERT, EBotLevel::ADVANCED, EBotLevel::BASIC};
+
+	// Step 1: Farmer bot seat 1 leads a king.
+	CBotObservation aObs[MAX_SEATS];
+	aObs[1] = MakeSocialObs(1, 0, MakeSocialCards({RANK_THREE, RANK_FOUR, RANK_SEVEN, RANK_EIGHT, RANK_NINE}), 10, 5, 8);
+	aObs[2] = MakeSocialObs(2, 0, MakeSocialCards({RANK_FIVE, RANK_SIX, RANK_TEN, RANK_JACK, RANK_QUEEN, RANK_ACE, RANK_TWO, RANK_TWO}), 10, 5, 8);
+
+	CActionRecord LeadRec;
+	LeadRec.m_Seat = 1;
+	LeadRec.m_Type = EActionType::PLAY;
+	LeadRec.m_Cards = MakeSocialCards({RANK_KING});
+	Social.OnActionObserved(LeadRec, aObs, aPureBot, aLevels, 3, 100, nullptr);
+
+	// Step 2: Teammate seat 2 overtakes seat 1's lead while still holding 7 cards -> seat 1 throws EGG at seat 2!
+	aObs[1].m_aHandCounts[2] = 7;
+	aObs[2].m_aHandCounts[2] = 7;
+	CActionRecord OvertakeRec;
+	OvertakeRec.m_Seat = 2;
+	OvertakeRec.m_Type = EActionType::PLAY;
+	OvertakeRec.m_Cards = MakeSocialCards({RANK_ACE});
+	Social.OnActionObserved(OvertakeRec, aObs, aPureBot, aLevels, 3, 120, nullptr);
+
+	std::vector<CBotSocialEvent> vEvents;
+	// Reaction delay keeps events pending immediately on tick 120.
+	Social.DrainDueEvents(120, vEvents);
+	EXPECT_TRUE(vEvents.empty());
+
+	Social.DrainDueEvents(180, vEvents);
+	bool SawEggAtMate = false;
+	bool SawEmoteFromSeat1 = false;
+	for(const CBotSocialEvent &Ev : vEvents)
+	{
+		if(Ev.m_Kind == EBotSocialEventKind::THROW_ITEM && Ev.m_BotSeat == 1 &&
+			Ev.m_TargetKind == EItemTargetKind::SEAT && Ev.m_TargetSeat == 2 && Ev.m_Item == EItemKind::EGG)
+			SawEggAtMate = true;
+		if(Ev.m_Kind == EBotSocialEventKind::EMOTICON && Ev.m_BotSeat == 1)
+			SawEmoteFromSeat1 = true;
+	}
+	EXPECT_TRUE(SawEggAtMate);
+	EXPECT_TRUE(SawEmoteFromSeat1);
+	EXPECT_NE(Social.EyeEmote(1, 180), EMOTE_NORMAL);
+
+	// Step 3: Opponent landlord (seat 0) plays a rocket after cooldown -> seat 2 throws TOMATO at landlord!
+	CActionRecord RocketRec;
+	RocketRec.m_Seat = 0;
+	RocketRec.m_Type = EActionType::PLAY;
+	RocketRec.m_Cards = MakeSocialCards({RANK_BLACK_JOKER, RANK_RED_JOKER});
+	aObs[1].m_aHandCounts[0] = 8;
+	aObs[2].m_aHandCounts[0] = 8;
+	Social.OnActionObserved(RocketRec, aObs, aPureBot, aLevels, 3, 700, nullptr);
+
+	Social.DrainDueEvents(760, vEvents);
+	bool SawTomatoAtLandlord = false;
+	for(const CBotSocialEvent &Ev : vEvents)
+	{
+		if(Ev.m_Kind == EBotSocialEventKind::THROW_ITEM && Ev.m_TargetKind == EItemTargetKind::SEAT &&
+			Ev.m_TargetSeat == 0 && Ev.m_Item == EItemKind::TOMATO)
+			SawTomatoAtLandlord = true;
+	}
+	EXPECT_TRUE(SawTomatoAtLandlord);
+}
+
+TEST(DouDizhuInteraction, BotSocialReactsAndRetaliatesWhenHitWithoutBotPingPong)
+{
+	// Bot-to-bot hit must NEVER schedule a retaliatory throw (prevents ping-pong loops).
+	{
+		CBotSocialController Social;
+		Social.ResetHand(0xAAAABBBBULL);
+		Social.OnBotHitByItem(1, EBotLevel::EXPERT, EItemKind::TOMATO, EItemTargetKind::SEAT, 2, -1, -1, true, 100);
+		EXPECT_EQ(Social.EyeEmote(1, 100), EMOTE_ANGRY);
+		std::vector<CBotSocialEvent> vEvents;
+		Social.DrainDueEvents(200, vEvents);
+		bool SawEmote = false;
+		bool SawThrow = false;
+		for(const CBotSocialEvent &Ev : vEvents)
+		{
+			if(Ev.m_Kind == EBotSocialEventKind::EMOTICON)
+				SawEmote = true;
+			if(Ev.m_Kind == EBotSocialEventKind::THROW_ITEM)
+				SawThrow = true;
+		}
+		EXPECT_TRUE(SawEmote);
+		EXPECT_FALSE(SawThrow);
+	}
+
+	// Spectator throwing a tomato at a bot can provoke a retaliatory throw back at that spectator.
+	bool SawSpectatorRetaliation = false;
+	for(uint64_t Seed = 1; Seed <= 20 && !SawSpectatorRetaliation; Seed++)
+	{
+		CBotSocialController Social;
+		Social.ResetHand(Seed * 0x9E3779B97F4A7C15ULL);
+		Social.OnBotHitByItem(2, EBotLevel::EXPERT, EItemKind::TOMATO, EItemTargetKind::SPECTATOR, -1, 17, 3, false, 300);
+		std::vector<CBotSocialEvent> vEvents;
+		Social.DrainDueEvents(400, vEvents);
+		for(const CBotSocialEvent &Ev : vEvents)
+		{
+			if(Ev.m_Kind == EBotSocialEventKind::THROW_ITEM && Ev.m_BotSeat == 2 &&
+				Ev.m_TargetKind == EItemTargetKind::SPECTATOR && Ev.m_TargetClientId == 17)
+				SawSpectatorRetaliation = true;
+		}
+	}
+	EXPECT_TRUE(SawSpectatorRetaliation);
+}
+
+TEST(DouDizhuInteraction, BotSocialEnforcesCooldownsCapsAndExcludesDelegatedHumans)
+{
+	CBotSocialController Social;
+	Social.ResetHand(0x99887766ULL);
+
+	// Seat 0 is a delegated human (IsPureBot == false): must NEVER schedule throws or bot emotes.
+	const bool aPureBot[MAX_SEATS] = {false, true, false, false};
+	const EBotLevel aLevels[MAX_SEATS] = {EBotLevel::EXPERT, EBotLevel::EXPERT, EBotLevel::BASIC, EBotLevel::BASIC};
+	CBotObservation aObs[MAX_SEATS];
+	aObs[0] = MakeSocialObs(0, 2, MakeSocialCards({RANK_THREE, RANK_FOUR, RANK_FIVE}), 3, 6, 8);
+	aObs[1] = MakeSocialObs(1, 2, MakeSocialCards({RANK_SIX, RANK_SEVEN, RANK_EIGHT}), 3, 6, 8);
+
+	// Repeated opponent rockets: seat 1 hits per-hand cap (MAX_THROWS_PER_HAND), seat 0 gets zero events.
+	int Seat1Throws = 0;
+	int Seat0Events = 0;
+	for(int Round = 0; Round < 6; Round++)
+	{
+		const int Tick = 100 + Round * (CBotSocialController::THROW_COOLDOWN_TICKS + 100);
+		CActionRecord Bomb;
+		Bomb.m_Seat = 2;
+		Bomb.m_Type = EActionType::PLAY;
+		Bomb.m_Cards = MakeSocialCards({RANK_BLACK_JOKER, RANK_RED_JOKER});
+		Social.OnActionObserved(Bomb, aObs, aPureBot, aLevels, 3, Tick, nullptr);
+
+		std::vector<CBotSocialEvent> vEvents;
+		Social.DrainDueEvents(Tick + 80, vEvents);
+		for(const CBotSocialEvent &Ev : vEvents)
+		{
+			if(Ev.m_BotSeat == 0)
+				Seat0Events++;
+			if(Ev.m_BotSeat == 1 && Ev.m_Kind == EBotSocialEventKind::THROW_ITEM)
+				Seat1Throws++;
+		}
+	}
+	EXPECT_EQ(Seat0Events, 0);
+	EXPECT_EQ(Seat1Throws, CBotSocialController::MAX_THROWS_PER_HAND);
+	EXPECT_EQ(Social.ThrowsUsed(1), CBotSocialController::MAX_THROWS_PER_HAND);
+
+	// Eye emote expires back to EMOTE_NORMAL after duration.
+	const int FarTick = 10000;
+	EXPECT_EQ(Social.EyeEmote(1, FarTick), EMOTE_NORMAL);
+
+	// Hand settlement triggers happy emote for winning bot and clears cleanly on ClearSeat.
+	CSettleResult Settle;
+	Settle.m_Valid = true;
+	Settle.m_LandlordSeat = 2;
+	Settle.m_LandlordWon = false;
+	Settle.m_WinnerSeat = 1;
+	Social.OnHandSettled(Settle, aPureBot, aLevels, 3, FarTick);
+	EXPECT_EQ(Social.EyeEmote(1, FarTick + 20), EMOTE_HAPPY);
+	EXPECT_EQ(Social.EyeEmote(0, FarTick + 20), EMOTE_NORMAL);
+	Social.ClearSeat(1);
+	EXPECT_EQ(Social.EyeEmote(1, FarTick + 20), EMOTE_NORMAL);
+	EXPECT_EQ(Social.PendingCount(), 0u);
 }

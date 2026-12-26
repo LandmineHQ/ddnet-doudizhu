@@ -17,9 +17,9 @@ cmake --build build --target game-server testrunner -j 8
 
 输出形态为 gtest 的通过计数。具体数量会随用例增减变化，因此不在文档里写死；判断标准是 `FAILED` 为 0。
 
-最近一次在 Windows/MinGW 开发机上实际运行的结果是 246 个 DouDizhu 用例全部通过、退出码 0（涵盖三档 AI、DDZ-Net v2 七个子网 INT8 数值一致性、公开信息边界、残局精确覆盖、托管按钮几何与 UI 焦点输入门控、旁观投影无武器与胜者尾迹资格、固定视图武器快照过滤与低 id 增删投影稳定等），另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
+最近一次在 Windows/MinGW 开发机上实际运行的结果是 262 个 DouDizhu 用例全部通过、退出码 0（涵盖纯神经三档 AI、`DDZNN01` v4 19.7M 参数 3 角色主干与 4 阶段头 INT8 `< 1e-4` 数值一致性、108 维对手信念头与 V3 公开信息零泄漏边界、无模型 `NO_MODEL` 安全兜底、明牌/未明牌精确残局求解、`CBotSocialController` 队友失误/对手干扰砸道具与防乒乓反击及真人托管排除、`ResolveSeatEmoticonVisualId` 跨视角 AI 气泡路由、托管按钮几何与 UI 焦点输入门控、旁观投影无武器与胜者尾迹资格、固定视图武器快照过滤与低 id 增删投影稳定等），另有 2 个禁用用例不计入失败；`DDNet-Server.exe` 与 `testrunner.exe` 均可直接启动。早期两者曾因 `build/libwinpthread-1.dll` 与工具链自带同名 DLL 大小不一致而以 `0xC0000139` 退出，换上匹配的 DLL 后解除，见第五节。
 
-本轮新增/修改的 AI 与基准用例针对这些边界：`doudizhu_expert_test.cpp` 中的独立参考 minimax（只调用 `rules.h::LegalResponses` 与真实 `CCardList`）与专家≤5张残局精确求解逐根动作对比、真实会话地主明牌后两个农民视角正常搜索（覆盖明牌手牌不再重复计入采样牌池）、公开底牌不落入农民且54张牌守恒的采样检查、固定完整合法世界的战术断言（一手出完、队友应放行、不压队友、对手1张避免低单）；`doudizhu_bot_test.cpp` 的 BASIC/ADVANCED 固定会话 golden 决策与节点数；`doudizhu_benchmark_test.cpp` 的跨手/跨部署覆盖率归一化与 `RecomputePairedSummary` 配对汇总。新增断言在 `doudizhu_expert_test.cpp` 中通过 `expert_test::SolveExact`/`SampleWorlds` 的测试专用接口读取完整小世界，不改变产品或把隐藏手牌放入 `CBotObservation`。
+AI 与社交用例重点覆盖：`doudizhu_expert_test.cpp` 中的独立参考 minimax（只调用 `rules.h::LegalResponses` 与真实 `CCardList`）与专家残局精确求解逐根动作对比、V4 INT8 与 Python 量化副本逐层对齐、`V3FeatureAndBeliefMaskRespectPublicContract`（54 张守恒、公开底牌归属地主、明牌零隐藏不确定性与未公开手牌零泄漏）、固定完整合法世界战术断言；`doudizhu_bot_test.cpp` 的纯神经三档确定性与 `NoModelFallsBackSafelyWithoutHeuristics` 兜底检查；`doudizhu_interaction_test.cpp` 的 AI 社交砸道具/主动表情/冷却与单手上限定量校验及托管真人排除；`doudizhu_presentation_test.cpp` 的 AI 座位气泡路由校验；`doudizhu_benchmark_test.cpp` 的跨手/跨部署覆盖率归一化与配对汇总。
 
 本轮新增用例针对两处新行为：明牌后的地主手牌对旁观者与另外两个上桌视角都投影为牌面、地主本人不重复投影、未明牌手牌与发牌阶段仍只有牌背；以及两家对手牌组在 `OTHER_X = ±180`、`OPPONENT_STEP_X = 24`、每行 10 张两行时的组宽、中央净距、外缘不越毛毡、AI 开关仍在 360 瞄准半径内且不与牌体重叠。
 
@@ -142,7 +142,7 @@ Chrome 与 Edge 在本机渲染同一份源码的差异为 0.0000%，所以 1.2%
 - **真实鼠标与手感**：所有输入路径都由合成输入或单元测试覆盖，没有真人逐像素点击的验收记录。
 - **容器镜像**：本机没有 Docker/Podman，没有 `docker pull` 过任何已发布的镜像，也没有在本机运行过容器。镜像本身在 GitHub runner 上构建并烟测：`ci.yml` 的 `Build the container image` job 用 CI 产出的 Linux 包构建镜像，再启动容器读取启动日志。run `49066963380` 的该 job 全部 11 步成功，日志含 `server: Dou Dizhu mod v0.0.1-beta4 / DDNet 20.3`、`server: version 20.3 on linux amd64`、`server: Found 20 maps for maplist`，容器状态为 `running exit=0`。运行基座是 `ubuntu:26.04`，与构建 runner 的 glibc 一致（二进制要求 `GLIBC_2.43`/`2.39`，Debian 12 的基座在动态加载阶段即失败）；Dockerfile 里的 `ldd` 步骤负责在构建期暴露缺库。
 - **128 客户端满载**：没有做过满载延迟与稳定性测试。
-- **AI 强度对比**：专家档神经模型（`DDZ-Net` v1/v2）已在本仓库独立确认种子 `20270101`/`20270102` 共 800 发牌（Release 构建、默认预算）上验证相对 `ADVANCED` 的显著胜率与欢乐豆优势（v2 `+15.62pp`、`p = 2.0e-12`、豆差 `+55.76`），以及单线程 Release 出牌延迟（均值 `0.995 ms`、p99 `4.901 ms`、max `9.512 ms`、0 回退），详表见 [ai.md](ai.md) 第九之三节；但仍**未做过**真实人类高手大规模对战、跨规则变体泛化或 128 客户端满载并发下的延迟测试。基准可用 `doudizhu_bot_benchmark --full-hand --deals N --threads 6 --seed S --out ... --summary ...` 复现。
+- **AI 强度对比与社交观感**：新版纯神经 V4 模型（`DDZNN01` v4，19.16 MB）已在本仓库从未参与训练的独立确认种子 `20270101`–`20270103` 上验证：相对旧版 V2 专家档在 1,200 局配对中胜率 **`+4.92pp`**（`599/1200` vs `540/1200`，`p = 0.0005`）、场均豆差 **`+13.34`**；三档阶梯在 `20270101`（各 400 局）呈清晰单调递增（`EXPERT` 对 `BASIC` `+12.75pp / +48.25 豆`，`EXPERT` 对 `ADVANCED` `+6.75pp / +16.70 豆`，`ADVANCED` 对 `BASIC` `+2.75pp / +22.45 豆`）；单线程 Release 出牌延迟 `p50=4.00 ms`、`p95=8.15 ms`、`p99=13.54 ms`、`max=24.63 ms`，全量 0 拒绝、0 回退，详表见 [ai.md](ai.md) 第六节。但仍**未做过**真实人类高手大规模对战、跨规则变体泛化、128 客户端满载并发延迟，以及真实客户端下 AI 砸道具抛物线与气泡表情的肉眼验收。
 - **跨平台一致性**：Linux 构建只在 CI 里完整跑过，本地只在 Windows/MinGW 上完整跑过。
 - **真实的多人客户端观感**：旁观者在结算后是否真的回到大厅、旁观与同桌看到的明牌是否与心跳同步、两家牌组与地图座垫挪开后实际是否不再相接，都需要真人多客户端确认。服务端侧的单测与投影检查已实际运行，但它们只能证明投影输入与几何，不能代替肉眼验收；`ddz1_transparent` 的透明效果、资源提示位置等旧项同样仍无逐像素验收。
 - **旁观结算回大厅的集成路径**：控制器 `Tick()` 的 `SETTLEMENT -> LOBBY` 分支会把仍在旁观同一局的客户端送回大厅并写日志，但本轮没有针对该分支的控制器集成测试，只有代码路径与日志字段；因此上面那条仍待人工确认。
