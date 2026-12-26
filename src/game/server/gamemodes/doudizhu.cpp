@@ -1533,18 +1533,35 @@ void CGameControllerDouDizhu::Tick()
 			if(str_comp(m_Points->BoundName(Client), pName) != 0)
 				m_Points->Load(Client, pName, NowTick);
 		}
-		// Answers of `/points` and `/rank` are plain server lines: they are a
-		// reply the player asked for, not guidance of the game type.
+		// Answers of `/points` and `/rank` follow stock DDNet chat routing:
+		// found results broadcast to every connected player (localized per
+		// receiver and spam-checked against the requester), while misses and
+		// errors reply only to the requester.
 		while(true)
 		{
 			int MsgClient = -1;
+			bool Broadcast = false;
 			char aEnglish[256];
 			char aChinese[256];
-			if(!m_Points->TakeMessage(&MsgClient, aEnglish, sizeof(aEnglish), aChinese, sizeof(aChinese)))
+			if(!m_Points->TakeMessage(&MsgClient, aEnglish, sizeof(aEnglish), aChinese, sizeof(aChinese), &Broadcast))
 				break;
 			if(MsgClient < 0 || MsgClient >= MAX_CLIENTS || GameServer()->m_apPlayers[MsgClient] == nullptr)
 				continue;
-			SayLang(MsgClient, aEnglish, aChinese);
+			if(Broadcast)
+			{
+				if(GameServer()->ProcessSpamProtection(MsgClient))
+					continue;
+				log_info("chat", "*** %s", aEnglish);
+				for(int Client = 0; Client < MAX_CLIENTS; Client++)
+				{
+					if(GameServer()->m_apPlayers[Client] != nullptr)
+						SayLang(Client, aEnglish, aChinese);
+				}
+			}
+			else
+			{
+				SayLang(MsgClient, aEnglish, aChinese);
+			}
 		}
 		ProcessItemResults();
 	}
@@ -1578,8 +1595,8 @@ void CGameControllerDouDizhu::Tick()
 		{
 			if(m_ResourceRoom.Tick(Client, Server()->Tick()))
 			{
-			SayLang(Client, "doudizhu: resources ready. Click VERIFY to answer the card code.",
-				"斗地主：资源已就绪，点「验证」回答验证码。");
+			SayLang(Client, "Resources ready. Click VERIFY to answer the card code.",
+				"资源已就绪，点「验证」回答验证码。");
 			PlayMapSound(Client, doudizhu::ESound::ROOM_READY);
 				log_info("doudizhu", "resource load done; client_id=%d", Client);
 				if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
@@ -1617,8 +1634,8 @@ void CGameControllerDouDizhu::Tick()
 				continue;
 			ReleaseSeatToLobby(ClientId, Seat);
 			MoveClientToLobby(ClientId);
-			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
-				"斗地主：本局结束。点「加入」开始下一局，或点「旁观」观看。");
+			SayLang(ClientId, "Hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
+				"本局结束。点「加入」开始下一局，或点「旁观」观看。");
 		}
 		// A watcher holds no seat, so the loop above never sees it. Leaving the
 		// settlement ends the hand for the whole table, so a watcher goes to the
@@ -1633,8 +1650,8 @@ void CGameControllerDouDizhu::Tick()
 			if(m_aFlow[ClientId] != EClientFlow::SPECTATOR)
 				continue;
 			MoveClientToLobby(ClientId);
-			SayLang(ClientId, "doudizhu: hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
-				"斗地主：本局结束。点「加入」开始下一局，或点「旁观」观看。");
+			SayLang(ClientId, "Hand finished. Click JOIN for the next hand, or SPECTATE to watch.",
+				"本局结束。点「加入」开始下一局，或点「旁观」观看。");
 			log_info("doudizhu", "spectator returned; client_id=%d tick=%d", ClientId, Server()->Tick());
 		}
 		m_BotThink.Reset();
@@ -1933,8 +1950,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(Config()->m_SvDdzResourceRoom && !m_ResourceRoom.IsReady(ClientId))
 	{
-		SayLang(ClientId, "doudizhu: click LOAD and let the resource list finish before joining.",
-			"斗地主：请先点「加载」，等资源列表加载完成再入座。");
+		SayLang(ClientId, "Click LOAD and let the resource list finish before joining.",
+			"请先点「加载」，等资源列表加载完成再入座。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, resources not ready; client_id=%d", ClientId);
 		return false;
@@ -1949,8 +1966,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(m_Session.State() != ESessionState::LOBBY)
 	{
-		SayLang(ClientId, "doudizhu: a hand is in progress. Click SPECTATE to watch, or wait for the next lobby.",
-			"斗地主：本局正在进行。点「旁观」观看，或等待下一局。");
+		SayLang(ClientId, "A hand is in progress. Click SPECTATE to watch, or wait for the next lobby.",
+			"本局正在进行。点「旁观」观看，或等待下一局。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join refused, hand running; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
@@ -1960,8 +1977,8 @@ bool CGameControllerDouDizhu::TryJoinTable(int ClientId)
 
 	if(Seat < 0)
 	{
-		SayLang(ClientId, "doudizhu: no free seat. Click SPECTATE to watch.",
-			"斗地主：没有空座位。点「旁观」观看。");
+		SayLang(ClientId, "No free seat. Click SPECTATE to watch.",
+			"没有空座位。点「旁观」观看。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		log_info("doudizhu", "join failed, no free seat; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 		return false;
@@ -2339,7 +2356,7 @@ bool CGameControllerDouDizhu::OnPlayerKill(CPlayer *pPlayer, int Weapon)
 		m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
-		SayLang(ClientId, "doudizhu: you left the spectator view.", "斗地主：已退出旁观。");
+		SayLang(ClientId, "You left the spectator view.", "已退出旁观。");
 		return true;
 	}
 	// Already outside a seat and not spectating: the kill is consumed so a client
@@ -2617,8 +2634,8 @@ void CGameControllerDouDizhu::CompleteLanguageSelection(int ClientId)
 	m_ResourceRoom.ResetSkinReminder(ClientId);
 	SetFlow(ClientId, EClientFlow::RESOURCE);
 	PlaceCharacter(ClientId);
-	SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
-		"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
+	SayLang(ClientId, "Click LOAD to fetch every table resource, then VERIFY to answer the card code.",
+		"点「加载」加载全部桌面资源，再点「验证」回答验证码。");
 	SayBeansIntro(ClientId);
 	log_info("doudizhu", "resource room enter; client_id=%d", ClientId);
 }
@@ -2785,8 +2802,8 @@ void CGameControllerDouDizhu::SayBeansIntro(int ClientId)
 	// gates a seat. Saying it once keeps a player from assuming they were locked
 	// out after a bad run.
 	SayLang(ClientId,
-		"doudizhu: /points shows your beans and rank. Negative beans are allowed and never block joining or playing.",
-		"斗地主：/points 查询欢乐豆与排名。负分也可以继续游玩，不阻止入座，并会继续扣减。");
+		"/points shows your beans and rank. Negative beans are allowed and never block joining or playing.",
+		"/points 查询欢乐豆与排名。负分也可以继续游玩，不阻止入座，并会继续扣减。");
 }
 
 void CGameControllerDouDizhu::SendPointsDelta(int ClientId, int Delta)
@@ -3935,7 +3952,7 @@ bool CGameControllerDouDizhu::TryPressRoomButton(int ClientId, const vec2 &Viewe
 		m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 		SetFlow(ClientId, EClientFlow::LOBBY);
 		PlaceCharacter(ClientId);
-		SayLang(ClientId, "doudizhu: back in the lobby.", "斗地主：已回到大厅。");
+		SayLang(ClientId, "Back in the lobby.", "已回到大厅。");
 		PlayMapSound(ClientId, doudizhu::ESound::SEAT_LEAVE);
 		log_info("doudizhu", "spectator leave; client_id=%d", ClientId);
 	}
@@ -4500,7 +4517,7 @@ void CGameControllerDouDizhu::SendStatus(int ClientId)
 
 	if(ViewerSeat < 0)
 	{
-		str_format(aBuffer, sizeof(aBuffer), Chinese ? "斗地主：旁观中，状态 %s" : "doudizhu: spectating, state %s",
+		str_format(aBuffer, sizeof(aBuffer), Chinese ? "旁观中，状态 %s" : "Spectating, state %s",
 			Chinese ? SessionStateNameZh(m_Session.State()) : SessionStateName(m_Session.State()));
 		GameServer()->SendChatTarget(ClientId, aBuffer);
 		return;
@@ -4518,8 +4535,8 @@ void CGameControllerDouDizhu::SendStatus(int ClientId)
 	const int Visible = std::min(VISIBLE_HAND_CARDS, HandSize);
 
 	str_format(aBuffer, sizeof(aBuffer),
-		Chinese ? "斗地主：%s 回合=%s %d.%02d秒 已选=%d 显示=%d/%d" :
-					"doudizhu: %s turn=%s %d.%02ds selected=%d shown=%d/%d",
+		Chinese ? "%s 回合=%s %d.%02d秒 已选=%d 显示=%d/%d" :
+					"%s turn=%s %d.%02ds selected=%d shown=%d/%d",
 		Chinese ? SessionStateNameZh(m_Session.State()) : SessionStateName(m_Session.State()), aActing,
 		Remaining / 50, (Remaining % 50) * 2,
 		m_aSelectedCount[ViewerSeat], Visible, HandSize);
@@ -4621,10 +4638,7 @@ void CGameControllerDouDizhu::ReportError(int Seat, const char *pError)
 	if(ClientId < 0)
 		return;
 	const doudizhu::ELanguage Language = LanguageFor(ClientId);
-	char aBuffer[192];
-	str_format(aBuffer, sizeof(aBuffer), "%s%s", doudizhu::Text(Language, "doudizhu: ", "斗地主："),
-		doudizhu::LocalizeError(Language, pError));
-	GameServer()->SendChatTarget(ClientId, aBuffer);
+	GameServer()->SendChatTarget(ClientId, doudizhu::LocalizeError(Language, pError));
 	// An error is exactly the moment a player needs to hear that the action did
 	// not happen; the chat line alone is easy to miss mid hand.
 	PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
@@ -5136,7 +5150,7 @@ bool CGameControllerDouDizhu::ToggleSeatDelegate(int ClientId)
 	const int Seat = m_Session.SeatOfClient(ClientId);
 	if(Seat < 0 || Seat >= MAX_SEATS || !IsSeatedClient(ClientId))
 	{
-		SayLang(ClientId, "doudizhu: take a seat first to delegate it to AI.", "斗地主：请先入座再使用托管。");
+		SayLang(ClientId, "Take a seat first to delegate it to AI.", "请先入座再使用托管。");
 		return false;
 	}
 	if(m_Session.IsBot(Seat) || m_Session.IsHandoff(Seat))
@@ -5157,13 +5171,13 @@ bool CGameControllerDouDizhu::ToggleSeatDelegate(int ClientId)
 	m_aInputHoldGate[ClientId].RequireRelease();
 	if(Enable)
 	{
-		SayLang(ClientId, "doudizhu: AI takeover enabled. Click RESUME or the Auto button to play again.",
-			"斗地主：已开启托管，AI 会代打；点「恢复」可重新操作。");
+		SayLang(ClientId, "AI takeover enabled. Click RESUME or the Auto button to play again.",
+			"已开启托管，AI 会代打；点「恢复」可重新操作。");
 		EmitSeatEffect(Seat, ClientId, 2);
 	}
 	else
 	{
-		SayLang(ClientId, "doudizhu: you resumed control of your seat.", "斗地主：已恢复操作。");
+		SayLang(ClientId, "You resumed control of your seat.", "已恢复操作。");
 		EmitSeatEffect(Seat, ClientId, 3);
 	}
 	log_info("doudizhu", "seat delegate; seat=%d client_id=%d enabled=%d level=%s", Seat, ClientId, Enable ? 1 : 0,
@@ -5496,7 +5510,7 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind 
 		return false;
 	if(m_aItemPending[ClientId])
 	{
-		SayLang(ClientId, "doudizhu: previous item purchase is still being processed.", "斗地主：上一笔道具购买仍在处理中。");
+		SayLang(ClientId, "Previous item purchase is still being processed.", "上一笔道具购买仍在处理中。");
 		return true;
 	}
 	if(Target.m_Kind == EItemTargetKind::SEAT)
@@ -5504,7 +5518,7 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind 
 		const int Seat = Target.m_Seat;
 		if(Seat < 0 || Seat >= m_Session.SeatCount() || !ItemWheelSeatOccupied(m_Session, Seat))
 		{
-			SayLang(ClientId, "doudizhu: that seat is empty.", "斗地主：该座位为空。");
+			SayLang(ClientId, "That seat is empty.", "该座位为空。");
 			return true;
 		}
 		if(ViewerSeat >= 0 && Seat == ViewerSeat)
@@ -5516,7 +5530,7 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind 
 		if(TargetClient < 0 || TargetClient >= MAX_CLIENTS || TargetClient == ClientId ||
 			GameServer()->m_apPlayers[TargetClient] == nullptr || m_aFlow[TargetClient] != EClientFlow::SPECTATOR)
 		{
-			SayLang(ClientId, "doudizhu: that watcher is no longer available.", "斗地主：该旁观者已不可用。");
+			SayLang(ClientId, "That watcher is no longer available.", "该旁观者已不可用。");
 			return true;
 		}
 	}
@@ -5524,7 +5538,7 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind 
 		return false;
 	if(m_Points == nullptr || !m_Points->IsLoaded(ClientId))
 	{
-		SayLang(ClientId, "doudizhu: beans are still loading, try again shortly.", "斗地主：欢乐豆仍在加载，请稍后再试。");
+		SayLang(ClientId, "Beans are still loading, try again shortly.", "欢乐豆仍在加载，请稍后再试。");
 		return true;
 	}
 	const int Price = doudizhu::ItemPrice(Item);
@@ -5540,7 +5554,7 @@ bool CGameControllerDouDizhu::TryPurchaseItem(int ClientId, doudizhu::EItemKind 
 	if(!m_Points->SubmitItemPurchase(ClientId, static_cast<int>(m_aItemNonce[ClientId]), aKey, static_cast<int>(Item), Price,
 		   Target.m_Seat, Target.m_ClientId, aTargetName, Server()->Tick()))
 	{
-		SayLang(ClientId, "doudizhu: purchase could not be queued, try again.", "斗地主：道具购买未能入队，请重试。");
+		SayLang(ClientId, "Purchase could not be queued, try again.", "道具购买未能入队，请重试。");
 		return true;
 	}
 	m_aItemPending[ClientId] = true;
@@ -5579,8 +5593,8 @@ void CGameControllerDouDizhu::ProcessItemResults()
 		}
 		if(Result.m_Failed || !Result.m_Committed)
 		{
-			QueueSystemWhisper(Result.m_ClientId, "doudizhu: item purchase failed; no beans were charged.",
-				"斗地主：道具购买失败，未扣除欢乐豆。");
+			QueueSystemWhisper(Result.m_ClientId, "Item purchase failed; no beans were charged.",
+				"道具购买失败，未扣除欢乐豆。");
 			continue;
 		}
 		const EItemKind Item = static_cast<EItemKind>(Result.m_ItemKind);
@@ -5654,13 +5668,12 @@ void CGameControllerDouDizhu::ProcessItemResults()
 			char aHitEn[192], aHitZh[192];
 			str_format(aHitEn, sizeof(aHitEn), "%s threw %s at you", Server()->ClientName(Result.m_ClientId), pItemEn);
 			str_format(aHitZh, sizeof(aHitZh), "%s 向你扔了%s", Server()->ClientName(Result.m_ClientId), pItemZh);
-			GameServer()->SendBroadcast(LanguageFor(HitClient) == ELanguage::ZH ? aHitZh : aHitEn, HitClient, true);
 			QueueSystemWhisper(HitClient, aHitEn, aHitZh);
 		}
 		char aEn[160], aZh[160];
-		str_format(aEn, sizeof(aEn), "doudizhu: bought %s for %d beans. Balance: %lld", pItemEn, Result.m_Price,
+		str_format(aEn, sizeof(aEn), "Bought %s for %d beans. Balance: %lld", pItemEn, Result.m_Price,
 			static_cast<long long>(Result.m_Points));
-		str_format(aZh, sizeof(aZh), "斗地主：购买%s花费 %d 欢乐豆。当前余额：%lld", pItemZh, Result.m_Price,
+		str_format(aZh, sizeof(aZh), "购买%s花费 %d 欢乐豆。当前余额：%lld", pItemZh, Result.m_Price,
 			static_cast<long long>(Result.m_Points));
 		QueueSystemWhisper(Result.m_ClientId, aEn, aZh);
 		log_info("doudizhu", "item thrown; client_id=%d item=%s target_seat=%d target_client=%d target=%s price=%d points=%lld",
@@ -5763,7 +5776,6 @@ void CGameControllerDouDizhu::DispatchBotSocialThrow(const doudizhu::CBotSocialE
 		char aHitEn[192], aHitZh[192];
 		str_format(aHitEn, sizeof(aHitEn), "%s threw %s at you", pBotName, pItemEn);
 		str_format(aHitZh, sizeof(aHitZh), "%s 向你扔了%s", pBotName, pItemZh);
-		GameServer()->SendBroadcast(LanguageFor(HitClient) == ELanguage::ZH ? aHitZh : aHitEn, HitClient, true);
 		QueueSystemWhisper(HitClient, aHitEn, aHitZh);
 	};
 
@@ -6197,8 +6209,8 @@ void CGameControllerDouDizhu::ResetClientFlow(int ClientId)
 		SetFlow(ClientId, EClientFlow::RESOURCE);
 		PlaceCharacter(ClientId);
 		// The same guidance a fresh connection gets, in the language this player chose.
-		SayLang(ClientId, "doudizhu: click LOAD to fetch every table resource, then VERIFY to answer the card code.",
-			"斗地主：点「加载」加载全部桌面资源，再点「验证」回答验证码。");
+		SayLang(ClientId, "Click LOAD to fetch every table resource, then VERIFY to answer the card code.",
+			"点「加载」加载全部桌面资源，再点「验证」回答验证码。");
 	}
 	else
 	{
@@ -6314,10 +6326,10 @@ void CGameControllerDouDizhu::LeaveSeat(int ClientId, int Seat)
 	HandOffSeat(ClientId, Seat);
 	MoveClientToLobby(ClientId);
 	if(RunningHand)
-		SayLang(ClientId, "doudizhu: you left the seat. The server finishes this hand for you.",
-			"斗地主：已离开座位，本局由服务器代打。");
+		SayLang(ClientId, "You left the seat. The server finishes this hand for you.",
+			"已离开座位，本局由服务器代打。");
 	else
-		SayLang(ClientId, "doudizhu: you left the seat.", "斗地主：已离开座位。");
+		SayLang(ClientId, "You left the seat.", "已离开座位。");
 	PlayMapSound(ClientId, doudizhu::ESound::SEAT_LEAVE);
 	log_info("doudizhu", "seat leave; client_id=%d seat=%d state=%s", ClientId, Seat, SessionStateName(m_Session.State()));
 }
@@ -6341,8 +6353,8 @@ void CGameControllerDouDizhu::ConfirmLobbyEntry(int ClientId)
 	}
 	m_VerificationRoom.Clear(ClientId);
 	MoveClientToLobby(ClientId);
-	SayLang(ClientId, "doudizhu: lobby entered. Click JOIN for a seat, or SPECTATE to watch.",
-		"斗地主：已进入大厅。点「加入」入座，或点「旁观」观看。");
+	SayLang(ClientId, "Lobby entered. Click JOIN for a seat, or SPECTATE to watch.",
+		"已进入大厅。点「加入」入座，或点「旁观」观看。");
 	log_info("doudizhu", "lobby entry confirmed; client_id=%d", ClientId);
 }
 
@@ -6388,8 +6400,8 @@ void CGameControllerDouDizhu::StartVerification(int ClientId)
 	}
 	SetFlow(ClientId, EClientFlow::VERIFICATION);
 	PlaceCharacter(ClientId);
-	SayLang(ClientId, "doudizhu: click the four cards of the code above the table in order, then CONFIRM.",
-		"斗地主：按顺序点击桌面上方的四张验证码卡牌，再点「确认」。");
+	SayLang(ClientId, "Click the four cards of the code above the table in order, then CONFIRM.",
+		"按顺序点击桌面上方的四张验证码卡牌，再点「确认」。");
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "verification enter; client_id=%d flow=%d region=%s", ClientId, static_cast<int>(m_aFlow[ClientId]),
 		doudizhu::RegionName(m_aRegion[ClientId]));
@@ -6407,7 +6419,7 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 	case doudizhu::CVerificationRoom::ESubmitResult::CORRECT:
 		log_info("doudizhu", "verification accepted; client_id=%d round=%d", ClientId,
 			m_VerificationRoom.Challenge(ClientId).m_Round);
-		SayLang(ClientId, "doudizhu: verification passed.", "斗地主：验证成功。");
+		SayLang(ClientId, "Verification passed.", "验证成功。");
 		PlayMapSound(ClientId, doudizhu::ESound::ROOM_READY);
 		// Only the accepted answer opens the lobby. ConfirmLobbyEntry also clears
 		// the challenge and moves the character, so this is the one exit.
@@ -6416,8 +6428,8 @@ void CGameControllerDouDizhu::SubmitVerification(int ClientId)
 	case doudizhu::CVerificationRoom::ESubmitResult::WRONG:
 		log_info("doudizhu", "verification rejected; client_id=%d round=%d", ClientId,
 			m_VerificationRoom.Challenge(ClientId).m_Round);
-		SayLang(ClientId, "doudizhu: wrong code. The cards were reshuffled, pick again.",
-			"斗地主：验证码错误，已重新洗牌，请重新选择。");
+		SayLang(ClientId, "Wrong code. The cards were reshuffled, pick again.",
+			"验证码错误，已重新洗牌，请重新选择。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		break;
 	case doudizhu::CVerificationRoom::ESubmitResult::REJECTED:
@@ -6439,8 +6451,8 @@ void CGameControllerDouDizhu::EnterSpectator(int ClientId)
 	m_aSpectateReturn[ClientId] = doudizhu::ERegion::LOBBY;
 	SetFlow(ClientId, EClientFlow::SPECTATOR);
 	PlaceCharacter(ClientId);
-	SayLang(ClientId, "doudizhu: spectating. Click LEAVE to return to the lobby.",
-		"斗地主：旁观中。点「离开」返回大厅。");
+	SayLang(ClientId, "Spectating. Click LEAVE to return to the lobby.",
+		"旁观中。点「离开」返回大厅。");
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "spectator enter; client_id=%d state=%s", ClientId, SessionStateName(m_Session.State()));
 }
@@ -6453,8 +6465,8 @@ void CGameControllerDouDizhu::StartResourceLoading(int ClientId)
 		return;
 	if(!m_ResourceRoom.StartLoading(ClientId, Server()->Tick()))
 		return;
-	SayLang(ClientId, "doudizhu: loading table resources, the list fills up one entry at a time.",
-		"斗地主：正在加载桌面资源，列表会逐项出现。");
+	SayLang(ClientId, "Loading table resources, the list fills up one entry at a time.",
+		"正在加载桌面资源，列表会逐项出现。");
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "resource load start; client_id=%d", ClientId);
 	if(Config()->m_SvDdzTestProjectionDir[0] != '\0')
@@ -6503,11 +6515,11 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 		// and what the connection instructions refer to.
 		QueueSystemWhisper(ClientId,
 			Urls.m_HasBase && Urls.m_HasCommunity ?
-				"Dou Dizhu skins: press F1, then enter the two configurations below." :
-				"Dou Dizhu skins: press F1, then enter the configuration below.",
+				"Skin setup: press F1, then enter the two configurations below." :
+				"Skin setup: press F1, then enter the configuration below.",
 			Urls.m_HasBase && Urls.m_HasCommunity ?
-				"斗地主皮肤：按 F1 后依次输入下面两条配置。" :
-				"斗地主皮肤：按 F1 后输入下面这条配置。");
+				"皮肤配置：按 F1 后依次输入下面两条配置。" :
+				"皮肤配置：按 F1 后输入下面这条配置。");
 		if(Urls.m_HasBase)
 		{
 			char aPlain[512];
@@ -6528,8 +6540,8 @@ void CGameControllerDouDizhu::SendSkinReminder(int ClientId)
 		// No format argument here, so this is a plain copy rather than
 		// `str_format`, which asserts when it has nothing to substitute.
 		QueueSystemWhisper(ClientId,
-			"Dou Dizhu skins: this server configured neither sv_ddz_skin_download_url nor sv_ddz_skin_community_download_url.",
-			"斗地主皮肤：服务器未配置 sv_ddz_skin_download_url，也未配置 sv_ddz_skin_community_download_url。");
+			"Skin setup: this server configured neither sv_ddz_skin_download_url nor sv_ddz_skin_community_download_url.",
+			"皮肤配置：服务器未配置 sv_ddz_skin_download_url，也未配置 sv_ddz_skin_community_download_url。");
 	}
 	log_info("doudizhu", "skin reminder; client_id=%d configured=%d community_configured=%d tick=%d", ClientId,
 		Urls.m_HasBase ? 1 : 0, Urls.m_HasCommunity ? 1 : 0, Server()->Tick());
@@ -6698,8 +6710,8 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 		return;
 	if(m_Session.IsRoundOpen())
 	{
-		SayLang(ClientId, "doudizhu: you lead this round, so there is nothing to follow. Pick any cards.",
-			"斗地主：本轮由你领出，只需任意选牌，没有提示。");
+		SayLang(ClientId, "You lead this round, so there is nothing to follow. Pick any cards.",
+			"本轮由你领出，只需任意选牌，没有提示。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		return;
 	}
@@ -6710,8 +6722,8 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 	{
 		// Clearing the selection would be wrong here: the player may still want to
 		// press Pass with nothing selected, and an empty selection is already that.
-		SayLang(ClientId, "doudizhu: no card can beat the last play. Pass is the only move.",
-			"斗地主：没有能压过上家的牌，只能 Pass。");
+		SayLang(ClientId, "No card can beat the last play. Pass is the only move.",
+			"没有能压过上家的牌，只能 Pass。");
 		PlayMapSound(ClientId, doudizhu::ESound::UI_INVALID);
 		return;
 	}
@@ -6740,8 +6752,8 @@ void CGameControllerDouDizhu::ApplyHint(int Seat)
 	FormatCards(Choice.m_Cards, aCards, sizeof(aCards));
 	char aEnglish[192];
 	char aChinese[192];
-	str_format(aEnglish, sizeof(aEnglish), "doudizhu: hint selected %s. Click Play to play it.", aCards);
-	str_format(aChinese, sizeof(aChinese), "斗地主：提示已选中 %s，点 Play 出牌。", aCards);
+	str_format(aEnglish, sizeof(aEnglish), "Hint selected %s. Click Play to play it.", aCards);
+	str_format(aChinese, sizeof(aChinese), "提示已选中 %s，点 Play 出牌。", aCards);
 	SayLang(ClientId, aEnglish, aChinese);
 	PlayMapSound(ClientId, doudizhu::ESound::UI_CLICK);
 	log_info("doudizhu", "hint; seat=%d client_id=%d cards=%d combo=%s", Seat, ClientId,

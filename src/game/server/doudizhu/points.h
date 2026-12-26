@@ -220,7 +220,7 @@ public:
 	// false when the query was suppressed or no request could be created. The
 	// answer is delivered through TakeMessage.
 	bool Query(int ClientId, int NowTick, EPointsQueryKind Kind = EPointsQueryKind::POINTS, const char *pTargetName = nullptr);
-	bool TakeMessage(int *pClientId, char *pEnglish, int EnglishSize, char *pChinese, int ChineseSize);
+	bool TakeMessage(int *pClientId, char *pEnglish, int EnglishSize, char *pChinese, int ChineseSize, bool *pBroadcast = nullptr);
 	bool QueryPending(int ClientId) const;
 
 	// Queues one settled hand. Writing happens on the database thread. A
@@ -284,6 +284,7 @@ private:
 	struct CMessage
 	{
 		int m_ClientId = -1;
+		bool m_Broadcast = false;
 		char m_aEnglish[256] = "";
 		char m_aChinese[256] = "";
 	};
@@ -305,7 +306,7 @@ private:
 	bool QueueWrite(const CPointsSettlement &Settlement, const CItemPurchaseMetadata &Item, int NowTick);
 	void StartWrite(CPendingWrite &Pending, const char *pDebugName);
 	void PushItemResult(const CItemPurchaseResult &Result);
-	void QueueMessage(int ClientId, const char *pEnglish, const char *pChinese);
+	void QueueMessage(int ClientId, const char *pEnglish, const char *pChinese, bool Broadcast = false);
 	void ApplySettlementToCache(const CPointsSettlement &Settlement, const CPointsWriteResult &Result);
 };
 

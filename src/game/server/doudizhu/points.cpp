@@ -693,13 +693,15 @@ void CPoints::ProcessQueries()
 		char aEnglish[256];
 		char aChinese[256];
 		FormatPointsQueryMessage(Result, aEnglish, sizeof(aEnglish), aChinese, sizeof(aChinese));
-		QueueMessage(Client, aEnglish, aChinese);
+		// Match stock DDNet: found /points and /rank results broadcast to all
+		// players, while misses and errors reply only to the requester.
+		QueueMessage(Client, aEnglish, aChinese, Result.m_Success && Result.m_Found);
 		State.m_pQuery = nullptr;
 		State.m_aQueryName[0] = '\0';
 	}
 }
 
-void CPoints::QueueMessage(int ClientId, const char *pEnglish, const char *pChinese)
+void CPoints::QueueMessage(int ClientId, const char *pEnglish, const char *pChinese, bool Broadcast)
 {
 	if(m_MessageCount >= MAX_MESSAGES)
 	{
@@ -712,17 +714,20 @@ void CPoints::QueueMessage(int ClientId, const char *pEnglish, const char *pChin
 	}
 	CMessage &Message = m_aMessages[m_MessageCount++];
 	Message.m_ClientId = ClientId;
+	Message.m_Broadcast = Broadcast;
 	str_copy(Message.m_aEnglish, pEnglish);
 	str_copy(Message.m_aChinese, pChinese);
 }
 
-bool CPoints::TakeMessage(int *pClientId, char *pEnglish, int EnglishSize, char *pChinese, int ChineseSize)
+bool CPoints::TakeMessage(int *pClientId, char *pEnglish, int EnglishSize, char *pChinese, int ChineseSize, bool *pBroadcast)
 {
 	if(m_MessageCount <= 0)
 		return false;
 	const CMessage &Message = m_aMessages[0];
 	if(pClientId != nullptr)
 		*pClientId = Message.m_ClientId;
+	if(pBroadcast != nullptr)
+		*pBroadcast = Message.m_Broadcast;
 	if(pEnglish != nullptr)
 		str_copy(pEnglish, Message.m_aEnglish, EnglishSize);
 	if(pChinese != nullptr)
