@@ -72,10 +72,8 @@ row that already exists with the same delta is a replay and does not add again;
 a row that exists with a different delta is a conflict and the whole hand rolls
 back. Totals saturate at the `BIGINT` range instead of wrapping.
 
-In-hand item purchases reuse the same tables and transaction path: one row is
-written with an `item-<nonce>-<client>-<sequence>` ledger id, the buyer's bound
-name and a negative delta (`-10` for an egg, `-25` for a tomato). A replay of
-the same key never deducts again. No balance floor is enforced, so the stored
+In-hand item purchases can reuse the same tables and transaction path in `CPoints` (`item-<nonce>-<client>-<sequence>` ledger id with a negative delta), which is exercised by the unit tests. In the current game mode, throwing eggs and tomatoes is free (`EGG_PRICE = TOMATO_PRICE = 0`) and does not write to the points ledger. A replay of
+the same paid key never deducts again. No balance floor is enforced, so the stored
 total may become negative. The controller only emits the throw animation,
 broadcast and balance whisper after the normal transaction commits and reads
 the authoritative total back from the database; backup-only or failed writes

@@ -594,6 +594,8 @@ TEST(DouDizhuPoints, TheRacePointsTableIsNotTouched)
 
 TEST(DouDizhuPoints, ItemPurchaseDeductsAndAllowsNegativeBalance)
 {
+	constexpr int TEST_ITEM_PRICE_SMALL = 10;
+	constexpr int TEST_ITEM_PRICE_LARGE = 25;
 	CPointsDb Db;
 	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
 	CWriteOutcome Hand;
@@ -603,12 +605,12 @@ TEST(DouDizhuPoints, ItemPurchaseDeductsAndAllowsNegativeBalance)
 	str_copy(Egg.m_aHandId, "item-nonce-0-1");
 	Egg.m_Count = 1;
 	str_copy(Egg.m_aEntries[0].m_aName, "buyer");
-	Egg.m_aEntries[0].m_Delta = -EGG_PRICE;
+	Egg.m_aEntries[0].m_Delta = -TEST_ITEM_PRICE_SMALL;
 	CItemPurchaseMetadata EggMeta;
 	EggMeta.m_Item = true;
 	EggMeta.m_ClientId = 0;
 	EggMeta.m_ItemKind = static_cast<int>(EItemKind::EGG);
-	EggMeta.m_Price = EGG_PRICE;
+	EggMeta.m_Price = TEST_ITEM_PRICE_SMALL;
 	EggMeta.m_TargetSeat = 1;
 	str_copy(EggMeta.m_aTargetName, "opponent");
 	str_copy(EggMeta.m_aKey, "item-nonce-0-1");
@@ -617,30 +619,31 @@ TEST(DouDizhuPoints, ItemPurchaseDeductsAndAllowsNegativeBalance)
 	CWriteOutcome EggWrite;
 	ASSERT_TRUE(WriteHand(Db, Egg, &EggWrite, Write::NORMAL, &EggMeta, &Committed, &Points)) << Db.Error();
 	EXPECT_TRUE(Committed);
-	EXPECT_EQ(Points, 5 - EGG_PRICE);
-	EXPECT_EQ(EggWrite.m_aPoints[0], 5 - EGG_PRICE);
+	EXPECT_EQ(Points, 5 - TEST_ITEM_PRICE_SMALL);
+	EXPECT_EQ(EggWrite.m_aPoints[0], 5 - TEST_ITEM_PRICE_SMALL);
 
 	CPointsSettlement Tomato;
 	str_copy(Tomato.m_aHandId, "item-nonce-0-2");
 	Tomato.m_Count = 1;
 	str_copy(Tomato.m_aEntries[0].m_aName, "buyer");
-	Tomato.m_aEntries[0].m_Delta = -TOMATO_PRICE;
+	Tomato.m_aEntries[0].m_Delta = -TEST_ITEM_PRICE_LARGE;
 	CItemPurchaseMetadata TomatoMeta = EggMeta;
 	TomatoMeta.m_ItemKind = static_cast<int>(EItemKind::TOMATO);
-	TomatoMeta.m_Price = TOMATO_PRICE;
+	TomatoMeta.m_Price = TEST_ITEM_PRICE_LARGE;
 	str_copy(TomatoMeta.m_aKey, "item-nonce-0-2");
 	CWriteOutcome TomatoWrite;
 	ASSERT_TRUE(WriteHand(Db, Tomato, &TomatoWrite, Write::NORMAL, &TomatoMeta, &Committed, &Points)) << Db.Error();
 	EXPECT_TRUE(Committed);
-	EXPECT_EQ(Points, 5 - EGG_PRICE - TOMATO_PRICE);
+	EXPECT_EQ(Points, 5 - TEST_ITEM_PRICE_SMALL - TEST_ITEM_PRICE_LARGE);
 	EXPECT_LT(Points, 0);
 	bool Found = false;
-	EXPECT_EQ(Db.ReadPoints("buyer", &Found), 5 - EGG_PRICE - TOMATO_PRICE);
+	EXPECT_EQ(Db.ReadPoints("buyer", &Found), 5 - TEST_ITEM_PRICE_SMALL - TEST_ITEM_PRICE_LARGE);
 	EXPECT_TRUE(Found);
 }
 
 TEST(DouDizhuPoints, ReplayedItemKeyDoesNotDeductTwiceAndHandKeysAreIndependent)
 {
+	constexpr int TEST_ITEM_PRICE_SMALL = 10;
 	CPointsDb Db;
 	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
 	CWriteOutcome Hand;
@@ -650,12 +653,12 @@ TEST(DouDizhuPoints, ReplayedItemKeyDoesNotDeductTwiceAndHandKeysAreIndependent)
 	str_copy(Item.m_aHandId, "item-key");
 	Item.m_Count = 1;
 	str_copy(Item.m_aEntries[0].m_aName, "alice");
-	Item.m_aEntries[0].m_Delta = -EGG_PRICE;
+	Item.m_aEntries[0].m_Delta = -TEST_ITEM_PRICE_SMALL;
 	CItemPurchaseMetadata Meta;
 	Meta.m_Item = true;
 	Meta.m_ClientId = 0;
 	Meta.m_ItemKind = static_cast<int>(EItemKind::EGG);
-	Meta.m_Price = EGG_PRICE;
+	Meta.m_Price = TEST_ITEM_PRICE_SMALL;
 	str_copy(Meta.m_aKey, "item-key");
 	CWriteOutcome First;
 	bool Committed = false;
@@ -684,18 +687,19 @@ TEST(DouDizhuPoints, ReplayedItemKeyDoesNotDeductTwiceAndHandKeysAreIndependent)
 
 TEST(DouDizhuPoints, BackupOnlyItemWriteIsNotCommitted)
 {
+	constexpr int TEST_ITEM_PRICE_LARGE = 25;
 	CPointsDb Db;
 	ASSERT_TRUE(CPoints::EnsureTables(Db.Conn(), Db.Error(), Db.ErrorSize())) << Db.Error();
 	CPointsSettlement Item;
 	str_copy(Item.m_aHandId, "item-backup");
 	Item.m_Count = 1;
 	str_copy(Item.m_aEntries[0].m_aName, "alice");
-	Item.m_aEntries[0].m_Delta = -TOMATO_PRICE;
+	Item.m_aEntries[0].m_Delta = -TEST_ITEM_PRICE_LARGE;
 	CItemPurchaseMetadata Meta;
 	Meta.m_Item = true;
 	Meta.m_ClientId = 0;
 	Meta.m_ItemKind = static_cast<int>(EItemKind::TOMATO);
-	Meta.m_Price = TOMATO_PRICE;
+	Meta.m_Price = TEST_ITEM_PRICE_LARGE;
 	str_copy(Meta.m_aKey, "item-backup");
 	bool Committed = false;
 	int64_t Points = 0;

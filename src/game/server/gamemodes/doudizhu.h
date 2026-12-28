@@ -454,6 +454,7 @@ private:
 	// the player stays in the game and keeps their beans. The AI driver simply
 	// plays the turn while this flag is set.
 	bool m_aSeatDelegate[doudizhu::MAX_SEATS] = {};
+	int m_aDelegateEffectTick[doudizhu::MAX_SEATS] = {-1, -1, -1, -1};
 	// Last seat state the projection was told about: a delegated human seat is
 	// drawn as server-driven so it can show its Auto/Resume button, but its
 	// identity is still the human name.
@@ -473,12 +474,6 @@ private:
 	// Hover-triggered item wheel per client. Inactive by default; opened only
 	// while the cursor hovers a valid opponent seat or spectator.
 	doudizhu::CItemWheelState m_aItemWheel[MAX_CLIENTS] = {};
-	// Private per-connection nonce mixed into the idempotent item purchase key;
-	// the sequence advances on every submitted purchase so a retry of the same
-	// click can reuse the key while a new click can never collide.
-	uint32_t m_aItemNonce[MAX_CLIENTS] = {};
-	uint32_t m_aItemSequence[MAX_CLIENTS] = {};
-	bool m_aItemPending[MAX_CLIENTS] = {};
 	// Display-only item projectiles live in a bounded controller pool with no
 	// game-world entity and no SnapNewId allocation: each viewer resolves stable
 	// snapshot ids in [0, MAX_CLIENTS) strictly disjoint from real players and
@@ -494,12 +489,14 @@ private:
 	// Emits one native, event-only table/lobby effect for one seat. Kind:
 	// 0 spawn, 1 death, 2 birthday (delegate on), 3 finish (delegate off).
 	void EmitSeatEffect(int Seat, int ClientId, int Kind);
+	// Periodically re-emits the overhead confetti effect while a human seat is
+	// delegated so it stays visible for the whole delegation.
+	void TickDelegateEffects(int NowTick);
 	void ClearItemWheel(int ClientId);
 	void UpdateItemWheelHover(int ClientId, int NowTick, bool RefreshSpectators);
 	void ApplyItemWheelToProjectionInput(int ClientId);
 	bool HandleItemWheelClick(int ClientId, const vec2 &ViewerTarget, int NowTick);
-	bool TryPurchaseItem(int ClientId, doudizhu::EItemKind Item, const doudizhu::CItemTarget &Target);
-	void ProcessItemResults();
+	bool TryThrowItem(int ClientId, doudizhu::EItemKind Item, const doudizhu::CItemTarget &Target);
 
 	int m_aTestProjectionLastTick[MAX_CLIENTS + 1];
 	void DumpProjectionForTest(int SnappingClient, const doudizhu::CProjection &Projection);

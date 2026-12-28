@@ -4111,6 +4111,51 @@ TEST(DouDizhuPresentation, LocalProjectionSkinOnlyHidesTheOwnSpectator)
 	EXPECT_STREQ(LocalProjectionSkin(false, "ddz1_jb"), "ddz1_jb");
 	EXPECT_STREQ(LocalProjectionSkin(false, ""), "default");
 	EXPECT_STREQ(LocalProjectionSkin(false, nullptr), "default");
+	EXPECT_STREQ(LocalProjectionSkin(true, true, "ddz1_jb"), "ddz1_transparent");
+	EXPECT_STREQ(LocalProjectionSkin(false, true, "ddz1_jb"), "Robot");
+	EXPECT_STREQ(LocalProjectionSkin(false, true, ""), "Robot");
+	EXPECT_STREQ(LocalProjectionSkin(false, true, nullptr), "Robot");
+	EXPECT_STREQ(LocalProjectionSkin(false, false, "ddz1_jb"), "ddz1_jb");
+	EXPECT_STREQ(LocalProjectionSkin(false, false, ""), "default");
+	EXPECT_STREQ(LocalProjectionSkin(false, false, nullptr), "default");
+}
+
+TEST(DouDizhuPresentation, DelegatedSeatUsesRobotSkinAndClearsCustomColor)
+{
+	CVisualIdentity Identity;
+	Identity.m_Valid = true;
+	str_copy(Identity.m_aName, "Alice");
+	str_copy(Identity.m_aClan, "Clan");
+	Identity.m_Country = 42;
+	str_copy(Identity.m_aSkin, "cammo");
+	Identity.m_UseCustomColor = 1;
+	Identity.m_ColorBody = 12345;
+	Identity.m_ColorFeet = 67890;
+
+	// Non-delegated identity keeps its skin and custom colors.
+	CVisualIdentity Unchanged = Identity;
+	ApplyDelegatedSkinOverride(Unchanged, false);
+	EXPECT_STREQ(Unchanged.m_aSkin, "cammo");
+	EXPECT_EQ(Unchanged.m_UseCustomColor, 1);
+	EXPECT_EQ(Unchanged.m_ColorBody, 12345);
+	EXPECT_EQ(Unchanged.m_ColorFeet, 67890);
+
+	// Invalid identity is untouched even when Delegated is true.
+	CVisualIdentity Invalid;
+	ApplyDelegatedSkinOverride(Invalid, true);
+	EXPECT_FALSE(Invalid.m_Valid);
+	EXPECT_STREQ(Invalid.m_aSkin, "");
+
+	// Delegated human identity switches to Robot skin and clears custom colors.
+	ApplyDelegatedSkinOverride(Identity, true);
+	EXPECT_TRUE(Identity.m_Valid);
+	EXPECT_STREQ(Identity.m_aName, "Alice");
+	EXPECT_STREQ(Identity.m_aClan, "Clan");
+	EXPECT_EQ(Identity.m_Country, 42);
+	EXPECT_STREQ(Identity.m_aSkin, "Robot");
+	EXPECT_EQ(Identity.m_UseCustomColor, 0);
+	EXPECT_EQ(Identity.m_ColorBody, 0);
+	EXPECT_EQ(Identity.m_ColorFeet, 0);
 }
 
 // The room hints and the code prompt are written by the mod, so they follow the
@@ -5686,7 +5731,7 @@ TEST(DouDizhuPresentation, ResetProjectionViewFlagsClearsStaleVerificationButton
 
 TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 {
-	EXPECT_TRUE(RoleShowsName(EVisualRole::ITEM_OPTION));
+	EXPECT_FALSE(RoleShowsName(EVisualRole::ITEM_OPTION));
 	EXPECT_STREQ(VisualRoleName(EVisualRole::ITEM_OPTION), "item-option");
 	EXPECT_EQ(CVisualId::ItemWheelOption(0), CVisualId::SeatToggle(2));
 	EXPECT_EQ(CVisualId::ItemWheelOption(1), CVisualId::SeatToggle(3));
@@ -5706,7 +5751,7 @@ TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 	}
 	Table.m_Input.m_SpectatorCount = CVisualId::SPECTATORS_SHOWN;
 
-	// Seated viewer 0 hovering opponent seat 1 sees both options with localized prices.
+	// Seated viewer 0 hovering opponent seat 1 sees both options with empty names.
 	Table.m_Input.m_ItemWheelVisible = true;
 	Table.m_Input.m_ItemWheelTargetIsSpectator = false;
 	Table.m_Input.m_ItemWheelTargetSeat = 1;
@@ -5729,14 +5774,14 @@ TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 		{
 			EXPECT_EQ(Tee.m_CardIndex, 0);
 			EXPECT_STREQ(Tee.m_aSkin, "ddz1_item_egg");
-			EXPECT_STREQ(Tee.m_aName, "10豆");
+			EXPECT_STREQ(Tee.m_aName, "");
 			pEgg = &Tee;
 		}
 		else
 		{
 			EXPECT_EQ(Tee.m_CardIndex, 1);
 			EXPECT_STREQ(Tee.m_aSkin, "ddz1_item_tomato");
-			EXPECT_STREQ(Tee.m_aName, "25豆");
+			EXPECT_STREQ(Tee.m_aName, "");
 			pTomato = &Tee;
 		}
 	}
@@ -5744,7 +5789,7 @@ TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 	ASSERT_NE(pTomato, nullptr);
 	EXPECT_LT(pEgg->m_Y, pTomato->m_Y) << "egg must sit above tomato";
 
-	// English labels carry plain numbers.
+	// English labels also carry empty names.
 	Table.m_Input.m_Language = ELanguage::EN;
 	const CProjection SeatedEn = BuildProjection(Session, 0, Table.m_Input);
 	int Options = 0;
@@ -5752,7 +5797,7 @@ TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 	{
 		if(Tee.m_Role != EVisualRole::ITEM_OPTION)
 			continue;
-		EXPECT_STREQ(Tee.m_aName, Tee.m_Slot == CVisualId::ItemWheelOption(0) ? "10" : "25");
+		EXPECT_STREQ(Tee.m_aName, "");
 		Options++;
 	}
 	EXPECT_EQ(Options, CVisualId::ITEM_WHEEL_OPTIONS);
@@ -5810,6 +5855,7 @@ TEST(DouDizhuPresentation, ItemWheelProjectionLayoutAndPrivacy)
 		EXPECT_LT(EggY, TomatoY) << pLabel;
 		const float OptionGap = length(vec2(TomatoX - EggX, TomatoY - EggY));
 		EXPECT_GT(OptionGap, 2.0f * CLayout::ITEM_OPTION_HIT_RADIUS) << pLabel;
+		EXPECT_LT(OptionGap, 68.0f) << pLabel;
 		EXPECT_GT(length(vec2(EggX - TargetX, EggY - TargetY)),
 			CLayout::ITEM_TARGET_HIT_RADIUS + CLayout::ITEM_OPTION_HIT_RADIUS) << pLabel;
 		EXPECT_GT(length(vec2(TomatoX - TargetX, TomatoY - TargetY)),

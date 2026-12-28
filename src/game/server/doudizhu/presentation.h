@@ -56,8 +56,8 @@ enum class EVisualRole : uint8_t
 	// It carries a readable name (the language name) and its countryball skin.
 	LANGUAGE_OPTION,
 	// One of the two hover-triggered item wheel options (egg or tomato). It
-	// carries a localized price name plate and the shared item skin, and is
-	// only projected for the one viewer whose cursor hovers a valid target.
+	// carries an empty name and the shared item skin, and is only projected for
+	// the one viewer whose cursor hovers a valid target.
 	ITEM_OPTION,
 };
 
@@ -957,11 +957,11 @@ struct CLayout
 	// Egg (0) always sits above tomato (1); right-side targets mirror inward to
 	// the left so neither option crosses an outer edge or overlaps a neighbor.
 	static constexpr float ITEM_TARGET_HIT_RADIUS = 44.0f;
-	static constexpr float ITEM_OPTION_HIT_RADIUS = 32.0f;
-	static constexpr float ITEM_SEAT_WHEEL_RADIUS = 86.0f;
-	static constexpr float ITEM_SEAT_WHEEL_HALF_ANGLE_DEG = 28.0f;
-	static constexpr float ITEM_SPECTATOR_WHEEL_RADIUS = 90.0f;
-	static constexpr float ITEM_SPECTATOR_WHEEL_HALF_ANGLE_DEG = 26.0f;
+	static constexpr float ITEM_OPTION_HIT_RADIUS = 28.0f;
+	static constexpr float ITEM_SEAT_WHEEL_RADIUS = 82.0f;
+	static constexpr float ITEM_SEAT_WHEEL_HALF_ANGLE_DEG = 22.0f;
+	static constexpr float ITEM_SPECTATOR_WHEEL_RADIUS = 84.0f;
+	static constexpr float ITEM_SPECTATOR_WHEEL_HALF_ANGLE_DEG = 21.5f;
 	static constexpr float ITEM_SPECTATOR_INWARD_Y = -40.0f;
 	static void ItemWheelOptionOffset(bool IsSpectatorTarget, float TargetX, float TargetY, int OptionIndex, float *pX, float *pY);
 };
@@ -1149,7 +1149,18 @@ CVisualIdentity ServerDrivenIdentity(int Seat);
 // local tee from the client info of its own player object, so the only place
 // the controller can change it is that snapshot. Returns the skin to send for
 // the local player of one viewer; every other object keeps its own skin.
+// Official DDNet robot skin mirrored under docs/public/skins/Robot.png and
+// docs/public/skins/community/Robot.png. Exact case matters on case-sensitive
+// skin hosts.
+constexpr const char *DELEGATED_PLAYER_SKIN = "Robot";
+
+// Overrides a valid human seat identity's skin to DELEGATED_PLAYER_SKIN and
+// clears custom color while preserving name, clan and country. No-op when
+// Delegated is false or Identity is invalid.
+void ApplyDelegatedSkinOverride(CVisualIdentity &Identity, bool Delegated);
+
 const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal);
+const char *LocalProjectionSkin(bool IsOwnSpectator, bool IsDelegatedSeat, const char *pOriginal);
 
 } // namespace doudizhu
 

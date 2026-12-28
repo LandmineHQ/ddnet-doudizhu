@@ -79,6 +79,8 @@ Snap(SnappingClient)
 
 `m_TargetX/m_TargetY` 是朝向的真实来源。客户端只有在 `m_JumpedTotal != -1` 时才用它们替代旧的 `m_Angle` 字段。朝向量化到 `AIM_QUANTIZATION`，因此投影里的角度是离散的，测试里也用同一量化值比较。
 
+托管真人座位的皮肤替换分为两条投影路径：其他观看者看到的 `AVATAR` / `LOBBY_AVATAR` 经 `RefreshSeatIdentity` 调用 `ApplyDelegatedSkinOverride` 覆写为官方 `Robot` 皮肤并清空自定义颜色（同时 `ToggleSeatDelegate` 立即刷新座位身份）；托管玩家自己的居中本地角色不经过 `SnapProjection`，而是由 `ModifyClientInfoSnapshot` 经 `LocalProjectionSkin(IsOwnSpectator, IsDelegatedSeat, ...)` 改为 `Robot` 并清空快照中的 `m_UseCustomColor`/`m_ColorBody`/`m_ColorFeet`（不修改 `pPlayer->TeeInfos()`）。两者都依赖 `docs/public/skins/Robot.png` 与 `docs/public/skins/community/Robot.png` 的精确大小写文件名。
+
 气泡表情（`Sv_Emoticon`）按接收者经 `RouteEmoticon` 转发：`Snap` 根据本次实际构建出的 `CProjection` 通过 `CaptureEmoticonRoutes` 记录人物投影的 `(真实 client id, 投影 id)` 映射（`SPECTATOR_AVATAR` 覆盖旁观者与上桌玩家视角的旁观栏，`AVATAR`/`LOBBY_AVATAR` 覆盖上桌玩家在对方、旁观与大厅视角里的座位头像）。旁观者自己的气泡也发往其弧线上的 `SPECTATOR_AVATAR`，因为本人真实 tee 在牌桌中心被透明皮肤隐藏；不渲染该说话者的接收者直接丢弃气泡，避免占用他人投影槽位。眼表情由 `UpdateSeatEmotes` 每帧从座位持有者的角色 `DetermineEyeEmote()` 同步到 `AVATAR` 与 `LOBBY_AVATAR`。
 
 准备阶段的爱心与道具命中粒子之外，局内投掷物由控制器内的 `doudizhu::CItemProjectilePool`（`src/game/server/doudizhu/item_projectile.{h,cpp}`，最多同时 8 枚、飞行 16 tick，槽满时驱逐最早一枚并立即触发命中）管理：它不继承 `CPickup`、不建世界实体、不调用 `SnapNewId()`，由 `SnapItemProjectiles` 仅为 `SEATED`/`SPECTATOR` 且支持 0.6 与 128 槽的客户端在 `[0, MAX_CLIENTS)` 内分配与真实玩家及 `m_aVisualId` 投影槽位严格不相交的稳定快照 ID（飞行中保持稳定，被占则迁移，无空闲槽则跳过飞行 tee），与 `SnapProjection`、`SnapChatHeads` 共用每帧 `aUsedSnapIds` 防止任何卡牌/按钮/聊天替身/投掷物产生重复 `(Type, Id)` 键（重复键会导致服务端与客户端 CRC 不一致进而触发全量重传风暴）。每个 viewer 的轨迹用 `ResolveItemTrajectory` 在自己的座位/旁观弧坐标系上计算线性插值加正弦弧高；到期由控制器按 viewer 发 `CreateHammerHit`，不触发 `CreateExplosion` 或任何伤害。所有投影 tee（卡牌、按钮、头像、旁观头像、道具圆盘、投掷物）的 `CNetObj_Character` 统一经 `FillProjectedCharacter` 写 `m_Tick = 0` 与 `m_HookX = m_HookY = 0`，避免每帧重传不受速度外推影响的静态投影。托管 `Auto`/`Resume` 按钮借用 `OpponentBack(0,0)` 槽，两个悬停道具圆盘选项借用桌边 AI 开关空闲槽 `SeatToggle(2)`/`SeatToggle(3)`（`ItemWheelOption(0..1)`），因此 `CVisualId::COUNT` 保持 127，不挤占聊天槽且不破坏 `StandaloneDelegate` 判定。
@@ -132,7 +134,7 @@ Snap(SnappingClient)
 
 发送走 `FlushQueuedChat`，按 `m_Sequence` 升序而非数组下标顺序，保证多行消息（如三条皮肤提示）不乱序。某个接收者的槽位尚无可用映射 id 时该行等待，过期（15 秒）则丢弃并记日志，不借用真实玩家 id。
 
-道具扣款复用同一套异步写队列和 `%s_ddz_hands` 账本：每条购买以 `item-<nonce>-<client>-<seq>` 作为 `HandId`、玩家绑定名作为 `Name`、`-价格` 作为单条 `Delta`。`CPoints::SubmitItemPurchase` 只从已加载的绑定接收，禁止同 key 重排；worker 仍在同一事务里插入账本行、读回总分并提交，只有 `m_NormalCommitted` 且 `m_ItemCommitted` 时，`ProcessItemResults` 才从 `TakeItemResult` 取出成功结果并生成投掷实体、广播与余额私聊。失败或备份行只产生失败结果，不扣内存假账、不播放投掷效果。
+道具扣款不再对局内免费鸡蛋/西红柿触发：`EGG_PRICE = TOMATO_PRICE = 0`，`TryThrowItem` 直接生成投掷物、触发 AI 反应并向被砸真人发系统私聊，不写数据库。`CPoints::SubmitItemPurchase` / `WriteSettlement` 的 `item-<nonce>-<client>-<seq>` 付费扣款账本事务仍保留并由单测覆盖。
 
 ## 九、声音与音乐
 

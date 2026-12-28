@@ -158,11 +158,18 @@ const char *ItemChineseName(EItemKind Item)
 
 const char *ItemPriceLabel(EItemKind Item, ELanguage Language)
 {
-	if(Item == EItemKind::EGG)
-		return Language == ELanguage::ZH ? "10豆" : "10";
-	if(Item == EItemKind::TOMATO)
-		return Language == ELanguage::ZH ? "25豆" : "25";
+	(void)Item;
+	(void)Language;
 	return "";
+}
+
+bool ShouldEmitDelegateEffect(bool Delegated, bool Bot, bool Handoff, int SeatClientId, int LastEmitTick, int NowTick)
+{
+	if(!Delegated || Bot || Handoff || SeatClientId < 0)
+		return false;
+	if(LastEmitTick < 0)
+		return true;
+	return NowTick - LastEmitTick >= DELEGATE_EFFECT_INTERVAL_TICKS;
 }
 
 CItemTarget ResolveItemTarget(int ViewerSeat, int SeatCount, int ViewerClientId, float TargetX, float TargetY,

@@ -58,16 +58,30 @@ TEST(DouDizhuInteraction, SeatDrivenPredicateAndPrices)
 
 	EXPECT_EQ(ItemPrice(EItemKind::EGG), EGG_PRICE);
 	EXPECT_EQ(ItemPrice(EItemKind::TOMATO), TOMATO_PRICE);
-	EXPECT_EQ(EGG_PRICE, 10);
-	EXPECT_EQ(TOMATO_PRICE, 25);
+	EXPECT_EQ(EGG_PRICE, 0);
+	EXPECT_EQ(TOMATO_PRICE, 0);
+	EXPECT_EQ(ItemPrice(EItemKind::EGG), 0);
+	EXPECT_EQ(ItemPrice(EItemKind::TOMATO), 0);
 	EXPECT_STREQ(ItemToken(EItemKind::EGG), "egg");
 	EXPECT_STREQ(ItemToken(EItemKind::TOMATO), "tomato");
 	EXPECT_STREQ(ItemEnglishName(EItemKind::EGG), "egg");
 	EXPECT_STREQ(ItemChineseName(EItemKind::TOMATO), "西红柿");
-	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::EN), "10");
-	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::ZH), "10豆");
-	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::EN), "25");
-	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::ZH), "25豆");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::EN), "");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::EGG, ELanguage::ZH), "");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::EN), "");
+	EXPECT_STREQ(ItemPriceLabel(EItemKind::TOMATO, ELanguage::ZH), "");
+}
+
+TEST(DouDizhuInteraction, DelegateEffectRepeatsOnlyForDelegatedHumanSeat)
+{
+	EXPECT_TRUE(ShouldEmitDelegateEffect(true, false, false, 3, -1, 100));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(true, false, false, 3, 100, 100));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(true, false, false, 3, 100, 100 + DELEGATE_EFFECT_INTERVAL_TICKS - 1));
+	EXPECT_TRUE(ShouldEmitDelegateEffect(true, false, false, 3, 100, 100 + DELEGATE_EFFECT_INTERVAL_TICKS));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(false, false, false, 3, 100, 100 + DELEGATE_EFFECT_INTERVAL_TICKS));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(true, true, false, 3, -1, 100));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(true, false, true, 3, -1, 100));
+	EXPECT_FALSE(ShouldEmitDelegateEffect(true, false, false, -1, -1, 100));
 }
 
 TEST(DouDizhuInteraction, ItemTargetsRespectViewerRotationAndOverflow)

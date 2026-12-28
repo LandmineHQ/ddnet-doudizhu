@@ -56,14 +56,21 @@ enum class EItemKind : unsigned char
 	TOMATO,
 	COUNT,
 };
-constexpr int EGG_PRICE = 10;
-constexpr int TOMATO_PRICE = 25;
+constexpr int EGG_PRICE = 0;
+constexpr int TOMATO_PRICE = 0;
 int ItemPrice(EItemKind Item);
 const char *ItemToken(EItemKind Item);
 const char *ItemSkinName(EItemKind Item);
 const char *ItemEnglishName(EItemKind Item);
 const char *ItemChineseName(EItemKind Item);
 const char *ItemPriceLabel(EItemKind Item, ELanguage Language);
+
+// Re-emit cadence for the overhead confetti effect while a human seat is
+// delegated. CEffects::Confetti particles live 0.8s..1.2s (40..60 ticks at
+// 50 Hz), so 45 ticks (0.9s) keeps the effect continuously visible with no
+// silent gap and no sound spam.
+constexpr int DELEGATE_EFFECT_INTERVAL_TICKS = 45;
+bool ShouldEmitDelegateEffect(bool Delegated, bool Bot, bool Handoff, int SeatClientId, int LastEmitTick, int NowTick);
 
 enum class EItemTargetKind : signed char
 {

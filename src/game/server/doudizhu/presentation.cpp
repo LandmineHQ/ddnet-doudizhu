@@ -254,7 +254,6 @@ bool RoleShowsName(EVisualRole Role)
 	case EVisualRole::SEAT_LABEL:
 	case EVisualRole::SPECTATOR_AVATAR:
 	case EVisualRole::LANGUAGE_OPTION:
-	case EVisualRole::ITEM_OPTION:
 		return true;
 	case EVisualRole::HINT:
 		// The hint is the one non person object with a readable name: it is the
@@ -1560,7 +1559,7 @@ CProjection BuildProjection(const CTableSession &Session, int ViewerSeat, const 
 				Tee.m_TargetY = 1.0f;
 				Tee.m_Weapon = -1;
 				Tee.m_Emote = EMOTE_NORMAL;
-				SetName(Tee, OptionIndex == 0 ? Text(Input.m_Language, "10", "10豆") : Text(Input.m_Language, "25", "25豆"));
+				ClearName(Tee);
 				SetSkin(Tee, OptionIndex == 0 ? "ddz1_item_egg" : "ddz1_item_tomato");
 				Tee.m_UseCustomColor = 0;
 				Tee.m_Country = -1;
@@ -2310,14 +2309,31 @@ int HitTestItemWheelOption(bool IsSpectatorTarget, float TargetX, float TargetY,
 	return -1;
 }
 
-const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal)
+void ApplyDelegatedSkinOverride(CVisualIdentity &Identity, bool Delegated)
+{
+	if(!Delegated || !Identity.m_Valid)
+		return;
+	str_copy(Identity.m_aSkin, DELEGATED_PLAYER_SKIN, sizeof(Identity.m_aSkin));
+	Identity.m_UseCustomColor = 0;
+	Identity.m_ColorBody = 0;
+	Identity.m_ColorFeet = 0;
+}
+
+const char *LocalProjectionSkin(bool IsOwnSpectator, bool IsDelegatedSeat, const char *pOriginal)
 {
 	// The fully transparent skin exists for exactly this: it is loaded by every
 	// client that loads the Dou Dizhu set, and it hides the body without touching
 	// a single setting of the player.
 	if(IsOwnSpectator)
 		return "ddz1_transparent";
+	if(IsDelegatedSeat)
+		return DELEGATED_PLAYER_SKIN;
 	return pOriginal != nullptr && pOriginal[0] != '\0' ? pOriginal : "default";
+}
+
+const char *LocalProjectionSkin(bool IsOwnSpectator, const char *pOriginal)
+{
+	return LocalProjectionSkin(IsOwnSpectator, false, pOriginal);
 }
 
 const char *BotIdentityName(EBotLevel Level)
